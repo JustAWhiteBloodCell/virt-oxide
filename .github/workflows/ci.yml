@@ -12,7 +12,7 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7  # v6.0.3+ is needed: this repo uses SHA-256 object IDs
       - name: System packages
         run: |
           sudo apt-get update
