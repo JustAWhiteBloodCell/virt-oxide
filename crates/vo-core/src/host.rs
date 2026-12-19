@@ -38,7 +38,11 @@ pub enum HostCommand {
     Define {
         xml: String,
         snapshot_first: Option<String>,
+        /// New disk images the definition refers to, created first.
+        volumes: Vec<NewVolume>,
     },
+    /// List the host's networks and storage pools for VM Settings.
+    FetchResources,
     /// Read the host's firmware and machine capabilities.
     FetchCaps,
     /// Grab the VM's screen for the Summary page.
@@ -52,15 +56,34 @@ impl HostCommand {
         Self::Define {
             xml,
             snapshot_first: None,
+            volumes: Vec::new(),
         }
     }
+}
+
+/// A disk image to create in a storage pool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewVolume {
+    pub pool: String,
+    pub name: String,
+    /// Bytes.
+    pub capacity: u64,
+    /// `qcow2` or `raw`.
+    pub format: String,
+}
+
+/// What a host offers new hardware.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HostResources {
+    pub networks: Vec<vo_libvirt::NetworkInfo>,
+    pub pools: Vec<vo_libvirt::PoolInfo>,
 }
 
 impl HostCommand {
     /// The domain this command acts on, if any.
     pub fn domain(&self) -> Option<String> {
         match self {
-            Self::Refresh | Self::FetchCaps => None,
+            Self::Refresh | Self::FetchCaps | Self::FetchResources => None,
             Self::Screenshot(n) | Self::OpenConsole(n) => Some(n.clone()),
             Self::Define { xml, .. } => Domain::parse(xml).ok().map(|d| d.name().to_owned()),
             Self::FetchXml(n)
@@ -77,6 +100,7 @@ impl HostCommand {
         match self {
             Self::Refresh => "refresh",
             Self::FetchCaps => "read the capabilities of",
+            Self::FetchResources => "list the networks and storage of",
             Self::Screenshot(_) => "take a screenshot of",
             Self::OpenConsole(_) => "open the console of",
             Self::FetchXml(_) => "read the configuration of",
@@ -114,6 +138,8 @@ pub enum HostEvent {
         name: String,
         image: Option<Arc<Thumbnail>>,
     },
+    /// Networks and storage pools; empty lists if the host could not say.
+    Resources(HostResources),
     /// The VM's display, ready for [`crate::console::Console::start`].
     Console {
         name: String,
@@ -293,12 +319,27 @@ where
                     socket: GraphicsSocket::new(s),
                 })
             }),
+            HostCommand::FetchResources => {
+                let resources = HostResources {
+                    networks: hv.networks().unwrap_or_default(),
+                    pools: hv.storage_pools().unwrap_or_default(),
+                };
+                (self.emit)(HostEvent::Resources(resources));
+                Ok(())
+            }
             HostCommand::Define {
                 xml,
                 snapshot_first,
+                volumes,
             } => {
                 let name = cmd.domain().unwrap_or_default();
                 snapshot_before(hv.as_mut(), &name, snapshot_first.as_deref())
+                    .and_then(|()| {
+                        volumes.iter().try_for_each(|v| {
+                            hv.create_volume(&v.pool, &v.name, v.capacity, &v.format)
+                                .map(|_| ())
+                        })
+                    })
                     .and_then(|()| hv.define_xml(xml))
                     .and_then(|()| {
                         self.gpu.remove(&name);
@@ -320,6 +361,7 @@ where
             cmd,
             HostCommand::FetchXml(_)
                 | HostCommand::FetchCaps
+                | HostCommand::FetchResources
                 | HostCommand::Screenshot(_)
                 | HostCommand::OpenConsole(_)
         ) {

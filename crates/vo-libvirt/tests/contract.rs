@@ -65,6 +65,43 @@ fn contract(h: &mut dyn Hypervisor, prefix: &str) {
 #[test]
 fn fake_hypervisor_meets_the_contract() {
     contract(&mut FakeHypervisor::new("fake:///"), "fake");
+    resources(
+        &mut FakeHypervisor::new("fake:///")
+            .with_network("default", true)
+            .with_pool("default-pool", "/default-pool", 100 << 30),
+    );
+}
+
+/// What the host offers new hardware: networks, pools, new volumes. The
+/// test driver ships a "default" network and a "default-pool" pool.
+fn resources(h: &mut dyn Hypervisor) {
+    let nets = h.networks().unwrap();
+    assert!(
+        nets.iter().any(|n| n.name == "default" && n.active),
+        "{nets:?}"
+    );
+    let pools = h.storage_pools().unwrap();
+    let pool = pools
+        .iter()
+        .find(|p| p.name == "default-pool")
+        .unwrap_or_else(|| panic!("{pools:?}"));
+    assert!(pool.active);
+    assert_eq!(pool.path.as_deref(), Some("/default-pool"));
+    assert!(pool.available > 0);
+
+    let path = h
+        .create_volume("default-pool", "contract-new.qcow2", 1 << 30, "qcow2")
+        .unwrap();
+    assert_eq!(path, "/default-pool/contract-new.qcow2");
+    assert!(
+        h.create_volume("default-pool", "contract-new.qcow2", 1 << 30, "qcow2")
+            .is_err(),
+        "names are unique within a pool"
+    );
+    assert!(
+        h.create_volume("no-such-pool", "x.qcow2", 1 << 30, "qcow2")
+            .is_err()
+    );
 }
 
 #[cfg(feature = "libvirt")]
@@ -80,6 +117,7 @@ fn libvirt_test_driver_meets_the_contract() {
             .any(|d| d.name == "test" && d.state == PowerState::Running)
     );
     contract(&mut h, "real");
+    resources(&mut h);
 }
 
 #[test]

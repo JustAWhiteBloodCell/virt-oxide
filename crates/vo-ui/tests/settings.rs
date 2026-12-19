@@ -174,6 +174,7 @@ fn ok_emits_the_new_definition_and_cancel_emits_nothing(cx: &mut TestAppContext)
         SettingsEvent::Save {
             xml,
             snapshot_first,
+            ..
         },
     ] = evs.as_slice()
     else {

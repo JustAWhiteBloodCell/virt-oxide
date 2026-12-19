@@ -21,6 +21,9 @@ pub fn minimal_domain(name: &str) -> String {
 pub fn local_system() -> FakeHypervisor {
     FakeHypervisor::new("qemu:///system")
         .with_domcaps(DOMCAPS_XML)
+        .with_network("default", true)
+        .with_network("isolated", true)
+        .with_pool("default", "/var/lib/libvirt/images", 412 << 30)
         .with_domain(WIN11_XML, PowerState::Running)
         .with_domain(ARCH_GPU_XML, PowerState::ShutOff)
         .with_domain(&minimal_domain("fedora-41"), PowerState::Paused)

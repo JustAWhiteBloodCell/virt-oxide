@@ -12,6 +12,7 @@ use vo_model::PowerState;
 
 use crate::tunnel::{self, SshTarget, TunnelError};
 use crate::{DomainInfo, Hypervisor, HypervisorError, Result, Screenshot};
+use crate::{NetworkInfo, PoolInfo};
 
 pub struct LibvirtHypervisor {
     uri: String,
@@ -186,6 +187,58 @@ impl Hypervisor for LibvirtHypervisor {
             .map_err(lv)?;
         // SAFETY: libvirt gives us a new descriptor that nothing else owns.
         Ok(unsafe { UnixStream::from_raw_fd(fd as i32) })
+    }
+
+    fn networks(&self) -> Result<Vec<NetworkInfo>> {
+        let mut out = Vec::new();
+        for n in self.conn.list_all_networks(0).map_err(lv)? {
+            out.push(NetworkInfo {
+                name: n.name().map_err(lv)?,
+                active: n.is_active().map_err(lv)?,
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    fn storage_pools(&self) -> Result<Vec<PoolInfo>> {
+        let mut out = Vec::new();
+        for p in self.conn.list_all_storage_pools(0).map_err(lv)? {
+            let xml = p.xml_desc(0).map_err(lv)?;
+            let path = xmltree::Element::parse(xml.as_bytes())
+                .ok()
+                .and_then(|root| {
+                    let t = root.get_child("target")?.get_child("path")?;
+                    t.get_text().map(|s| s.trim().to_owned())
+                })
+                .filter(|p| !p.is_empty());
+            out.push(PoolInfo {
+                name: p.name().map_err(lv)?,
+                active: p.is_active().map_err(lv)?,
+                path,
+                available: p.info().map(|i| i.available).unwrap_or(0),
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    fn create_volume(
+        &mut self,
+        pool: &str,
+        name: &str,
+        capacity: u64,
+        format: &str,
+    ) -> Result<String> {
+        let p = self.conn.lookup_storage_pool_by_name(pool).map_err(lv)?;
+        let xml = format!(
+            "<volume><name>{}</name><capacity unit='bytes'>{capacity}</capacity>\
+             <target><format type='{}'/></target></volume>",
+            xml_escape(name),
+            xml_escape(format)
+        );
+        let vol = virt::storage_vol::StorageVol::create_xml(&p, &xml, 0).map_err(lv)?;
+        vol.path().map_err(lv)
     }
 
     fn snapshot_names(&self, name: &str) -> Result<Vec<String>> {

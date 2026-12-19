@@ -10,7 +10,7 @@ use gpui::{
 };
 use vo_core::connection::HostsFile;
 use vo_core::firmware::FirmwareCaps;
-use vo_core::host::{HostCommand, HostEvent};
+use vo_core::host::{HostCommand, HostEvent, HostResources};
 use vo_core::library::{HostKind, HostNode, HostStatus, host_label_for_uri};
 use vo_core::summary::VmSummary;
 use vo_model::{Domain, PowerState};
@@ -104,6 +104,8 @@ pub struct MainWindow {
     links: Vec<Option<Rc<dyn HostLink>>>,
     /// Each host's firmware capabilities, once it has told us.
     caps: Vec<Option<FirmwareCaps>>,
+    /// Each host's networks and storage pools, once it has told us.
+    resources: Vec<Option<HostResources>>,
     /// The open Settings dialog and the host of the VM it edits.
     settings: Option<(usize, Entity<SettingsDialog>, Subscription)>,
     connect: Option<(Entity<ConnectDialog>, Subscription)>,
@@ -135,6 +137,7 @@ impl MainWindow {
             theme: Theme::dark(),
             links: hosts.iter().map(|_| None).collect(),
             caps: hosts.iter().map(|_| None).collect(),
+            resources: hosts.iter().map(|_| None).collect(),
             uris: hosts.iter().map(|_| None).collect(),
             settings: None,
             connect: None,
@@ -214,6 +217,7 @@ impl MainWindow {
             .push(HostNode::connecting(&label, HostKind::from_uri(uri)));
         self.links.push(None);
         self.caps.push(None);
+        self.resources.push(None);
         self.uris.push(Some(uri.to_owned()));
         let i = self.hosts.len() - 1;
         self.attach_worker(i, connector(uri), Some(POLL), cx);
@@ -292,11 +296,17 @@ impl MainWindow {
             .clone()
             .unwrap_or_else(FirmwareCaps::unknown);
         let domain = (**domain).clone();
-        let dialog = cx.new(|cx| SettingsDialog::new(domain, caps, cx).modal());
+        let resources = self.resources[host].clone().unwrap_or_default();
+        let dialog = cx.new(|cx| {
+            SettingsDialog::new(domain, caps, cx)
+                .with_resources(resources)
+                .modal()
+        });
         let sub = cx.subscribe(&dialog, move |this, _, ev: &SettingsEvent, cx| {
             if let SettingsEvent::Save {
                 xml,
                 snapshot_first,
+                volumes,
             } = ev
             {
                 this.send(
@@ -304,6 +314,7 @@ impl MainWindow {
                     HostCommand::Define {
                         xml: xml.clone(),
                         snapshot_first: snapshot_first.clone(),
+                        volumes: volumes.clone(),
                     },
                 );
             }
@@ -500,8 +511,10 @@ impl MainWindow {
             HostEvent::Connected => {
                 node.status = HostStatus::Connected;
                 self.send(host, HostCommand::FetchCaps);
+                self.send(host, HostCommand::FetchResources);
             }
             HostEvent::Caps(caps) => self.caps[host] = caps,
+            HostEvent::Resources(r) => self.resources[host] = Some(r),
             HostEvent::Screenshot { name, image } => match image {
                 Some(t) => {
                     self.screens

@@ -8,6 +8,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use vo_core::firmware::{FirmwareCaps, FirmwarePlan, PlanError, plan_firmware_switch};
+use vo_core::host::{HostResources, NewVolume};
 use vo_core::summary::{device_rows, format_kib};
 use vo_model::{DiskBus, DiskDevice, Domain, Firmware, Interface, NetSource, NewDisk};
 
@@ -46,6 +47,8 @@ pub enum SettingsEvent {
     Save {
         xml: String,
         snapshot_first: Option<String>,
+        /// Disk images to create before saving.
+        volumes: Vec<NewVolume>,
     },
     /// Cancel, or OK with nothing changed.
     Close,
@@ -57,6 +60,9 @@ pub struct SettingsDialog {
     /// `domain` with the disk and network edits made so far.
     edited: Domain,
     text: Option<TextField>,
+    resources: HostResources,
+    /// Disks added here whose images don't exist yet, by image path.
+    new_volumes: Vec<(String, NewVolume)>,
     caps: FirmwareCaps,
     page: SettingsPage,
     memory_kib: u64,
@@ -81,8 +87,105 @@ impl SettingsDialog {
             selected: domain.firmware(),
             edited: domain.clone(),
             text: None,
+            resources: HostResources::default(),
+            new_volumes: Vec::new(),
             domain,
             caps,
+        }
+    }
+
+    /// The host's networks and storage pools, for the pickers.
+    pub fn with_resources(mut self, resources: HostResources) -> Self {
+        self.resources = resources;
+        self
+    }
+
+    /// Pools a new disk can go in: active, with a directory.
+    fn disk_pools(&self) -> Vec<(String, String)> {
+        let mut pools: Vec<(String, String)> = self
+            .resources
+            .pools
+            .iter()
+            .filter(|p| p.active)
+            .filter_map(|p| Some((p.name.clone(), p.path.clone()?)))
+            .collect();
+        // libvirt's usual pool first.
+        pools.sort_by_key(|(n, _)| n != "default");
+        pools
+    }
+
+    /// Disk images that OK will create.
+    pub fn new_volumes(&self) -> Vec<NewVolume> {
+        self.new_volumes.iter().map(|(_, v)| v.clone()).collect()
+    }
+
+    /// Adds a new 40 GiB qcow2 hard disk in the host's first pool and
+    /// shows it. Does nothing if the host has no pool to put it in.
+    pub fn add_hard_disk(&mut self, cx: &mut Context<Self>) {
+        let Some((pool, dir)) = self.disk_pools().into_iter().next() else {
+            return;
+        };
+        let taken: Vec<String> = self
+            .disks()
+            .into_iter()
+            .filter_map(|d| d.source)
+            .chain(self.new_volumes.iter().map(|(p, _)| p.clone()))
+            .collect();
+        let vm = self.domain.name().to_owned();
+        let name = (1..)
+            .map(|i| format!("{vm}-{i}.qcow2"))
+            .find(|n| !taken.iter().any(|t| t.ends_with(&format!("/{n}"))))
+            .expect("a free name exists");
+        let path = format!("{}/{name}", dir.trim_end_matches('/'));
+        let target = self.edited.add_disk(&NewDisk::file(&path, DiskBus::Virtio));
+        self.new_volumes.push((
+            path,
+            NewVolume {
+                pool,
+                name,
+                capacity: 40 * GIB * 1024,
+                format: "qcow2".into(),
+            },
+        ));
+        let i = self.disks().iter().position(|d| d.target == target);
+        self.show(SettingsPage::Disk(i.unwrap_or(0)), cx);
+    }
+
+    /// The not-yet-created image behind the current page's disk.
+    fn current_new_volume(&mut self) -> Option<&mut (String, NewVolume)> {
+        let SettingsPage::Disk(i) = self.page else {
+            return None;
+        };
+        let source = self.disks().get(i)?.source.clone()?;
+        self.new_volumes.iter_mut().find(|(p, _)| *p == source)
+    }
+
+    /// Sets the size of the current page's new disk, in bytes (1 GiB to
+    /// 64 TiB).
+    pub fn set_new_disk_size(&mut self, bytes: u64, cx: &mut Context<Self>) {
+        if let Some((_, v)) = self.current_new_volume() {
+            v.capacity = bytes.clamp(GIB * 1024, 64 * 1024 * GIB * 1024);
+            cx.notify();
+        }
+    }
+
+    /// Moves the current page's new disk to another pool.
+    pub fn set_new_disk_pool(&mut self, pool: String, cx: &mut Context<Self>) {
+        let Some((_, dir)) = self.disk_pools().into_iter().find(|(n, _)| *n == pool) else {
+            return;
+        };
+        let SettingsPage::Disk(i) = self.page else {
+            return;
+        };
+        let Some(target) = self.disks().get(i).map(|d| d.target.clone()) else {
+            return;
+        };
+        if let Some((path, v)) = self.current_new_volume() {
+            v.pool = pool;
+            *path = format!("{}/{}", dir.trim_end_matches('/'), v.name);
+            let path = path.clone();
+            let _ = self.edited.set_media(&target, Some(&path));
+            cx.notify();
         }
     }
 
@@ -174,6 +277,8 @@ impl SettingsDialog {
             SettingsPage::Disk(i) => {
                 if let Some(d) = self.disks().get(i) {
                     let _ = self.edited.remove_disk(&d.target);
+                    self.new_volumes
+                        .retain(|(p, _)| Some(p) != d.source.as_ref());
                 }
             }
             SettingsPage::Network(i) => {
@@ -240,6 +345,7 @@ impl SettingsDialog {
             Some(xml) => SettingsEvent::Save {
                 xml,
                 snapshot_first: self.plan().snapshot_first,
+                volumes: self.new_volumes(),
             },
             None => SettingsEvent::Close,
         });
@@ -373,10 +479,22 @@ impl SettingsDialog {
             .child(
                 div()
                     .flex()
-                    .gap(px(6.))
+                    .gap(px(4.))
                     .pt(px(8.))
+                    .child({
+                        let can = !self.disk_pools().is_empty();
+                        button(&t, "+ Disk")
+                            .px(px(10.))
+                            .id("add-disk")
+                            .debug_selector(|| "add-disk".into())
+                            .when(!can, |d| d.opacity(0.5))
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.add_hard_disk(cx)),
+                            )
+                    })
                     .child(
                         button(&t, "+ CD/DVD")
+                            .px(px(10.))
                             .id("add-cdrom")
                             .debug_selector(|| "add-cdrom".into())
                             .on_click(
@@ -385,6 +503,7 @@ impl SettingsDialog {
                     )
                     .child(
                         button(&t, "+ Network")
+                            .px(px(10.))
                             .id("add-network")
                             .debug_selector(|| "add-network".into())
                             .on_click(
@@ -399,7 +518,7 @@ impl SettingsDialog {
         &self,
         slug: &'static str,
         label: &'static str,
-        options: Vec<(T, &'static str)>,
+        options: Vec<(T, String)>,
         current: &T,
         on_pick: fn(&mut Self, T, &mut Context<Self>),
         cx: &mut Context<Self>,
@@ -411,7 +530,7 @@ impl SettingsDialog {
             .gap(px(6.))
             .child(
                 div()
-                    .w(px(130.))
+                    .w(px(170.))
                     .flex_none()
                     .text_color(t.text_muted)
                     .child(label),
@@ -489,7 +608,7 @@ impl SettingsDialog {
             .gap(px(6.))
             .child(
                 div()
-                    .w(px(130.))
+                    .w(px(170.))
                     .flex_none()
                     .text_color(t.text_muted)
                     .child(label),
@@ -519,7 +638,7 @@ impl SettingsDialog {
             .gap(px(6.))
             .child(
                 div()
-                    .w(px(130.))
+                    .w(px(170.))
                     .flex_none()
                     .text_color(t.text_muted)
                     .child(label),
@@ -569,7 +688,7 @@ impl SettingsDialog {
             .child(self.chips(
                 "disk-bus",
                 "Bus",
-                buses,
+                buses.into_iter().map(|(b, l)| (b, l.to_owned())).collect(),
                 &disk.bus,
                 |this, bus, cx| this.set_disk_bus(bus, cx),
                 cx,
@@ -601,6 +720,49 @@ impl SettingsDialog {
                 "Image",
                 disk.source.clone().unwrap_or_else(|| "none".into()),
             ));
+            let new = self
+                .new_volumes
+                .iter()
+                .find(|(p, _)| Some(p) == disk.source.as_ref())
+                .map(|(_, v)| v.clone());
+            if let Some(v) = new {
+                let gib = v.capacity / (GIB * 1024);
+                let presets = [
+                    (20, "20"),
+                    (40, "40"),
+                    (64, "64"),
+                    (128, "128"),
+                    (256, "256"),
+                ];
+                let pools: Vec<(String, String)> = self
+                    .disk_pools()
+                    .into_iter()
+                    .map(|(n, _)| (n.clone(), n))
+                    .collect();
+                page = page
+                    .child(self.stepper(
+                        "disk-size",
+                        "Size",
+                        format!("{gib} GiB"),
+                        &presets,
+                        gib,
+                        |this, v, cx| this.set_new_disk_size(v * GIB * 1024, cx),
+                        (gib.saturating_sub(8).max(1), gib + 8),
+                        cx,
+                    ))
+                    .child(self.chips(
+                        "disk-pool",
+                        "Storage pool",
+                        pools,
+                        &v.pool,
+                        |this, pool, cx| this.set_new_disk_pool(pool, cx),
+                        cx,
+                    ))
+                    .child(div().text_color(self.theme.text_muted).child(format!(
+                        "A new qcow2 image, created in the {} pool when you click OK. It only takes space as the guest writes to it.",
+                        v.pool
+                    )));
+            }
         }
         page.child(self.remove_button(cx))
             .children(self.next_boot_note(changed))
@@ -626,6 +788,18 @@ impl SettingsDialog {
             NetSource::Other(_) => "other",
         };
         let current = kind(&nic.source);
+        // The host's networks other than NAT's "default", for the picker.
+        let host_networks: Vec<String> = self
+            .resources
+            .networks
+            .iter()
+            .filter(|n| n.name != "default")
+            .map(|n| n.name.clone())
+            .collect();
+        let other_network = host_networks
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "isolated".into());
         let choices: [(&'static str, &'static str, &'static str, NetSource); 5] = [
             (
                 "nat",
@@ -643,7 +817,7 @@ impl SettingsDialog {
                 "network",
                 "Virtual network",
                 "another libvirt network",
-                NetSource::Network("isolated".into()),
+                NetSource::Network(other_network.clone()),
             ),
             (
                 "direct",
@@ -692,8 +866,32 @@ impl SettingsDialog {
                     })),
             );
         }
+        let picker = match &nic.source {
+            NetSource::Network(n) if n != "default" && !host_networks.is_empty() => {
+                let mut names = host_networks.clone();
+                if !names.contains(n) {
+                    names.push(n.clone()); // defined in the VM, gone from the host
+                }
+                Some(self.chips(
+                    "net-name",
+                    "Network",
+                    names.into_iter().map(|n| (n.clone(), n)).collect(),
+                    n,
+                    |this, name, cx| {
+                        if let Some(nic) = this.current_nic() {
+                            let source = NetSource::Network(name);
+                            this.set_interface(Interface { source, ..nic }, cx)
+                        }
+                    },
+                    cx,
+                ))
+            }
+            _ => None,
+        };
         let name = match &nic.source {
-            NetSource::Network(n) if n != "default" => Some(("Network name", n.clone())),
+            NetSource::Network(n) if n != "default" && picker.is_none() => {
+                Some(("Network name", n.clone()))
+            }
             NetSource::Bridge(b) => Some(("Bridge", b.clone())),
             NetSource::Direct(d) => Some(("Host interface", d.clone())),
             _ => None,
@@ -759,11 +957,12 @@ impl SettingsDialog {
             )
             .child(div().text_color(t.text_muted).child("Network connection"))
             .child(radios)
+            .children(picker)
             .children(name_field)
             .child(self.chips(
                 "nic-model",
                 "Adapter model",
-                models,
+                models.into_iter().map(|(m, l)| (m, l.to_owned())).collect(),
                 &nic.model,
                 |this, model, cx| {
                     if let Some(nic) = this.current_nic() {

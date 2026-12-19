@@ -154,3 +154,132 @@ fn settings_cd_page() {
     });
     assert_snapshot!("settings_cd_page", image);
 }
+
+fn resources() -> vo_core::host::HostResources {
+    vo_core::host::HostResources {
+        networks: vec![
+            vo_libvirt::NetworkInfo {
+                name: "default".into(),
+                active: true,
+            },
+            vo_libvirt::NetworkInfo {
+                name: "isolated".into(),
+                active: true,
+            },
+            vo_libvirt::NetworkInfo {
+                name: "lab".into(),
+                active: false,
+            },
+        ],
+        pools: vec![
+            vo_libvirt::PoolInfo {
+                name: "default".into(),
+                active: true,
+                path: Some("/var/lib/libvirt/images".into()),
+                available: 300 << 30,
+            },
+            vo_libvirt::PoolInfo {
+                name: "nvme".into(),
+                active: true,
+                path: Some("/mnt/nvme/vms".into()),
+                available: 900 << 30,
+            },
+            vo_libvirt::PoolInfo {
+                name: "ceph".into(),
+                active: true,
+                path: None,
+                available: 0,
+            },
+        ],
+    }
+}
+
+fn dialog_with_host(cx: &mut TestAppContext) -> (Entity<SettingsDialog>, &mut VisualTestContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_resources(resources())
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+#[gpui::test]
+fn a_new_hard_disk_is_created_in_a_pool_on_ok(cx: &mut TestAppContext) {
+    let (view, cx) = dialog_with_host(cx);
+    click(cx, "add-disk");
+    assert_eq!(view.read_with(cx, |d, _| d.page()), SettingsPage::Disk(2));
+    let d = saved(&view, cx);
+    assert_eq!(
+        d.disks()[2].source.as_deref(),
+        Some("/var/lib/libvirt/images/arch-gpu-1.qcow2")
+    );
+    assert_eq!(d.disks()[2].target, "vdb");
+
+    click(cx, "disk-size-plus");
+    click(cx, "disk-pool-nvme");
+    assert!(
+        cx.debug_bounds("disk-pool-ceph").is_none(),
+        "no directory, no new files"
+    );
+    let vols = view.read_with(cx, |d, _| d.new_volumes());
+    assert_eq!(vols.len(), 1);
+    assert_eq!(vols[0].pool, "nvme");
+    assert_eq!(vols[0].name, "arch-gpu-1.qcow2");
+    assert_eq!(vols[0].capacity, 48 << 30);
+    assert_eq!(vols[0].format, "qcow2");
+    assert_eq!(
+        saved(&view, cx).disks()[2].source.as_deref(),
+        Some("/mnt/nvme/vms/arch-gpu-1.qcow2")
+    );
+
+    // A second new disk gets the next name; removing one forgets its image.
+    click(cx, "add-disk");
+    assert_eq!(
+        view.read_with(cx, |d, _| d.new_volumes()[1].name.clone()),
+        "arch-gpu-2.qcow2"
+    );
+    click(cx, "device-remove");
+    assert_eq!(view.read_with(cx, |d, _| d.new_volumes().len()), 1);
+}
+
+#[gpui::test]
+fn without_a_pool_there_is_no_new_disk(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "add-disk");
+    assert_eq!(view.read_with(cx, |d, _| d.disks().len()), 2);
+    assert_eq!(view.read_with(cx, |d, _| d.pending_xml()), None);
+}
+
+#[gpui::test]
+fn virtual_networks_come_from_the_host(cx: &mut TestAppContext) {
+    let (view, cx) = dialog_with_host(cx);
+    click(cx, "hardware-network-0");
+    click(cx, "net-network");
+    assert_eq!(
+        saved(&view, cx).interfaces()[0].source,
+        NetSource::Network("isolated".into())
+    );
+    assert!(
+        cx.debug_bounds("nic-name").is_none(),
+        "a picker, not a text field"
+    );
+    click(cx, "net-name-lab");
+    assert_eq!(
+        saved(&view, cx).interfaces()[0].source,
+        NetSource::Network("lab".into())
+    );
+}
+
+#[test]
+fn settings_new_disk_page() {
+    let mut s = snap();
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_resources(resources());
+        d.add_hard_disk(cx);
+        d
+    });
+    assert_snapshot!("settings_new_disk_page", image);
+}

@@ -49,6 +49,24 @@ pub struct Screenshot {
     pub data: Vec<u8>,
 }
 
+/// A libvirt virtual network, for the network adapter page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkInfo {
+    pub name: String,
+    pub active: bool,
+}
+
+/// A storage pool new disks can go in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoolInfo {
+    pub name: String,
+    pub active: bool,
+    /// Directory of a `dir` pool; `None` for pools without one (LVM, RBD…).
+    pub path: Option<String>,
+    /// Free bytes.
+    pub available: u64,
+}
+
 /// A connection to one host.
 pub trait Hypervisor: Send {
     fn uri(&self) -> &str;
@@ -82,6 +100,17 @@ pub trait Hypervisor: Send {
     /// A socket to the running VM's first graphics device, already past its
     /// password, speaking VNC.
     fn open_graphics(&self, name: &str) -> Result<UnixStream>;
+    fn networks(&self) -> Result<Vec<NetworkInfo>>;
+    fn storage_pools(&self) -> Result<Vec<PoolInfo>>;
+    /// Creates an empty volume of `capacity` bytes in `format` (`qcow2`,
+    /// `raw`) and returns its path.
+    fn create_volume(
+        &mut self,
+        pool: &str,
+        name: &str,
+        capacity: u64,
+        format: &str,
+    ) -> Result<String>;
 }
 
 /// In-memory hypervisor. Domains keep their XML exactly as defined.
@@ -96,6 +125,10 @@ pub struct FakeHypervisor {
     /// Server ends of open consoles, closed when the VM stops (as QEMU's
     /// display goes away with it).
     displays: Arc<Mutex<BTreeMap<String, Vec<UnixStream>>>>,
+    networks: Vec<NetworkInfo>,
+    pools: Vec<PoolInfo>,
+    /// Volumes created so far: (pool, name).
+    volumes: Vec<(String, String)>,
 }
 
 impl FakeHypervisor {
@@ -111,6 +144,31 @@ impl FakeHypervisor {
     pub fn with_screenshot(mut self, name: &str, shot: Screenshot) -> Self {
         self.screens.insert(name.to_owned(), shot);
         self
+    }
+
+    /// Builder for fixtures: a virtual network.
+    pub fn with_network(mut self, name: &str, active: bool) -> Self {
+        self.networks.push(NetworkInfo {
+            name: name.to_owned(),
+            active,
+        });
+        self
+    }
+
+    /// Builder for fixtures: an active directory pool.
+    pub fn with_pool(mut self, name: &str, path: &str, available: u64) -> Self {
+        self.pools.push(PoolInfo {
+            name: name.to_owned(),
+            active: true,
+            path: Some(path.to_owned()),
+            available,
+        });
+        self
+    }
+
+    /// Volumes created with `create_volume`, as (pool, name).
+    pub fn created_volumes(&self) -> &[(String, String)] {
+        &self.volumes
     }
 
     /// Builder for fixtures: what `domain_capabilities` returns.
@@ -291,5 +349,35 @@ impl Hypervisor for FakeHypervisor {
         }
         desktop.with_input_log(log).serve(server);
         Ok(client)
+    }
+
+    fn networks(&self) -> Result<Vec<NetworkInfo>> {
+        Ok(self.networks.clone())
+    }
+
+    fn storage_pools(&self) -> Result<Vec<PoolInfo>> {
+        Ok(self.pools.clone())
+    }
+
+    fn create_volume(
+        &mut self,
+        pool: &str,
+        name: &str,
+        _capacity: u64,
+        _format: &str,
+    ) -> Result<String> {
+        let p = self
+            .pools
+            .iter()
+            .find(|p| p.name == pool)
+            .ok_or_else(|| HypervisorError::Libvirt(format!("no storage pool named {pool}")))?;
+        let dir = p.path.clone().unwrap_or_else(|| format!("/{pool}"));
+        if self.volumes.iter().any(|(vp, vn)| vp == pool && vn == name) {
+            return Err(HypervisorError::Libvirt(format!(
+                "storage volume {name} already exists in {pool}"
+            )));
+        }
+        self.volumes.push((pool.to_owned(), name.to_owned()));
+        Ok(format!("{dir}/{name}"))
     }
 }

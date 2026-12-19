@@ -322,6 +322,7 @@ fn ctrl_d_opens_settings_and_ok_saves_through_the_host(cx: &mut TestAppContext) 
         HostCommand::Define {
             xml,
             snapshot_first,
+            ..
         },
     ] = cmds.as_slice()
     else {
@@ -356,7 +357,42 @@ fn summary_link_opens_settings_and_cancel_closes_it(cx: &mut TestAppContext) {
 fn connecting_asks_the_host_for_its_capabilities(cx: &mut TestAppContext) {
     let (view, cx, sent) = window(cx);
     view.update(cx, |w, cx| w.apply(0, HostEvent::Connected, cx));
-    assert_eq!(sent.take(), vec![HostCommand::FetchCaps]);
+    assert_eq!(
+        sent.take(),
+        vec![HostCommand::FetchCaps, HostCommand::FetchResources]
+    );
+}
+
+/// A new disk added in Settings reaches the host as a volume to create
+/// before the definition is saved.
+#[gpui::test]
+fn new_disks_are_created_through_the_host(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    let resources = vo_core::host::HostResources {
+        networks: vec![],
+        pools: vec![vo_libvirt::PoolInfo {
+            name: "default".into(),
+            active: true,
+            path: Some("/var/lib/libvirt/images".into()),
+            available: 1 << 40,
+        }],
+    };
+    view.update(cx, |w, cx| w.apply(0, HostEvent::Resources(resources), cx));
+    open_arch(&view, cx);
+    view.update(cx, |w, cx| w.open_settings(cx));
+    let dialog = view.read_with(cx, |w, _| w.settings_dialog()).unwrap();
+    sent.take();
+    dialog.update(cx, |d, cx| {
+        d.add_hard_disk(cx);
+        d.ok(cx);
+    });
+    let cmds = sent.take();
+    let [HostCommand::Define { xml, volumes, .. }] = cmds.as_slice() else {
+        panic!("expected a Define, got {cmds:?}")
+    };
+    assert_eq!(volumes.len(), 1);
+    assert_eq!(volumes[0].name, "arch-gpu-1.qcow2");
+    assert!(xml.contains("/var/lib/libvirt/images/arch-gpu-1.qcow2"));
 }
 
 #[test]

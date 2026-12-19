@@ -182,6 +182,21 @@ fn polling_picks_up_changes_made_outside_virt_oxide() {
         fn open_graphics(&self, n: &str) -> vo_libvirt::Result<std::os::unix::net::UnixStream> {
             self.0.lock().unwrap().open_graphics(n)
         }
+        fn networks(&self) -> vo_libvirt::Result<Vec<vo_libvirt::NetworkInfo>> {
+            self.0.lock().unwrap().networks()
+        }
+        fn storage_pools(&self) -> vo_libvirt::Result<Vec<vo_libvirt::PoolInfo>> {
+            self.0.lock().unwrap().storage_pools()
+        }
+        fn create_volume(
+            &mut self,
+            p: &str,
+            n: &str,
+            c: u64,
+            f: &str,
+        ) -> vo_libvirt::Result<String> {
+            self.0.lock().unwrap().create_volume(p, n, c, f)
+        }
     }
     let shared = Arc::new(Mutex::new(fake()));
     let outside = shared.clone();
@@ -372,6 +387,21 @@ fn define_takes_the_requested_snapshot_first_with_a_unique_name() {
         fn open_graphics(&self, n: &str) -> vo_libvirt::Result<std::os::unix::net::UnixStream> {
             self.0.lock().unwrap().open_graphics(n)
         }
+        fn networks(&self) -> vo_libvirt::Result<Vec<vo_libvirt::NetworkInfo>> {
+            self.0.lock().unwrap().networks()
+        }
+        fn storage_pools(&self) -> vo_libvirt::Result<Vec<vo_libvirt::PoolInfo>> {
+            self.0.lock().unwrap().storage_pools()
+        }
+        fn create_volume(
+            &mut self,
+            p: &str,
+            n: &str,
+            c: u64,
+            f: &str,
+        ) -> vo_libvirt::Result<String> {
+            self.0.lock().unwrap().create_volume(p, n, c, f)
+        }
     }
     let (tx, rx) = mpsc::channel();
     let w = HostWorker::spawn(
@@ -387,6 +417,7 @@ fn define_takes_the_requested_snapshot_first_with_a_unique_name() {
         w.send(HostCommand::Define {
             xml: ARCH_BIOS.into(),
             snapshot_first: Some("before-uefi-switch".into()),
+            volumes: vec![],
         });
         assert!(matches!(next(&rx), HostEvent::Xml { .. }));
     }
@@ -452,4 +483,137 @@ fn screenshots_are_decoded_and_scaled_for_the_summary_page() {
             image: None
         }
     );
+}
+
+#[test]
+fn resources_list_networks_and_pools() {
+    let h = fake().with_network("default", true).with_pool(
+        "default",
+        "/var/lib/libvirt/images",
+        200 << 30,
+    );
+    let (w, rx) = spawn(h);
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::FetchResources);
+    let HostEvent::Resources(r) = next(&rx) else {
+        panic!("expected resources")
+    };
+    assert_eq!(r.networks[0].name, "default");
+    assert_eq!(r.pools[0].path.as_deref(), Some("/var/lib/libvirt/images"));
+}
+
+#[test]
+fn define_creates_new_volumes_first() {
+    use std::sync::{Arc, Mutex};
+    use vo_core::host::NewVolume;
+    let shared = Arc::new(Mutex::new(fake().with_pool(
+        "default",
+        "/var/lib/libvirt/images",
+        200 << 30,
+    )));
+    let probe = shared.clone();
+    let (tx, rx) = mpsc::channel();
+    let w = HostWorker::spawn(
+        move || Ok(Box::new(Proxy(shared.clone())) as Box<dyn Hypervisor>),
+        None,
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    next(&rx);
+    next(&rx);
+    let vol = |pool: &str| NewVolume {
+        pool: pool.into(),
+        name: "arch-gpu-1.qcow2".into(),
+        capacity: 40 << 30,
+        format: "qcow2".into(),
+    };
+    w.send(HostCommand::Define {
+        xml: ARCH_BIOS.into(),
+        snapshot_first: None,
+        volumes: vec![vol("default")],
+    });
+    assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    assert_eq!(
+        probe.lock().unwrap().created_volumes(),
+        [("default".to_owned(), "arch-gpu-1.qcow2".to_owned())]
+    );
+
+    // A volume that can't be made stops the save before anything changes.
+    let changed = ARCH_BIOS.replace("<vcpu placement='static'>8", "<vcpu placement='static'>2");
+    w.send(HostCommand::Define {
+        xml: changed,
+        snapshot_first: None,
+        volumes: vec![vol("nope")],
+    });
+    let HostEvent::Failed { error, .. } = next(&rx) else {
+        panic!("expected failure")
+    };
+    assert!(error.contains("nope"), "{error}");
+    let xml = probe.lock().unwrap().domain_xml("arch-gpu").unwrap();
+    assert!(xml.contains(">8<"), "definition untouched");
+}
+
+/// Shares one fake between the worker and the test.
+struct Proxy(std::sync::Arc<std::sync::Mutex<FakeHypervisor>>);
+
+impl Hypervisor for Proxy {
+    fn uri(&self) -> &str {
+        "qemu:///system"
+    }
+    fn list_domains(&self) -> vo_libvirt::Result<Vec<vo_libvirt::DomainInfo>> {
+        self.0.lock().unwrap().list_domains()
+    }
+    fn domain_xml(&self, n: &str) -> vo_libvirt::Result<String> {
+        self.0.lock().unwrap().domain_xml(n)
+    }
+    fn state(&self, n: &str) -> vo_libvirt::Result<PowerState> {
+        self.0.lock().unwrap().state(n)
+    }
+    fn define_xml(&mut self, x: &str) -> vo_libvirt::Result<()> {
+        self.0.lock().unwrap().define_xml(x)
+    }
+    fn undefine(&mut self, n: &str) -> vo_libvirt::Result<()> {
+        self.0.lock().unwrap().undefine(n)
+    }
+    fn start(&mut self, n: &str) -> vo_libvirt::Result<()> {
+        self.0.lock().unwrap().start(n)
+    }
+    fn shutdown(&mut self, n: &str) -> vo_libvirt::Result<()> {
+        self.0.lock().unwrap().shutdown(n)
+    }
+    fn destroy(&mut self, n: &str) -> vo_libvirt::Result<()> {
+        self.0.lock().unwrap().destroy(n)
+    }
+    fn pause(&mut self, n: &str) -> vo_libvirt::Result<()> {
+        self.0.lock().unwrap().pause(n)
+    }
+    fn resume(&mut self, n: &str) -> vo_libvirt::Result<()> {
+        self.0.lock().unwrap().resume(n)
+    }
+    fn domain_capabilities(&self) -> vo_libvirt::Result<String> {
+        self.0.lock().unwrap().domain_capabilities()
+    }
+    fn create_snapshot(&mut self, n: &str, s: &str, d: &str) -> vo_libvirt::Result<()> {
+        self.0.lock().unwrap().create_snapshot(n, s, d)
+    }
+    fn snapshot_names(&self, n: &str) -> vo_libvirt::Result<Vec<String>> {
+        self.0.lock().unwrap().snapshot_names(n)
+    }
+    fn screenshot(&self, n: &str) -> vo_libvirt::Result<vo_libvirt::Screenshot> {
+        self.0.lock().unwrap().screenshot(n)
+    }
+    fn open_graphics(&self, n: &str) -> vo_libvirt::Result<std::os::unix::net::UnixStream> {
+        self.0.lock().unwrap().open_graphics(n)
+    }
+    fn networks(&self) -> vo_libvirt::Result<Vec<vo_libvirt::NetworkInfo>> {
+        self.0.lock().unwrap().networks()
+    }
+    fn storage_pools(&self) -> vo_libvirt::Result<Vec<vo_libvirt::PoolInfo>> {
+        self.0.lock().unwrap().storage_pools()
+    }
+    fn create_volume(&mut self, p: &str, n: &str, c: u64, f: &str) -> vo_libvirt::Result<String> {
+        self.0.lock().unwrap().create_volume(p, n, c, f)
+    }
 }
