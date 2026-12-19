@@ -37,6 +37,12 @@ fn host_kind_labels_match_the_mockup() {
         HostKind::from_uri("qemu+ssh://will@homelab/system"),
         HostKind::Ssh
     );
+    assert_eq!(HostKind::from_uri("bhyve:///system"), HostKind::Bhyve);
+    assert_eq!(HostKind::Bhyve.tag(), "bhyve");
+    assert_eq!(
+        HostKind::from_uri("bhyve+ssh://will@freebsd/system"),
+        HostKind::Ssh
+    );
 }
 
 #[test]
@@ -50,4 +56,6 @@ fn host_labels_are_short_like_the_mockup() {
         "10.0.0.5"
     );
     assert_eq!(l("test:///default"), "test:///default");
+    assert_eq!(l("bhyve:///system"), "This computer");
+    assert_eq!(l("bhyve+ssh://will@freebsd.lan/system"), "freebsd.lan");
 }

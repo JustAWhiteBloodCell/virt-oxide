@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
-use vo_core::connection::Transport;
+use vo_core::connection::{Driver, Transport};
 use vo_snap::{SnapContext, assert_snapshot};
 use vo_ui::connect::{ConnectDialog, ConnectEvent, Field, TestStatus};
 use vo_ui::theme::UI_FONT;
@@ -129,4 +129,49 @@ fn bad_port_text_is_an_error(cx: &mut TestAppContext) {
         d.set_field(Field::Port, "ssh", window, cx);
     });
     view.read_with(cx, |d, _| assert!(d.uri().is_err()));
+}
+
+#[test]
+fn connect_dialog_bhyve_over_ssh() {
+    let mut s = snap();
+    let image = s.render_view(size(px(720.), px(560.)), |window, cx| {
+        let mut d = ConnectDialog::new(window, cx);
+        d.set_driver(Driver::Bhyve, cx);
+        d.set_transport(Transport::Ssh, cx);
+        d.set_field(Field::User, "will", window, cx);
+        d.set_field(Field::Host, "freebsd.lan", window, cx);
+        d
+    });
+    assert_snapshot!("connect_dialog_bhyve_ssh", image);
+}
+
+#[gpui::test]
+fn bhyve_hosts_have_no_session(cx: &mut TestAppContext) {
+    let (view, cx, events) = dialog(cx);
+    click(cx, "transport-session");
+    click(cx, "driver-bhyve");
+    cx.run_until_parked();
+    // The per-user choice goes away and the form falls back to the system instance.
+    assert!(cx.debug_bounds("transport-session").is_none());
+    view.read_with(cx, |d, _| assert_eq!(d.uri(), Ok("bhyve:///system".into())));
+    click(cx, "connect-ok");
+    assert_eq!(
+        events.borrow().as_slice(),
+        [ConnectEvent::Connect("bhyve:///system".into())]
+    );
+    click(cx, "driver-qemu");
+    cx.run_until_parked();
+    view.read_with(cx, |d, _| assert_eq!(d.uri(), Ok("qemu:///system".into())));
+}
+
+#[gpui::test]
+fn editing_a_bhyve_host_keeps_bhyve(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ConnectDialog::new(window, cx).with_uri("bhyve+ssh://will@freebsd.lan/system", window, cx)
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |d, _| {
+        assert_eq!(d.uri(), Ok("bhyve+ssh://will@freebsd.lan/system".into()))
+    });
 }

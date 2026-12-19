@@ -9,25 +9,61 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Transport {
-    /// `qemu:///system` on this machine.
+    /// The system instance on this machine (`qemu:///system`, `bhyve:///system`).
     #[default]
     LocalSystem,
     /// `qemu:///session` on this machine.
     LocalSession,
-    /// A remote host over SSH (`qemu+ssh://`).
+    /// A remote host over SSH (`qemu+ssh://`, `bhyve+ssh://`).
     Ssh,
+}
+
+/// Which libvirt driver a host runs: QEMU/KVM on Linux, bhyve on FreeBSD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Driver {
+    #[default]
+    Qemu,
+    Bhyve,
+}
+
+impl Driver {
+    /// The URI scheme, as in `qemu:///system` and `qemu+ssh://`.
+    pub fn scheme(self) -> &'static str {
+        match self {
+            Self::Qemu => "qemu",
+            Self::Bhyve => "bhyve",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Qemu => "QEMU/KVM",
+            Self::Bhyve => "bhyve",
+        }
+    }
+
+    /// The driver a libvirt URI names; `None` for others (`test:///`).
+    pub fn from_uri(uri: &str) -> Option<Self> {
+        let scheme = uri.split("://").next()?;
+        match scheme.split('+').next()? {
+            "qemu" => Some(Self::Qemu),
+            "bhyve" => Some(Self::Bhyve),
+            _ => None,
+        }
+    }
 }
 
 /// The fields of the Connect to Host dialog.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HostForm {
+    pub driver: Driver,
     pub transport: Transport,
     /// SSH user; empty means whatever `ssh host` would use.
     pub user: String,
     pub host: String,
     pub port: Option<u16>,
     pub keyfile: Option<String>,
-    /// Remote `qemu:///session` instead of `system`.
+    /// Remote `qemu:///session` instead of `system` (QEMU only).
     pub session: bool,
 }
 
@@ -41,13 +77,24 @@ pub enum FormError {
     BadUser,
     #[error("The port must be between 1 and 65535")]
     BadPort,
+    #[error("bhyve has no per-user session: connect to the system instance")]
+    NoBhyveSession,
 }
 
 impl HostForm {
     pub fn uri(&self) -> Result<String, FormError> {
+        let scheme = self.driver.scheme();
+        let session = match self.transport {
+            Transport::LocalSession => true,
+            Transport::Ssh => self.session,
+            Transport::LocalSystem => false,
+        };
+        if session && self.driver == Driver::Bhyve {
+            return Err(FormError::NoBhyveSession);
+        }
         match self.transport {
-            Transport::LocalSystem => return Ok("qemu:///system".into()),
-            Transport::LocalSession => return Ok("qemu:///session".into()),
+            Transport::LocalSystem => return Ok(format!("{scheme}:///system")),
+            Transport::LocalSession => return Ok(format!("{scheme}:///session")),
             Transport::Ssh => {}
         }
         let host = self.host.trim();
@@ -70,7 +117,7 @@ impl HostForm {
         if self.port == Some(0) {
             return Err(FormError::BadPort);
         }
-        let mut uri = String::from("qemu+ssh://");
+        let mut uri = format!("{scheme}+ssh://");
         if !user.is_empty() {
             uri.push_str(user);
             uri.push('@');
@@ -98,17 +145,23 @@ impl HostForm {
 
     /// Fills the form from a URI it could have built. Other URIs give `None`.
     pub fn from_uri(uri: &str) -> Option<Self> {
-        match uri {
-            "qemu:///system" => return Some(Self::default()),
-            "qemu:///session" => {
+        let driver = Driver::from_uri(uri)?;
+        let scheme = driver.scheme();
+        let local = Self {
+            driver,
+            ..Self::default()
+        };
+        match uri.strip_prefix(scheme) {
+            Some(":///system") => return Some(local),
+            Some(":///session") if driver == Driver::Qemu => {
                 return Some(Self {
                     transport: Transport::LocalSession,
-                    ..Self::default()
+                    ..local
                 });
             }
             _ => {}
         }
-        let rest = uri.strip_prefix("qemu+ssh://")?;
+        let rest = uri.strip_prefix(scheme)?.strip_prefix("+ssh://")?;
         let (rest, query) = match rest.split_once('?') {
             Some((r, q)) => (r, Some(q)),
             None => (rest, None),
@@ -116,7 +169,7 @@ impl HostForm {
         let (authority, path) = rest.split_once('/')?;
         let session = match path {
             "system" => false,
-            "session" => true,
+            "session" if driver == Driver::Qemu => true,
             _ => return None,
         };
         let (user, hostport) = match authority.rsplit_once('@') {
@@ -142,6 +195,7 @@ impl HostForm {
             .find_map(|kv| kv.strip_prefix("keyfile="))
             .map(str::to_owned);
         Some(Self {
+            driver,
             transport: Transport::Ssh,
             user,
             host,

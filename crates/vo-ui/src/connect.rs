@@ -10,7 +10,7 @@ use gpui::{
     prelude::*, px,
 };
 use gpui_component::input::{InputEvent, InputState};
-use vo_core::connection::{HostForm, Transport};
+use vo_core::connection::{Driver, HostForm, Transport};
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, mono, primary_button};
@@ -111,6 +111,7 @@ impl ConnectDialog {
     /// Prefills the form from a saved URI (Edit host).
     pub fn with_uri(mut self, uri: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         if let Some(form) = HostForm::from_uri(uri) {
+            self.set_driver(form.driver, cx);
             self.set_transport(form.transport, cx);
             self.set_field(Field::User, &form.user, window, cx);
             self.set_field(Field::Host, &form.host, window, cx);
@@ -124,6 +125,20 @@ impl ConnectDialog {
             );
         }
         self
+    }
+
+    /// QEMU/KVM or bhyve. bhyve has no per-user session, so picking it
+    /// moves a local session choice to the system instance.
+    pub fn set_driver(&mut self, driver: Driver, cx: &mut Context<Self>) {
+        self.form.driver = driver;
+        if driver == Driver::Bhyve {
+            self.form.session = false;
+            if self.form.transport == Transport::LocalSession {
+                self.form.transport = Transport::LocalSystem;
+            }
+        }
+        self.status = TestStatus::NotRun;
+        cx.notify();
     }
 
     pub fn set_transport(&mut self, t: Transport, cx: &mut Context<Self>) {
@@ -197,7 +212,7 @@ impl ConnectDialog {
         &self,
         id: &'static str,
         label: &'static str,
-        hint: &'static str,
+        hint: impl Into<SharedString>,
         t: Transport,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -219,9 +234,36 @@ impl ConnectDialog {
                 div()
                     .text_size(text_xs())
                     .text_color(th.text_muted)
-                    .child(hint),
+                    .child(hint.into()),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_transport(t, cx)))
+    }
+
+    fn driver_option(
+        &self,
+        id: &'static str,
+        driver: Driver,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let th = self.theme;
+        let on = self.form.driver == driver;
+        div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .px(px(12.))
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(if on { th.accent } else { th.border_strong })
+            .when(on, |d| d.bg(th.selection))
+            .when(!on, |d| d.hover(|d| d.bg(th.border)))
+            .child(match driver {
+                Driver::Qemu => "QEMU/KVM (Linux)",
+                Driver::Bhyve => "bhyve (FreeBSD)",
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_driver(driver, cx)))
     }
 
     fn field_row(&self, field: Field, input: &Entity<InputState>) -> impl IntoElement {
@@ -288,6 +330,8 @@ impl Render for ConnectDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let ssh = self.form.transport == Transport::Ssh;
+        let bhyve = self.form.driver == Driver::Bhyve;
+        let scheme = self.form.driver.scheme();
         let uri = self.uri();
         let valid = uri.is_ok();
         let preview = match &uri {
@@ -314,6 +358,7 @@ impl Render for ConnectDialog {
             .child(
                 div()
                     .h(px(42.))
+                    .flex_none()
                     .px(px(16.))
                     .flex()
                     .items_center()
@@ -332,21 +377,43 @@ impl Render for ConnectDialog {
                     .child(
                         div()
                             .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .w(px(90.))
+                                    .flex_none()
+                                    .text_color(t.text_muted)
+                                    .child("Hypervisor"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .child(self.driver_option("driver-qemu", Driver::Qemu, cx))
+                                    .child(self.driver_option("driver-bhyve", Driver::Bhyve, cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
                             .gap(px(8.))
                             .child(self.transport_option(
                                 "transport-system",
                                 "This computer",
-                                "qemu:///system · all VMs",
+                                format!("{scheme}:///system · all VMs"),
                                 Transport::LocalSystem,
                                 cx,
                             ))
-                            .child(self.transport_option(
-                                "transport-session",
-                                "This computer, my user",
-                                "qemu:///session · no root",
-                                Transport::LocalSession,
-                                cx,
-                            ))
+                            .when(!bhyve, |d| {
+                                d.child(self.transport_option(
+                                    "transport-session",
+                                    "This computer, my user",
+                                    "qemu:///session · no root",
+                                    Transport::LocalSession,
+                                    cx,
+                                ))
+                            })
                             .child(self.transport_option(
                                 "transport-ssh",
                                 "Remote host",

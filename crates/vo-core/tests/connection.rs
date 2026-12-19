@@ -1,7 +1,7 @@
 //! Connect to Host: the form builds the libvirt URI, and saved hosts live in
 //! a plain file, one URI per line.
 
-use vo_core::connection::{FormError, HostForm, HostsFile, Transport};
+use vo_core::connection::{Driver, FormError, HostForm, HostsFile, Transport};
 
 fn ssh(user: &str, host: &str) -> HostForm {
     HostForm {
@@ -120,4 +120,49 @@ fn default_location_follows_xdg() {
         std::path::PathBuf::from("/home/will/.config/virt-oxide/hosts")
     );
     assert_eq!(HostsFile::default_path_from(None, None), None);
+}
+
+#[test]
+fn bhyve_hosts() {
+    let mut f = HostForm {
+        driver: Driver::Bhyve,
+        ..HostForm::default()
+    };
+    assert_eq!(f.uri().unwrap(), "bhyve:///system");
+    // bhyve has no per-user daemon.
+    f.transport = Transport::LocalSession;
+    assert_eq!(f.uri(), Err(FormError::NoBhyveSession));
+    let mut f = ssh("will", "freebsd.lan");
+    f.driver = Driver::Bhyve;
+    assert_eq!(f.uri().unwrap(), "bhyve+ssh://will@freebsd.lan/system");
+    f.session = true;
+    assert_eq!(f.uri(), Err(FormError::NoBhyveSession));
+    for uri in [
+        "bhyve:///system",
+        "bhyve+ssh://will@freebsd.lan/system",
+        "bhyve+ssh://root@10.2.0.108:2222/system?keyfile=/k/id",
+    ] {
+        let f = HostForm::from_uri(uri).unwrap_or_else(|| panic!("{uri} parses"));
+        assert_eq!(f.driver, Driver::Bhyve);
+        assert_eq!(f.uri().unwrap(), uri);
+    }
+    assert_eq!(HostForm::from_uri("bhyve:///session"), None);
+    assert_eq!(
+        HostForm::from_uri("qemu:///system").unwrap().driver,
+        Driver::Qemu
+    );
+}
+
+#[test]
+fn driver_from_uri() {
+    assert_eq!(Driver::from_uri("qemu:///system"), Some(Driver::Qemu));
+    assert_eq!(Driver::from_uri("qemu+ssh://h/system"), Some(Driver::Qemu));
+    assert_eq!(Driver::from_uri("bhyve:///system"), Some(Driver::Bhyve));
+    assert_eq!(
+        Driver::from_uri("bhyve+ssh://h/system"),
+        Some(Driver::Bhyve)
+    );
+    assert_eq!(Driver::from_uri("test:///default"), None);
+    assert_eq!(Driver::Bhyve.label(), "bhyve");
+    assert_eq!(Driver::Qemu.label(), "QEMU/KVM");
 }

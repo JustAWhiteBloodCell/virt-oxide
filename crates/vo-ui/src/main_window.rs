@@ -1746,6 +1746,7 @@ fn host_label(host: &HostNode) -> String {
     match host.kind {
         HostKind::System => format!("{} (qemu:///system)", host.label),
         HostKind::Session => format!("{} (qemu:///session)", host.label),
+        HostKind::Bhyve => format!("{} (bhyve:///system)", host.label),
         HostKind::Ssh => host.label.clone(),
     }
 }

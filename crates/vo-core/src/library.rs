@@ -11,12 +11,16 @@ pub enum HostKind {
     Session,
     /// A remote host over SSH.
     Ssh,
+    /// `bhyve:///system` on this machine (FreeBSD).
+    Bhyve,
 }
 
 impl HostKind {
     pub fn from_uri(uri: &str) -> Self {
         if uri.contains("+ssh://") {
             Self::Ssh
+        } else if uri.starts_with("bhyve:") {
+            Self::Bhyve
         } else if uri.ends_with("/session") {
             Self::Session
         } else {
@@ -30,14 +34,18 @@ impl HostKind {
             Self::System => "system",
             Self::Session => "session",
             Self::Ssh => "ssh",
+            Self::Bhyve => "bhyve",
         }
     }
 }
 
 /// What the Library calls a host given only its URI: "This computer" for
-/// local QEMU, the host name for remote ones.
+/// local QEMU or bhyve, the host name for remote ones.
 pub fn host_label_for_uri(uri: &str) -> String {
-    if uri == "qemu:///system" || uri == "qemu:///session" {
+    if matches!(
+        uri,
+        "qemu:///system" | "qemu:///session" | "bhyve:///system"
+    ) {
         return "This computer".to_owned();
     }
     match uri.split_once("://") {
