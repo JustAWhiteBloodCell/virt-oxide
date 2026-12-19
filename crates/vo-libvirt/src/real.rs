@@ -90,6 +90,9 @@ impl LibvirtHypervisor {
         // Events and keepalives need the loop running before the
         // connection opens.
         start_event_loop();
+        // libvirt prints every failed call to stderr by default. Errors
+        // reach the user through our own results, so silence that.
+        virt::error::clear_error_callback();
         let conn = Connect::open(Some(uri)).map_err(lv)?;
         // Notice a dead ssh host within ~30 s instead of at the next call.
         // Local drivers don't support keepalive; that's fine.

@@ -236,4 +236,14 @@ fn a_vm_without_a_display_gets_one() {
     assert!(d.displays().is_empty());
     d.add_vnc_display();
     assert_eq!(d.vnc_display_index(), Some(0));
+    assert!(d.has_video(), "a display comes with a video adapter");
+    let mut headless = Domain::parse(&WIN11_UEFI.replace(
+        "</devices>",
+        "<video><model type='none'/></video></devices>",
+    ))
+    .unwrap();
+    assert!(!headless.has_video());
+    headless.add_vnc_display();
+    assert!(headless.has_video());
+    assert_eq!(headless.to_xml().matches("<video>").count(), 1);
 }

@@ -414,6 +414,14 @@ impl Domain {
             .unwrap_or_default()
     }
 
+    /// Whether the VM has a video adapter (a screen QEMU can grab).
+    pub fn has_video(&self) -> bool {
+        self.root.get_child("devices").is_some_and(|d| {
+            children(d, "video")
+                .any(|v| v.get_child("model").and_then(|m| attr(m, "type")) != Some("none"))
+        })
+    }
+
     /// Where the first VNC display sits in [`Domain::displays`].
     pub fn vnc_display_index(&self) -> Option<usize> {
         self.displays().iter().position(|k| k == "vnc")
@@ -434,5 +442,18 @@ impl Domain {
         listen.attributes.insert("type".into(), "address".into());
         g.children.push(XMLNode::Element(listen));
         insert_device(&mut self.root, "graphics", g);
+        // A display needs a video adapter to show anything.
+        if !self.has_video() {
+            if let Some(devices) = self.root.get_mut_child("devices") {
+                devices
+                    .children
+                    .retain(|n| n.as_element().is_none_or(|e| e.name != "video"));
+            }
+            let mut model = Element::new("model");
+            model.attributes.insert("type".into(), "virtio".into());
+            let mut video = Element::new("video");
+            video.children.push(XMLNode::Element(model));
+            insert_device(&mut self.root, "video", video);
+        }
     }
 }

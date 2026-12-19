@@ -774,28 +774,39 @@ impl MainWindow {
         if self.consoles.contains_key(&(host, name.to_owned())) {
             return; // The console shows the screen live.
         }
-        if matches!(
-            self.vm_state(host, name),
-            Some(PowerState::Running | PowerState::Paused)
-        ) {
+        // A headless VM (no display) has no screen to grab.
+        let headless = self.tabs.iter().any(|t| {
+            t.host == host
+                && t.name == name
+                && matches!(&t.config, TabConfig::Loaded(d) if d.displays().is_empty() && !d.has_video())
+        });
+        if !headless
+            && matches!(
+                self.vm_state(host, name),
+                Some(PowerState::Running | PowerState::Paused)
+            )
+        {
             self.send(host, HostCommand::Screenshot(name.into()));
         }
     }
 
     /// Keeps the active tab's screenshot fresh, like VMware's live
     /// thumbnail. Every few seconds while the window is open.
+    /// Asks for a fresh screenshot of the active tab's VM.
+    pub fn refresh_active_screenshot(&mut self, _cx: &mut Context<Self>) {
+        if let Some(i) = self.active {
+            let (host, name) = (self.tabs[i].host, self.tabs[i].name.clone());
+            self.refresh_screenshot(host, &name);
+        }
+    }
+
     pub fn start_screenshot_refresh(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(3))
                     .await;
-                let alive = this.update(cx, |w, _| {
-                    if let Some(i) = w.active {
-                        let (host, name) = (w.tabs[i].host, w.tabs[i].name.clone());
-                        w.refresh_screenshot(host, &name);
-                    }
-                });
+                let alive = this.update(cx, |w, cx| w.refresh_active_screenshot(cx));
                 if alive.is_err() {
                     break;
                 }
@@ -1427,7 +1438,13 @@ impl MainWindow {
             "spice" => "This VM's display is SPICE".to_owned(),
             other => format!("This VM's display is {other}"),
         };
-        let text = if added {
+        let text = if kind.is_empty() && added {
+            "A display is added: shut the VM down and power it on again to see its screen."
+                .to_owned()
+        } else if kind.is_empty() {
+            "This VM has no display, so there is no screen to show. Add one to use the console; it takes effect the next time the VM powers on."
+                .to_owned()
+        } else if added {
             format!(
                 "{what}, and the console speaks VNC. A VNC display is added: shut the VM down and power it on again to use the console."
             )
@@ -1459,7 +1476,11 @@ impl MainWindow {
                             .cursor_pointer()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.link)
-                            .child("Add a VNC display")
+                            .child(if kind.is_empty() {
+                                "Add a display"
+                            } else {
+                                "Add a VNC display"
+                            })
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.add_vnc_display(i, cx)
                             })),
@@ -1560,6 +1581,8 @@ impl MainWindow {
         };
         let has_pci = matches!(&vm.config, TabConfig::Loaded(d) if !d.pci_hostdevs().is_empty());
         let no_vnc = self.no_vnc_note(i, cx);
+        let headless =
+            matches!(&vm.config, TabConfig::Loaded(d) if d.displays().is_empty() && !d.has_video());
         div()
             .flex_1()
             .flex()
@@ -1629,6 +1652,7 @@ impl MainWindow {
                                         .size_full()
                                         .object_fit(ObjectFit::Contain),
                                 ),
+                                None if headless => d.child("No display"),
                                 None => d.child("No screenshot yet"),
                             })
                     })

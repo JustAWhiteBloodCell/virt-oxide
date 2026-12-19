@@ -675,3 +675,40 @@ fn main_window_spice_only() {
     });
     assert_snapshot!("main_window_spice_only", image);
 }
+
+/// A headless VM (no display, no video) has no screen: asking QEMU for
+/// one only fills the log with "There is no console" errors.
+#[gpui::test]
+fn a_headless_vm_is_not_asked_for_screenshots(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| w.open_vm("win11-dev", fixtures::WIN11_XML, cx));
+    sent.take();
+    view.update(cx, |w, cx| w.refresh_active_screenshot(cx));
+    assert!(
+        !sent
+            .take()
+            .iter()
+            .any(|c| matches!(c, HostCommand::Screenshot(_))),
+        "no screenshot for a VM with no display"
+    );
+    // With a display, it asks.
+    let shown = fixtures::WIN11_XML.replace(
+        "</devices>",
+        "<graphics type='vnc'/><video><model type='virtio'/></video></devices>",
+    );
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Xml {
+                name: "win11-dev".into(),
+                xml: shown,
+            },
+            cx,
+        );
+        w.refresh_active_screenshot(cx)
+    });
+    assert!(
+        sent.take()
+            .contains(&HostCommand::Screenshot("win11-dev".into()))
+    );
+}
