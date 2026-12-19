@@ -75,6 +75,10 @@ fn ctrl_b_powers_on_the_selected_vm(cx: &mut TestAppContext) {
 fn ctrl_e_shuts_down_and_ctrl_shift_p_pauses_then_resumes(cx: &mut TestAppContext) {
     let (view, cx, sent) = window(cx);
     view.update(cx, |w, cx| w.open_vm("win11-dev", fixtures::WIN11_XML, cx));
+    assert_eq!(
+        sent.take(),
+        vec![HostCommand::OpenConsole("win11-dev".into())]
+    );
     cx.simulate_keystrokes("ctrl-e");
     cx.simulate_keystrokes("ctrl-shift-p");
     assert_eq!(
@@ -531,7 +535,8 @@ fn opening_a_running_vm_asks_for_its_screen(cx: &mut TestAppContext) {
         sent.take(),
         vec![
             HostCommand::FetchXml("win11-dev".into()),
-            HostCommand::Screenshot("win11-dev".into())
+            HostCommand::Screenshot("win11-dev".into()),
+            HostCommand::OpenConsole("win11-dev".into())
         ]
     );
     // A powered-off VM has no screen to ask for.

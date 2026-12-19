@@ -6528,6 +6528,7 @@ dependencies = [
  "thiserror 2.0.21",
  "vo-libvirt",
  "vo-model",
+ "vo-vnc",
  "xmltree",
 ]
 
@@ -6538,6 +6539,7 @@ dependencies = [
  "thiserror 2.0.21",
  "virt",
  "vo-model",
+ "vo-vnc",
 ]
 
 [[package]]
@@ -6572,6 +6574,7 @@ dependencies = [
  "vo-libvirt",
  "vo-model",
  "vo-snap",
+ "vo-vnc",
 ]
 
 [[package]]

@@ -9,6 +9,11 @@ that owns the libvirt connection, so the UI never blocks on libvirt. Opening a
 VM tab reads its real definition, the library follows power state (polled
 every 2 s, so `virsh` changes show up), and power on, pause/resume, shut down
 and power off work from the toolbar, the Summary page and VMware's shortcuts.
+A running VM's tab opens on its live console (VNC). Click in it or press
+Ctrl+G to send keyboard and mouse to the VM; Ctrl+Alt gives them back. The
+toolbar's Summary/Console button switches views. Consoles work for VMs on this
+computer today; remote (SSH) hosts get theirs next.
+
 Running VMs show a live screenshot on their Summary page, refreshed every few
 seconds, over local and SSH connections alike. VM Settings (Ctrl+D) edits memory, processors and firmware against the host's
 real capabilities, takes a snapshot before a firmware switch, and saves
@@ -43,6 +48,8 @@ setup (`~/.ssh/config`, ssh-agent, known_hosts).
 | Ctrl+Alt+E | Power off (pull the plug) |
 | Ctrl+Shift+P | Pause / resume |
 | Ctrl+W | Close tab |
+| Ctrl+G | Send input to the VM console |
+| Ctrl+Alt | Release input from the console |
 
 ## Crates
 
@@ -52,6 +59,7 @@ setup (`~/.ssh/config`, ssh-agent, known_hosts).
 | `vo-core` | View models and change planners (BIOS to UEFI, Summary rows, Library). No GUI. |
 | `vo-libvirt` | `Hypervisor` trait, libvirt backend (`virt` crate) and an in-memory fake. |
 | `vo-snap` | Screenshot tests for GPUI views. |
+| `vo-vnc` | Small VNC (RFB 3.8) client for VM consoles, plus a fake VNC desktop for tests and demo mode. |
 | `vo-ui` | GPUI views. |
 | `virt-oxide` | The binary. |
 

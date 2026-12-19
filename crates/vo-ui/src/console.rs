@@ -1,0 +1,412 @@
+//! A VM's live console inside its tab: the guest's screen, scaled to fit,
+//! with keyboard and mouse going to the guest while it has the grab.
+//!
+//! Grabbing works like VMware Workstation: click in the console or press
+//! Ctrl+G to send input to the VM, press Ctrl+Alt to get it back. While the
+//! console has the grab every key goes to the guest, app shortcuts included.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::os::unix::net::UnixStream;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use futures::StreamExt;
+use gpui::{
+    Bounds, Context, Corners, EventEmitter, FocusHandle, KeyDownEvent, KeyUpEvent, Modifiers,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, RenderImage, ScrollEvent, Window, canvas, div, point, prelude::*, px, size,
+};
+use vo_core::console::{Console, ConsoleEvent, Frame};
+use vo_vnc::keysym;
+
+use crate::theme::Theme;
+
+/// What the console tells the main window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConsoleViewEvent {
+    /// The session ended; `Some` carries an error worth showing.
+    Closed(Option<String>),
+    /// The guest got or lost the keyboard; the status bar says how to
+    /// switch.
+    Grab(bool),
+}
+
+/// Key context while the guest has the keyboard. App shortcuts are bound
+/// with `!ConsoleGrabbed` so they reach the guest instead.
+pub const GRABBED_CONTEXT: &str = "ConsoleGrabbed";
+
+pub struct ConsoleView {
+    theme: Theme,
+    console: Console,
+    name: String,
+    /// Guest screen size, once connected.
+    guest: Option<(u16, u16)>,
+    image: Option<Arc<RenderImage>>,
+    /// Frames replaced since the last paint, to free from the GPU atlas.
+    stale: Vec<Arc<RenderImage>>,
+    /// Where the last frame was painted, for mapping the pointer.
+    painted: Rc<Cell<Bounds<Pixels>>>,
+    grabbed: bool,
+    buttons: u8,
+    /// Keys the guest saw go down, by GPUI key name, so key-up sends the same
+    /// keysym and nothing stays stuck when the grab ends.
+    held: HashMap<String, u32>,
+    /// Modifier state as last sent to the guest.
+    mods: Modifiers,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<ConsoleViewEvent> for ConsoleView {}
+
+impl ConsoleView {
+    /// Starts a VNC session on `socket` (the VM's display).
+    pub fn new(name: &str, socket: UnixStream, cx: &mut Context<Self>) -> Self {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let console = Console::start(socket, move |ev| {
+            let _ = tx.unbounded_send(ev);
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(ev) = rx.next().await {
+                if this.update(cx, |v, cx| v.apply(ev, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            theme: Theme::dark(),
+            console,
+            name: name.to_owned(),
+            guest: None,
+            image: None,
+            stale: Vec::new(),
+            painted: Rc::new(Cell::new(Bounds::default())),
+            grabbed: false,
+            buttons: 0,
+            held: HashMap::new(),
+            mods: Modifiers::default(),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn grabbed(&self) -> bool {
+        self.grabbed
+    }
+
+    /// The guest's screen size, once the console is connected.
+    pub fn guest_size(&self) -> Option<(u16, u16)> {
+        self.guest
+    }
+
+    /// Whether a picture of the guest is waiting to be drawn or drawn.
+    pub fn has_picture(&self) -> bool {
+        self.image.is_some() || self.console.has_frame()
+    }
+
+    fn apply(&mut self, ev: ConsoleEvent, cx: &mut Context<Self>) {
+        match ev {
+            ConsoleEvent::Connected { width, height, .. } => self.guest = Some((width, height)),
+            ConsoleEvent::Frame | ConsoleEvent::Bell => {}
+            ConsoleEvent::Closed(reason) => {
+                self.grabbed = false;
+                cx.emit(ConsoleViewEvent::Closed(reason));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Gives the guest the keyboard and mouse.
+    pub fn grab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if !self.grabbed {
+            self.grabbed = true;
+            // Modifiers already held (Ctrl of Ctrl+G) aren't the guest's.
+            self.mods = window.modifiers();
+            cx.emit(ConsoleViewEvent::Grab(true));
+            cx.notify();
+        }
+    }
+
+    /// Takes the keyboard back, releasing anything the guest saw go down.
+    pub fn release(&mut self, cx: &mut Context<Self>) {
+        if !self.grabbed {
+            return;
+        }
+        self.grabbed = false;
+        for (_, sym) in self.held.drain() {
+            self.console.key(false, sym);
+        }
+        let none = Modifiers::default();
+        send_modifiers(&self.console, self.mods, none);
+        self.mods = none;
+        if self.buttons != 0 {
+            self.buttons = 0;
+            self.send_pointer(self.painted.get().center());
+        }
+        cx.emit(ConsoleViewEvent::Grab(false));
+        cx.notify();
+    }
+
+    fn key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.grabbed {
+            return;
+        }
+        cx.stop_propagation();
+        let k = &ev.keystroke;
+        // Modifier changes normally arrive on their own; catch up in case
+        // the platform folded one into this key press.
+        send_modifiers(&self.console, self.mods, k.modifiers);
+        self.mods = k.modifiers;
+        let Some(sym) = keysym_for(&k.key, k.key_char.as_deref(), &k.modifiers) else {
+            return;
+        };
+        // Auto-repeat arrives as more key-downs; the guest wants those too.
+        self.held.insert(k.key.clone(), sym);
+        self.console.key(true, sym);
+    }
+
+    fn key_up(&mut self, ev: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.grabbed {
+            return;
+        }
+        cx.stop_propagation();
+        if let Some(sym) = self.held.remove(&ev.keystroke.key) {
+            self.console.key(false, sym);
+        }
+    }
+
+    fn modifiers_changed(
+        &mut self,
+        ev: &ModifiersChangedEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.grabbed {
+            return;
+        }
+        let m = ev.modifiers;
+        if m.control && m.alt {
+            // Ctrl+Alt is VMware's release combination. The guest may have
+            // seen one of the two go down; release() lets it go again.
+            self.release(cx);
+            return;
+        }
+        send_modifiers(&self.console, self.mods, m);
+        self.mods = m;
+    }
+
+    fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.painted.get().contains(&ev.position) {
+            return;
+        }
+        // Otherwise the main window takes focus back as the click bubbles.
+        cx.stop_propagation();
+        if !self.grabbed {
+            self.grab(window, cx);
+        }
+        self.buttons |= button_bit(ev.button);
+        self.send_pointer(ev.position);
+    }
+
+    fn mouse_up(&mut self, ev: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        if !self.grabbed {
+            return;
+        }
+        self.buttons &= !button_bit(ev.button);
+        self.send_pointer(ev.position);
+    }
+
+    fn mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+        if self.grabbed {
+            self.send_pointer(ev.position);
+        }
+    }
+
+    fn scroll(&mut self, ev: &ScrollEvent, _: &mut Window, _: &mut Context<Self>) {
+        if !self.grabbed {
+            return;
+        }
+        let dy = ev.delta.pixel_delta(px(20.)).y;
+        if dy == px(0.) {
+            return;
+        }
+        // RFB wheel: a press and release of button 4 (up) or 5 (down).
+        let bit = if dy > px(0.) { 1 << 3 } else { 1 << 4 };
+        if let Some((x, y)) = self.guest_point(ev.position) {
+            self.console.pointer(self.buttons | bit, x, y);
+            self.console.pointer(self.buttons, x, y);
+        }
+    }
+
+    fn send_pointer(&self, at: Point<Pixels>) {
+        if let Some((x, y)) = self.guest_point(at) {
+            self.console.pointer(self.buttons, x, y);
+        }
+    }
+
+    /// Window position to guest pixel, clamped to the guest's screen.
+    fn guest_point(&self, at: Point<Pixels>) -> Option<(u16, u16)> {
+        let (gw, gh) = self.guest?;
+        let b = self.painted.get();
+        if b.size.width <= px(0.) || b.size.height <= px(0.) {
+            return None;
+        }
+        let fx = ((at.x - b.origin.x) / b.size.width).clamp(0., 1.);
+        let fy = ((at.y - b.origin.y) / b.size.height).clamp(0., 1.);
+        let x = (fx * gw as f32).min(gw.saturating_sub(1) as f32) as u16;
+        let y = (fy * gh as f32).min(gh.saturating_sub(1) as f32) as u16;
+        Some((x, y))
+    }
+
+    /// Swaps in the newest frame from the session, if any.
+    fn take_frame(&mut self) {
+        if let Some(frame) = self.console.take_frame()
+            && let Some(old) = self.image.replace(Arc::new(frame_image(frame)))
+        {
+            self.stale.push(old);
+        }
+    }
+}
+
+impl Drop for ConsoleView {
+    fn drop(&mut self) {
+        self.console.close();
+    }
+}
+
+/// The keysym for a key press, preferring the character the user's layout
+/// produced (so a German keyboard types German) unless Ctrl or Alt is held.
+pub fn keysym_for(key: &str, key_char: Option<&str>, mods: &Modifiers) -> Option<u32> {
+    if !mods.control
+        && !mods.alt
+        && let Some(c) = key_char
+    {
+        {
+            let mut chars = c.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next())
+                && !ch.is_control()
+            {
+                let cp = ch as u32;
+                return Some(if cp < 0x100 { cp } else { 0x0100_0000 + cp });
+            }
+        }
+    }
+    keysym::for_key(key, mods.shift)
+}
+
+fn send_modifiers(console: &Console, from: Modifiers, to: Modifiers) {
+    let pairs = [
+        (from.shift, to.shift, "shift"),
+        (from.control, to.control, "control"),
+        (from.alt, to.alt, "alt"),
+        (from.platform, to.platform, "platform"),
+    ];
+    for (was, is, key) in pairs {
+        if was != is
+            && let Some(sym) = keysym::for_key(key, false)
+        {
+            console.key(is, sym);
+        }
+    }
+}
+
+fn button_bit(b: MouseButton) -> u8 {
+    match b {
+        MouseButton::Left => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Right => 4,
+        MouseButton::Navigate(_) => 0,
+    }
+}
+
+fn frame_image(f: Frame) -> RenderImage {
+    // The session keeps BGRA, which is what GPUI uploads as-is.
+    let buf = image::RgbaImage::from_raw(f.width as u32, f.height as u32, f.bgra)
+        .expect("frame size matches its pixels");
+    RenderImage::new(vec![image::Frame::new(buf)])
+}
+
+/// `inner` scaled to fit inside `outer`, centred, keeping its aspect ratio.
+fn fit(outer: Bounds<Pixels>, w: u16, h: u16) -> Bounds<Pixels> {
+    let (ow, oh) = (f32::from(outer.size.width), f32::from(outer.size.height));
+    let scale = (ow / w as f32).min(oh / h as f32);
+    let (fw, fh) = (w as f32 * scale, h as f32 * scale);
+    Bounds {
+        origin: point(
+            outer.origin.x + px((ow - fw) / 2.),
+            outer.origin.y + px((oh - fh) / 2.),
+        ),
+        size: size(px(fw), px(fh)),
+    }
+}
+
+impl Render for ConsoleView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.grabbed && !self.focus.is_focused(window) {
+            // Focus went elsewhere (a dialog, a click in the Library).
+            self.release(cx);
+        }
+        self.take_frame();
+        for old in self.stale.drain(..) {
+            let _ = window.drop_image(old);
+        }
+        let t = &self.theme;
+        let image = self.image.clone();
+        let painted = self.painted.clone();
+        div()
+            .id("console")
+            .debug_selector(|| "console".into())
+            .key_context(if self.grabbed {
+                GRABBED_CONTEXT
+            } else {
+                "Console"
+            })
+            .track_focus(&self.focus)
+            .flex_1()
+            .size_full()
+            .min_h_0()
+            .bg(gpui::black())
+            .when(self.grabbed, |d| d.cursor(gpui::CursorStyle::Crosshair))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
+            .on_any_mouse_down(cx.listener(Self::mouse_down))
+            .capture_any_mouse_up(cx.listener(Self::mouse_up))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_scroll(cx.listener(Self::scroll))
+            .map(|d| match image {
+                Some(image) => d.child(
+                    canvas(
+                        move |bounds, _, _| {
+                            let s = image.size(0);
+                            let fitted = fit(bounds, s.width.0 as u16, s.height.0 as u16);
+                            painted.set(fitted);
+                            (image, fitted)
+                        },
+                        |_, (image, fitted), window, _| {
+                            let _ = window.paint_image(
+                                fitted,
+                                fitted,
+                                Corners::default(),
+                                image,
+                                0,
+                                false,
+                            );
+                        },
+                    )
+                    .size_full(),
+                ),
+                None => d
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(t.text_muted)
+                    .child(format!("Connecting to {}'s display…", self.name)),
+            })
+    }
+}

@@ -12,12 +12,16 @@
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex};
 
+pub mod fake;
 pub mod keysym;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum VncError {
     #[error("connection to the VM's display failed: {0}")]
     Io(String),
+    /// The other end hung up (the VM powered off, or we closed it).
+    #[error("the VM's display closed the connection")]
+    Closed,
     #[error("not a VNC server (got {0:?})")]
     NotVnc(String),
     #[error("the VM's display asks for a password, which virt-oxide can't send yet")]
@@ -32,7 +36,12 @@ pub enum VncError {
 
 impl From<io::Error> for VncError {
     fn from(e: io::Error) -> Self {
-        Self::Io(e.to_string())
+        match e.kind() {
+            io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset => Self::Closed,
+            _ => Self::Io(e.to_string()),
+        }
     }
 }
 

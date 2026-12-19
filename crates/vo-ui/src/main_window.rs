@@ -1,6 +1,6 @@
 //! The main window: menu bar, toolbar, Library, VM tabs, Summary, status bar.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -16,10 +16,11 @@ use vo_core::summary::VmSummary;
 use vo_model::{Domain, PowerState};
 
 use crate::connect::{ConnectDialog, ConnectEvent, TestStatus};
+use crate::console::{ConsoleView, ConsoleViewEvent};
 use crate::settings::{SettingsDialog, SettingsEvent};
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, caps_heading, dot, kv_row, mono};
-use crate::{CloseTab, OpenSettings, Pause, PowerOff, PowerOn, ShutDown};
+use crate::{CloseTab, GrabConsole, OpenSettings, Pause, PowerOff, PowerOn, ShutDown};
 
 /// Where the main window sends commands for one host. In the app this is the
 /// host's worker thread; tests pass a recorder.
@@ -53,7 +54,12 @@ struct VmTab {
     host: usize,
     name: String,
     config: TabConfig,
+    /// Show the Summary page even though a console is open.
+    summary: bool,
 }
+
+/// A VM, by host index and name.
+type VmKey = (usize, String);
 
 /// One power action the toolbar, the Summary page or a shortcut can ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +111,13 @@ pub struct MainWindow {
     hosts_file: Option<HostsFile>,
     /// Last screenshot of each VM, by (host, name).
     screens: HashMap<(usize, String), Arc<RenderImage>>,
+    /// Live consoles of open tabs.
+    consoles: HashMap<VmKey, (Entity<ConsoleView>, Subscription)>,
+    /// Consoles asked of a host and not yet answered.
+    console_pending: HashSet<VmKey>,
+    /// Running VMs whose console closed or failed: not reopened by itself
+    /// until the VM stops, or the user asks.
+    console_off: HashSet<VmKey>,
     /// Open VM tabs. Index 0 in the tab strip is always Home.
     tabs: Vec<VmTab>,
     /// `None` means Home.
@@ -126,6 +139,9 @@ impl MainWindow {
             connector: None,
             hosts_file: None,
             screens: HashMap::new(),
+            consoles: HashMap::new(),
+            console_pending: HashSet::new(),
+            console_off: HashSet::new(),
             hosts,
             tabs: Vec::new(),
             active: None,
@@ -321,6 +337,7 @@ impl MainWindow {
             },
             cx,
         );
+        self.sync_consoles(cx);
     }
 
     /// Opens (or switches to) the tab for `name` on `host` and asks the host
@@ -332,10 +349,111 @@ impl MainWindow {
         self.push_tab(host, name, TabConfig::Loading, cx);
         self.send(host, HostCommand::FetchXml(name.into()));
         self.refresh_screenshot(host, name);
+        self.sync_consoles(cx);
+    }
+
+    /// Opens a console for every open tab whose VM is running and has none,
+    /// unless its console closed while it kept running.
+    fn sync_consoles(&mut self, cx: &mut Context<Self>) {
+        let mut want = Vec::new();
+        for tab in &self.tabs {
+            let key = (tab.host, tab.name.clone());
+            let running = matches!(
+                self.vm_state(tab.host, &tab.name),
+                Some(PowerState::Running | PowerState::Paused)
+            );
+            if !running {
+                self.console_off.remove(&key);
+                continue;
+            }
+            if self.links[tab.host].is_some()
+                && !self.consoles.contains_key(&key)
+                && !self.console_pending.contains(&key)
+                && !self.console_off.contains(&key)
+            {
+                want.push(key);
+            }
+        }
+        for (host, name) in want {
+            self.console_pending.insert((host, name.clone()));
+            self.send(host, HostCommand::OpenConsole(name));
+        }
+        cx.notify();
+    }
+
+    /// Shows the active tab's console, reopening it if it had closed.
+    pub fn show_console(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        self.tabs[i].summary = false;
+        let key = (self.tabs[i].host, self.tabs[i].name.clone());
+        self.console_off.remove(&key);
+        self.sync_consoles(cx);
+    }
+
+    /// Shows the active tab's Summary page instead of its console.
+    pub fn show_summary(&mut self, cx: &mut Context<Self>) {
+        if let Some(i) = self.active {
+            self.tabs[i].summary = true;
+            cx.notify();
+        }
+    }
+
+    /// The console of the active tab, if it has one and shows it.
+    pub fn active_console(&self) -> Option<Entity<ConsoleView>> {
+        let tab = &self.tabs[self.active?];
+        if tab.summary {
+            return None;
+        }
+        self.consoles
+            .get(&(tab.host, tab.name.clone()))
+            .map(|(c, _)| c.clone())
+    }
+
+    fn console_opened(
+        &mut self,
+        host: usize,
+        name: String,
+        socket: vo_core::console::GraphicsSocket,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (host, name);
+        self.console_pending.remove(&key);
+        let open_tab = self.tabs.iter().any(|t| t.host == host && t.name == key.1);
+        let Some(stream) = socket.take() else { return };
+        if !open_tab || self.consoles.contains_key(&key) {
+            return; // The tab closed meanwhile; dropping the socket hangs up.
+        }
+        let view = cx.new(|cx| ConsoleView::new(&key.1, stream, cx));
+        let k = key.clone();
+        let sub = cx.subscribe(&view, move |this, _, ev: &ConsoleViewEvent, cx| {
+            match ev {
+                ConsoleViewEvent::Closed(reason) => {
+                    this.consoles.remove(&k);
+                    // Don't reopen by itself while the VM runs on. If the
+                    // host already reported it stopped, the next power on
+                    // should open a fresh console.
+                    if matches!(
+                        this.vm_state(k.0, &k.1),
+                        Some(PowerState::Running | PowerState::Paused)
+                    ) {
+                        this.console_off.insert(k.clone());
+                    }
+                    if let Some(r) = reason {
+                        this.notice = Some(format!("The console of {} closed: {r}", k.1));
+                    }
+                }
+                ConsoleViewEvent::Grab(_) => {}
+            }
+            cx.notify();
+        });
+        self.consoles.insert(key, (view, sub));
     }
 
     /// Asks for a fresh screenshot if the VM has a screen to show.
     fn refresh_screenshot(&mut self, host: usize, name: &str) {
+        if self.consoles.contains_key(&(host, name.to_owned())) {
+            return; // The console shows the screen live.
+        }
         if matches!(
             self.vm_state(host, name),
             Some(PowerState::Running | PowerState::Paused)
@@ -392,7 +510,9 @@ impl MainWindow {
             HostEvent::Domains(vms) => {
                 node.status = HostStatus::Connected;
                 node.vms = vms;
+                self.sync_consoles(cx);
             }
+            HostEvent::Console { name, socket } => self.console_opened(host, name, socket, cx),
             HostEvent::Xml { name, xml } => {
                 if let Some(tab) = self
                     .tabs
@@ -412,6 +532,11 @@ impl MainWindow {
                 action,
                 error,
             } => {
+                if action == HostCommand::OpenConsole(String::new()).verb() {
+                    let key = (host, name.clone());
+                    self.console_pending.remove(&key);
+                    self.console_off.insert(key);
+                }
                 if let Some(tab) = self
                     .tabs
                     .iter_mut()
@@ -497,6 +622,7 @@ impl MainWindow {
             host,
             name: name.to_owned(),
             config,
+            summary: false,
         });
         self.active = Some(self.tabs.len() - 1);
         cx.notify();
@@ -523,7 +649,12 @@ impl MainWindow {
 
     fn close_active(&mut self, _: &CloseTab, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.active.take() {
-            self.tabs.remove(i);
+            let tab = self.tabs.remove(i);
+            let key = (tab.host, tab.name);
+            // Dropping the console view hangs up.
+            self.consoles.remove(&key);
+            self.console_pending.remove(&key);
+            self.console_off.remove(&key);
             // Like VMware: focus moves to the tab on the left, Home for the first.
             self.active = i.checked_sub(1);
             cx.notify();
@@ -603,6 +734,33 @@ impl MainWindow {
                 .child(label)
         };
         let sep = || div().w(px(1.)).h(px(22.)).mx(px(6.)).bg(t.border_strong);
+        // Console and Summary are the two views of a running VM's tab.
+        let view_toggle = self.active.and_then(|i| {
+            let running = matches!(state, Some(PowerState::Running | PowerState::Paused));
+            if !running {
+                return None;
+            }
+            let (id, label) = if self.active_console().is_some() {
+                ("tool-summary", "Summary")
+            } else {
+                ("tool-console", "Console")
+            };
+            let _ = i;
+            Some(
+                plain(label)
+                    .id(id)
+                    .debug_selector(move || id.to_owned())
+                    .rounded(px(6.))
+                    .hover(|d| d.bg(t.border))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if id == "tool-summary" {
+                            this.show_summary(cx)
+                        } else {
+                            this.show_console(cx)
+                        }
+                    })),
+            )
+        });
         div()
             .flex()
             .items_center()
@@ -620,6 +778,7 @@ impl MainWindow {
             .child(plain("Snapshot"))
             .child(plain("Snapshot manager"))
             .child(sep())
+            .children(view_toggle)
             .child(plain("Full screen"))
             .child(div().flex_1())
             .child(
@@ -921,8 +1080,10 @@ impl MainWindow {
                                     .debug_selector(|| "summary-primary".into())
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        if let Some(p) = primary_power {
-                                            this.power(p, cx)
+                                        match primary_power {
+                                            Some(p) => this.power(p, cx),
+                                            // "Open console" on a running VM.
+                                            None => this.show_console(cx),
                                         }
                                     })),
                             )
@@ -1026,7 +1187,17 @@ impl MainWindow {
             )
     }
 
-    fn status_bar(&self) -> impl IntoElement {
+    /// How to move input between the app and the active console.
+    pub fn console_hint(&self, cx: &gpui::App) -> Option<String> {
+        let console = self.active_console()?;
+        Some(if console.read(cx).grabbed() {
+            "Press Ctrl+Alt to release input".into()
+        } else {
+            "Click in the console or press Ctrl+G to send input to the VM".into()
+        })
+    }
+
+    fn status_bar(&self, cx: &gpui::App) -> impl IntoElement {
         let t = &self.theme;
         let count = |st: HostStatus| self.hosts.iter().filter(|h| h.status == st).count();
         let mut hosts = format!(
@@ -1050,6 +1221,11 @@ impl MainWindow {
             .text_size(text_xs())
             .text_color(t.text_muted)
             .child(hosts)
+            .children(self.console_hint(cx).map(|h| {
+                div()
+                    .debug_selector(|| "status-console-hint".into())
+                    .child(h)
+            }))
             .children(self.notice.clone().map(|n| {
                 div()
                     .debug_selector(|| "status-notice".into())
@@ -1116,15 +1292,21 @@ fn host_label(host: &HostNode) -> String {
 impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let content = match self.active {
-            Some(i) => self.summary(i, cx).into_any_element(),
-            None => self.home(cx).into_any_element(),
+        let content = match (self.active, self.active_console()) {
+            (Some(_), Some(console)) => console.into_any_element(),
+            (Some(i), None) => self.summary(i, cx).into_any_element(),
+            (None, _) => self.home(cx).into_any_element(),
         };
         div()
             .key_context("MainWindow")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::close_active))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
+            .on_action(cx.listener(|this, _: &GrabConsole, window, cx| {
+                if let Some(c) = this.active_console() {
+                    c.update(cx, |c, cx| c.grab(window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &PowerOn, _, cx| this.power(Power::On, cx)))
             .on_action(cx.listener(|this, _: &ShutDown, _, cx| this.power(Power::ShutDown, cx)))
             .on_action(cx.listener(|this, _: &PowerOff, _, cx| this.power(Power::Off, cx)))
@@ -1159,7 +1341,7 @@ impl Render for MainWindow {
                             .flex_col()
                             .child(self.tab_strip())
                             .child(content)
-                            .child(self.status_bar()),
+                            .child(self.status_bar(cx)),
                     ),
             )
             .children(self.modal())

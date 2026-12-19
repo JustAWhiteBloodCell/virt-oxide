@@ -1,0 +1,280 @@
+//! The console in a running VM's tab, end to end: a real host worker on the
+//! fake hypervisor, whose VMs serve a fake VNC desktop.
+
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use vo_core::library::{HostKind, HostNode};
+use vo_libvirt::{FakeHypervisor, Hypervisor};
+use vo_model::PowerState;
+use vo_snap::{SnapContext, assert_snapshot};
+use vo_ui::main_window::{MainWindow, Power};
+use vo_ui::{fixtures, theme::UI_FONT};
+use vo_vnc::fake::Input;
+
+fn window(
+    h: FakeHypervisor,
+    cx: &mut TestAppContext,
+) -> (Entity<MainWindow>, &mut VisualTestContext) {
+    cx.executor().allow_parking();
+    cx.update(vo_ui::bind_keys);
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(
+            vec![HostNode::connecting("This computer", HostKind::System)],
+            cx,
+        );
+        w.attach_worker(
+            0,
+            move || Ok(Box::new(h.clone()) as Box<dyn Hypervisor>),
+            None,
+            cx,
+        );
+        w
+    });
+    cx.update(|window, cx| {
+        let focus = view.read(cx).focus_handle();
+        window.focus(&focus, cx);
+    });
+    (view, cx)
+}
+
+fn wait_until(
+    view: &Entity<MainWindow>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    f: impl Fn(&MainWindow, &gpui::App) -> bool,
+) {
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if view.read_with(cx, |w, cx| f(w, cx)) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn wait_for_input(h: &FakeHypervisor, vm: &str, want: impl Fn(&[Input]) -> bool) {
+    let start = Instant::now();
+    while !want(&h.console_input(vm)) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "guest got {:?}",
+            h.console_input(vm)
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Opens win11-dev (running) and waits for its console to show a picture.
+fn open_console(view: &Entity<MainWindow>, cx: &mut VisualTestContext) {
+    wait_until(view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
+    wait_until(view, cx, "console picture", |w, cx| {
+        w.active_console().is_some_and(|c| c.read(cx).has_picture())
+    });
+}
+
+fn key(down: bool, keysym: u32) -> Input {
+    Input::Key { down, keysym }
+}
+
+#[gpui::test]
+fn a_running_vm_opens_on_its_console(cx: &mut TestAppContext) {
+    let (view, cx) = window(fixtures::local_system(), cx);
+    open_console(&view, cx);
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    assert_eq!(
+        console.read_with(cx, |c, _| c.guest_size()),
+        Some((1024, 768))
+    );
+    assert!(
+        cx.debug_bounds("console").is_some(),
+        "console drawn in the tab"
+    );
+    assert!(
+        cx.debug_bounds("summary-primary").is_none(),
+        "instead of Summary"
+    );
+    assert_eq!(
+        view.read_with(cx, |w, cx| w.console_hint(cx)),
+        Some("Click in the console or press Ctrl+G to send input to the VM".into())
+    );
+}
+
+#[gpui::test]
+fn ctrl_g_grabs_then_every_key_goes_to_the_guest_until_ctrl_alt(cx: &mut TestAppContext) {
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+
+    // Not grabbed: typing is the app's, not the guest's.
+    cx.simulate_keystrokes("a");
+    cx.simulate_keystrokes("ctrl-g");
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    assert_eq!(
+        view.read_with(cx, |w, cx| w.console_hint(cx)),
+        Some("Press Ctrl+Alt to release input".into())
+    );
+
+    cx.simulate_keystrokes("h shift-i enter");
+    wait_for_input(&h, "win11-dev", |got| {
+        got.iter()
+            .filter(|i| matches!(i, Input::Key { down: true, .. }))
+            .count()
+            >= 4
+    });
+    let got = h.console_input("win11-dev");
+    let downs: Vec<u32> = got
+        .iter()
+        .filter_map(|i| match i {
+            Input::Key { down: true, keysym } => Some(*keysym),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(downs, [0x68, 0xffe1, 0x49, 0xff0d], "h, Shift, I, Enter");
+
+    // App shortcuts go to the guest while grabbed: Ctrl+W must not close the tab.
+    cx.simulate_keystrokes("ctrl-w");
+    assert_eq!(
+        view.read_with(cx, |w, _| w.tab_titles().join(",")),
+        "Home,win11-dev"
+    );
+    wait_for_input(&h, "win11-dev", |got| got.contains(&key(true, 0x77)));
+    assert!(
+        h.console_input("win11-dev").contains(&key(true, 0xffe3)),
+        "Ctrl went down"
+    );
+
+    // Ctrl+Alt releases, and lets go of what the guest saw held.
+    cx.simulate_modifiers_change(Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    });
+    assert!(!console.read_with(cx, |c, _| c.grabbed()));
+    wait_for_input(&h, "win11-dev", |got| {
+        got.last() == Some(&key(false, 0xffe3))
+    });
+    cx.simulate_modifiers_change(Modifiers::none());
+
+    // Shortcuts are the app's again.
+    cx.simulate_keystrokes("ctrl-w");
+    assert_eq!(view.read_with(cx, |w, _| w.tab_titles().join(",")), "Home");
+}
+
+#[gpui::test]
+fn clicking_in_the_console_grabs_and_clicks_in_the_guest(cx: &mut TestAppContext) {
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_click(b.center(), Modifiers::none());
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    wait_for_input(&h, "win11-dev", |got| {
+        got.iter()
+            .any(|i| matches!(i, Input::Pointer { buttons: 1, .. }))
+            && matches!(got.last(), Some(Input::Pointer { buttons: 0, .. }))
+    });
+    // The middle of the console is the middle of the guest's screen.
+    let Some(Input::Pointer { x, y, .. }) = h.console_input("win11-dev").last().cloned() else {
+        unreachable!()
+    };
+    assert!(
+        (500..=524).contains(&x) && (372..=396).contains(&y),
+        "({x}, {y})"
+    );
+}
+
+#[gpui::test]
+fn powering_off_returns_the_tab_to_summary_and_power_on_reconnects(cx: &mut TestAppContext) {
+    let (view, cx) = window(fixtures::local_system(), cx);
+    open_console(&view, cx);
+    view.update(cx, |w, cx| w.power(Power::Off, cx));
+    wait_until(&view, cx, "console closed", |w, _| {
+        w.active_console().is_none()
+    });
+    wait_until(&view, cx, "off", |w, _| {
+        w.hosts()[0]
+            .vms
+            .iter()
+            .any(|v| v.name == "win11-dev" && v.state == PowerState::ShutOff)
+    });
+    assert!(cx.debug_bounds("summary-primary").is_some());
+    assert_eq!(
+        view.read_with(cx, |w, _| w.notice().map(str::to_owned)),
+        None
+    );
+
+    view.update(cx, |w, cx| w.power(Power::On, cx));
+    wait_until(&view, cx, "console back", |w, cx| {
+        w.active_console().is_some_and(|c| c.read(cx).has_picture())
+    });
+}
+
+#[gpui::test]
+fn toolbar_switches_between_console_and_summary(cx: &mut TestAppContext) {
+    let (view, cx) = window(fixtures::local_system(), cx);
+    open_console(&view, cx);
+    let summary = cx.debug_bounds("tool-summary").expect("Summary button");
+    cx.simulate_click(summary.center(), Modifiers::none());
+    assert!(cx.debug_bounds("summary-primary").is_some());
+    let console = cx.debug_bounds("tool-console").expect("Console button");
+    cx.simulate_click(console.center(), Modifiers::none());
+    assert!(cx.debug_bounds("console").is_some());
+    // Summary's "Open console" link goes back too.
+    view.update(cx, |w, cx| w.show_summary(cx));
+    cx.run_until_parked();
+    let link = cx.debug_bounds("summary-primary").unwrap();
+    cx.simulate_click(link.center(), Modifiers::none());
+    assert!(cx.debug_bounds("console").is_some());
+}
+
+#[gpui::test]
+fn a_powered_off_vm_has_no_console_or_toggle(cx: &mut TestAppContext) {
+    let (view, cx) = window(fixtures::local_system(), cx);
+    wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    wait_until(&view, cx, "xml", |w, _| w.summary_loaded());
+    assert!(view.read_with(cx, |w, _| w.active_console().is_none()));
+    assert!(cx.debug_bounds("tool-console").is_none());
+    assert!(cx.debug_bounds("tool-summary").is_none());
+}
+
+fn snap() -> SnapContext {
+    SnapContext::new(vo_ui::assets::fonts(), UI_FONT)
+}
+
+/// The running Windows VM's console showing the fake desktop.
+#[test]
+fn main_window_console() {
+    let mut s = snap();
+    let h = fixtures::local_system();
+    let image = s.render_view(size(px(1280.), px(800.)), move |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("win11-dev", fixtures::WIN11_XML, cx);
+        let stream = h.open_graphics("win11-dev").unwrap();
+        w.apply(
+            0,
+            vo_core::host::HostEvent::Console {
+                name: "win11-dev".into(),
+                socket: vo_core::console::GraphicsSocket::new(stream),
+            },
+            cx,
+        );
+        let console = w.active_console().expect("console opened");
+        let start = Instant::now();
+        while !console.read(cx).has_picture() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        w
+    });
+    assert_snapshot!("main_window_console", image);
+}

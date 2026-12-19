@@ -15,6 +15,7 @@ use std::time::Duration;
 use vo_libvirt::{Hypervisor, Result};
 use vo_model::Domain;
 
+use crate::console::GraphicsSocket;
 use crate::firmware::FirmwareCaps;
 use crate::library::VmNode;
 
@@ -42,6 +43,8 @@ pub enum HostCommand {
     FetchCaps,
     /// Grab the VM's screen for the Summary page.
     Screenshot(String),
+    /// Open the running VM's display; answered by [`HostEvent::Console`].
+    OpenConsole(String),
 }
 
 impl HostCommand {
@@ -58,7 +61,7 @@ impl HostCommand {
     pub fn domain(&self) -> Option<String> {
         match self {
             Self::Refresh | Self::FetchCaps => None,
-            Self::Screenshot(n) => Some(n.clone()),
+            Self::Screenshot(n) | Self::OpenConsole(n) => Some(n.clone()),
             Self::Define { xml, .. } => Domain::parse(xml).ok().map(|d| d.name().to_owned()),
             Self::FetchXml(n)
             | Self::Start(n)
@@ -75,6 +78,7 @@ impl HostCommand {
             Self::Refresh => "refresh",
             Self::FetchCaps => "read the capabilities of",
             Self::Screenshot(_) => "take a screenshot of",
+            Self::OpenConsole(_) => "open the console of",
             Self::FetchXml(_) => "read the configuration of",
             Self::Start(_) => "power on",
             Self::Shutdown(_) => "shut down",
@@ -109,6 +113,11 @@ pub enum HostEvent {
     Screenshot {
         name: String,
         image: Option<Arc<Thumbnail>>,
+    },
+    /// The VM's display, ready for [`crate::console::Console::start`].
+    Console {
+        name: String,
+        socket: GraphicsSocket,
     },
 }
 
@@ -278,6 +287,12 @@ where
                 });
                 Ok(())
             }
+            HostCommand::OpenConsole(name) => hv.open_graphics(name).map(|s| {
+                (self.emit)(HostEvent::Console {
+                    name: name.clone(),
+                    socket: GraphicsSocket::new(s),
+                })
+            }),
             HostCommand::Define {
                 xml,
                 snapshot_first,
@@ -303,7 +318,10 @@ where
         }
         if !matches!(
             cmd,
-            HostCommand::FetchXml(_) | HostCommand::FetchCaps | HostCommand::Screenshot(_)
+            HostCommand::FetchXml(_)
+                | HostCommand::FetchCaps
+                | HostCommand::Screenshot(_)
+                | HostCommand::OpenConsole(_)
         ) {
             self.refresh();
         }

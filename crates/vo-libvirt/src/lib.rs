@@ -6,6 +6,8 @@
 //! worker thread. Nothing in this crate touches the UI.
 
 use std::collections::BTreeMap;
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
 
 use vo_model::{Domain, PowerState};
 
@@ -76,6 +78,9 @@ pub trait Hypervisor: Send {
     fn snapshot_names(&self, name: &str) -> Result<Vec<String>>;
     /// The running VM's first screen.
     fn screenshot(&self, name: &str) -> Result<Screenshot>;
+    /// A socket to the running VM's first graphics device, already past its
+    /// password, speaking VNC.
+    fn open_graphics(&self, name: &str) -> Result<UnixStream>;
 }
 
 /// In-memory hypervisor. Domains keep their XML exactly as defined.
@@ -86,6 +91,10 @@ pub struct FakeHypervisor {
     snapshots: BTreeMap<String, Vec<String>>,
     domcaps: Option<String>,
     screens: BTreeMap<String, Screenshot>,
+    consoles: Arc<Mutex<BTreeMap<String, vo_vnc::fake::InputLog>>>,
+    /// Server ends of open consoles, closed when the VM stops (as QEMU's
+    /// display goes away with it).
+    displays: Arc<Mutex<BTreeMap<String, Vec<UnixStream>>>>,
 }
 
 impl FakeHypervisor {
@@ -117,6 +126,15 @@ impl FakeHypervisor {
             .to_owned();
         self.domains.insert(name, (xml.to_owned(), state));
         self
+    }
+
+    /// Everything typed or clicked into `name`'s consoles so far.
+    pub fn console_input(&self, name: &str) -> Vec<vo_vnc::fake::Input> {
+        let consoles = self.consoles.lock().expect("console logs");
+        consoles
+            .get(name)
+            .map(|log| log.lock().expect("input log").clone())
+            .unwrap_or_default()
     }
 
     fn get(&self, name: &str) -> Result<&(String, PowerState)> {
@@ -196,6 +214,10 @@ impl Hypervisor for FakeHypervisor {
         if self.state(name)? == PowerState::ShutOff {
             return Err(HypervisorError::NotRunning(name.to_owned()));
         }
+        let displays = self.displays.lock().expect("displays").remove(name);
+        for d in displays.into_iter().flatten() {
+            let _ = d.shutdown(std::net::Shutdown::Both);
+        }
         self.set_state(name, PowerState::ShutOff)
     }
 
@@ -249,5 +271,24 @@ impl Hypervisor for FakeHypervisor {
                 mime: "image/x-portable-pixmap".into(),
                 data: [b"P6\n4 3\n255\n".as_slice(), &[0u8; 36]].concat(),
             }))
+    }
+
+    fn open_graphics(&self, name: &str) -> Result<UnixStream> {
+        if !matches!(self.state(name)?, PowerState::Running | PowerState::Paused) {
+            return Err(HypervisorError::NotRunning(name.to_owned()));
+        }
+        let (server, client) =
+            UnixStream::pair().map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+        let desktop = vo_vnc::fake::FakeDesktop::new(name, 1024, 768);
+        // One log per VM, shared by every console opened on it.
+        let log = desktop.input_log();
+        let mut consoles = self.consoles.lock().expect("console logs");
+        let log = consoles.entry(name.to_owned()).or_insert(log).clone();
+        if let Ok(d) = server.try_clone() {
+            let mut displays = self.displays.lock().expect("displays");
+            displays.entry(name.to_owned()).or_default().push(d);
+        }
+        desktop.with_input_log(log).serve(server);
+        Ok(client)
     }
 }

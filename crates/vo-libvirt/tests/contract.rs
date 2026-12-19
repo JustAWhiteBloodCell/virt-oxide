@@ -27,6 +27,10 @@ fn contract(h: &mut dyn Hypervisor, prefix: &str) {
     assert_eq!(parsed.memory_kib(), 1024 * 1024);
 
     assert!(h.screenshot(&name).is_err(), "no screen while powered off");
+    assert!(
+        h.open_graphics(&name).is_err(),
+        "no console while powered off"
+    );
     h.start(&name).unwrap();
     assert_eq!(h.state(&name).unwrap(), PowerState::Running);
     let shot = h.screenshot(&name).unwrap();
@@ -76,4 +80,30 @@ fn libvirt_test_driver_meets_the_contract() {
             .any(|d| d.name == "test" && d.state == PowerState::Running)
     );
     contract(&mut h, "real");
+}
+
+#[test]
+fn fake_hypervisor_serves_a_working_console() {
+    use vo_vnc::fake::Input;
+    let mut h = FakeHypervisor::new("fake:///").with_domain(&minimal("con"), PowerState::Running);
+    let stream = h.open_graphics("con").unwrap();
+    let c = vo_vnc::Client::connect(stream).unwrap();
+    assert_eq!(c.name(), "con");
+    assert!(c.width() >= 640);
+    c.key(true, 0x61).unwrap();
+    for _ in 0..200 {
+        if h.console_input("con").contains(&Input::Key {
+            down: true,
+            keysym: 0x61,
+        }) {
+            h.destroy("con").unwrap();
+            assert!(h.open_graphics("con").is_err());
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!(
+        "the key never reached the fake console: {:?}",
+        h.console_input("con")
+    );
 }

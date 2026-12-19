@@ -1,5 +1,8 @@
 //! [`Hypervisor`] backed by libvirt through the `virt` crate.
 
+use std::os::fd::FromRawFd;
+use std::os::unix::net::UnixStream;
+
 use virt::connect::Connect;
 use virt::domain::{Domain as VirtDomain, DomainState};
 use virt::enumutil::Enum;
@@ -161,6 +164,21 @@ impl Hypervisor for LibvirtHypervisor {
         }
         stream.finish().map_err(lv)?;
         Ok(Screenshot { mime, data })
+    }
+
+    fn open_graphics(&self, name: &str) -> Result<UnixStream> {
+        let dom = self.lookup(name)?;
+        if !matches!(power_state(&dom)?, PowerState::Running | PowerState::Paused) {
+            return Err(HypervisorError::NotRunning(name.to_owned()));
+        }
+        // libvirt connects to QEMU's display for us and hands over the
+        // socket; SKIPAUTH spares us the VNC password. This needs a local
+        // (UNIX socket) connection: file descriptors can't cross ssh.
+        let fd = dom
+            .open_graphics_fd(0, virt::sys::VIR_DOMAIN_OPEN_GRAPHICS_SKIPAUTH)
+            .map_err(lv)?;
+        // SAFETY: libvirt gives us a new descriptor that nothing else owns.
+        Ok(unsafe { UnixStream::from_raw_fd(fd as i32) })
     }
 
     fn snapshot_names(&self, name: &str) -> Result<Vec<String>> {

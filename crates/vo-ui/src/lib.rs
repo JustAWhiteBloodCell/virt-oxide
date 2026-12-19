@@ -3,6 +3,7 @@
 
 pub mod assets;
 pub mod connect;
+pub mod console;
 pub mod fixtures;
 pub mod main_window;
 pub mod settings;
@@ -13,7 +14,15 @@ use gpui::{App, KeyBinding, actions};
 
 actions!(
     virt_oxide,
-    [CloseTab, OpenSettings, PowerOn, ShutDown, PowerOff, Pause]
+    [
+        CloseTab,
+        OpenSettings,
+        PowerOn,
+        ShutDown,
+        PowerOff,
+        Pause,
+        GrabConsole
+    ]
 );
 
 /// Sets up gpui-component (text inputs) with virt-oxide's bundled fonts, so
@@ -28,9 +37,10 @@ pub fn init_components(cx: &mut App) {
     });
 }
 
-/// VMware Workstation's shortcuts where they exist.
+/// VMware Workstation's shortcuts where they exist. None of them fire while
+/// a console has the grab: then every key goes to the guest.
 pub fn bind_keys(cx: &mut App) {
-    let ctx = Some("MainWindow");
+    let ctx = Some("MainWindow && !ConsoleGrabbed");
     cx.bind_keys([
         KeyBinding::new("ctrl-w", CloseTab, ctx),
         KeyBinding::new("ctrl-b", PowerOn, ctx),
@@ -38,5 +48,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-e", ShutDown, ctx),
         KeyBinding::new("ctrl-alt-e", PowerOff, ctx),
         KeyBinding::new("ctrl-shift-p", Pause, ctx),
+        KeyBinding::new("ctrl-g", GrabConsole, ctx),
     ]);
 }
