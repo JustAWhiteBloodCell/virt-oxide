@@ -377,6 +377,8 @@ impl MainWindow {
             );
             if !running {
                 self.console_off.remove(&key);
+                // A powered-off VM has no screen; don't show its last one.
+                self.screens.remove(&key);
                 continue;
             }
             if self.links[tab.host].is_some()
@@ -606,6 +608,11 @@ impl MainWindow {
     pub fn summary_loaded(&self) -> bool {
         self.active
             .is_some_and(|i| matches!(self.tabs[i].config, TabConfig::Loaded(_)))
+    }
+
+    /// Whether the Summary page has a screenshot of this VM to show.
+    pub fn has_screenshot(&self, host: usize, name: &str) -> bool {
+        self.screens.contains_key(&(host, name.to_owned()))
     }
 
     pub fn notice(&self) -> Option<&str> {

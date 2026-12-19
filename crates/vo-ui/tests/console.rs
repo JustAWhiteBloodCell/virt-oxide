@@ -211,6 +211,10 @@ fn powering_off_returns_the_tab_to_summary_and_power_on_reconnects(cx: &mut Test
         view.read_with(cx, |w, _| w.notice().map(str::to_owned)),
         None
     );
+    assert!(
+        view.read_with(cx, |w, _| !w.has_screenshot(0, "win11-dev")),
+        "no stale screenshot of a powered-off VM"
+    );
 
     view.update(cx, |w, cx| w.power(Power::On, cx));
     wait_until(&view, cx, "console back", |w, cx| {
