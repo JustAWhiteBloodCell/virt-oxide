@@ -42,6 +42,8 @@ pub struct NewVm {
     pub iso: Option<String>,
     /// Size of the new virtual disk; 0 for none.
     pub disk_gib: u64,
+    /// An existing disk image on the host to boot instead of a new disk.
+    pub existing_disk: Option<String>,
     pub disk_bus: DiskBus,
     pub storage: Option<StorageChoice>,
     pub network: NetSource,
@@ -71,6 +73,7 @@ impl NewVm {
             tpm: os.tpm,
             iso: None,
             disk_gib: os.disk_gib,
+            existing_disk: None,
             disk_bus: os.disk_bus.clone(),
             storage: None,
             network: NetSource::Network("default".into()),
@@ -109,7 +112,7 @@ impl NewVm {
         if existing.contains(&name) {
             return Err(NewVmError::NameTaken);
         }
-        if self.disk_gib > 0 && self.storage.is_none() {
+        if self.creates_disk() && self.storage.is_none() {
             return Err(NewVmError::NoStorage);
         }
         Ok(())
@@ -119,8 +122,15 @@ impl NewVm {
         format!("{}.qcow2", self.name.trim())
     }
 
-    /// Where the new disk image will be.
+    fn creates_disk(&self) -> bool {
+        self.existing_disk.is_none() && self.disk_gib > 0
+    }
+
+    /// The VM's hard disk: the existing image, or where the new one will be.
     pub fn disk_path(&self) -> Option<String> {
+        if let Some(path) = &self.existing_disk {
+            return Some(path.clone());
+        }
         let storage = self.storage.as_ref().filter(|_| self.disk_gib > 0)?;
         Some(format!(
             "{}/{}",
@@ -132,7 +142,7 @@ impl NewVm {
     /// The disk images to create before defining the VM.
     pub fn volumes(&self) -> Vec<NewVolume> {
         match &self.storage {
-            Some(s) if self.disk_gib > 0 => vec![NewVolume {
+            Some(s) if self.creates_disk() => vec![NewVolume {
                 pool: s.pool.clone(),
                 name: self.disk_file_name(),
                 capacity: self.disk_gib * GIB,
@@ -167,7 +177,10 @@ impl NewVm {
             "    <type arch=\"x86_64\" machine=\"{}\">hvm</type>\n",
             esc(&self.machine)
         );
-        xml += "    <boot dev=\"cdrom\"/>\n    <boot dev=\"hd\"/>\n  </os>\n";
+        if self.existing_disk.is_none() {
+            xml += "    <boot dev=\"cdrom\"/>\n";
+        }
+        xml += "    <boot dev=\"hd\"/>\n  </os>\n";
         xml += "  <features>\n    <acpi/>\n    <apic/>\n";
         if windows {
             xml += "    <hyperv mode=\"custom\">\n      <relaxed state=\"on\"/>\n      <vapic state=\"on\"/>\n      <spinlocks state=\"on\" retries=\"8191\"/>\n    </hyperv>\n";

@@ -158,6 +158,23 @@ impl NewDisk {
     }
 }
 
+/// QEMU's name for a disk image's format, from its file name: `qcow2`,
+/// `vmdk` (VMware), `vdi` (VirtualBox), `vhdx` and `vpc` (Hyper-V), or `raw`.
+pub fn image_format(path: &str) -> &'static str {
+    let ext = path
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "qcow2" | "qcow" => "qcow2",
+        "vmdk" => "vmdk",
+        "vdi" => "vdi",
+        "vhdx" => "vhdx",
+        "vhd" => "vpc",
+        _ => "raw",
+    }
+}
+
 /// What a network adapter is plugged into.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetSource {
@@ -512,8 +529,8 @@ impl Domain {
         disk.attributes.insert("device".into(), device.into());
         let mut driver = Element::new("driver");
         driver.attributes.insert("name".into(), "qemu".into());
-        let format = match &new.source {
-            Some(p) if p.ends_with(".qcow2") => "qcow2",
+        let format = match &new.device {
+            DiskDevice::Disk => new.source.as_deref().map_or("raw", image_format),
             _ => "raw",
         };
         driver.attributes.insert("type".into(), format.into());

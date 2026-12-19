@@ -34,6 +34,17 @@ pub struct WizardHost {
     pub vm_names: Vec<String>,
 }
 
+/// Where the guest OS comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallSource {
+    /// Boot an installer ISO into a new, empty disk.
+    Iso,
+    /// Boot a disk image that already has the OS (qcow2, raw, vmdk, vdi…).
+    DiskImage,
+    /// An empty disk and CD drive; install whenever.
+    Later,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WizardStep {
     Install,
@@ -75,8 +86,9 @@ pub struct NewVmWizard {
     hosts: Vec<WizardHost>,
     host: usize,
     step: WizardStep,
+    source: InstallSource,
     iso: String,
-    later: bool,
+    disk_image: String,
     /// What the ISO was detected as, by short id.
     detected: Option<String>,
     /// The guest OS: detected or picked. `None` is "Other".
@@ -131,8 +143,9 @@ impl NewVmWizard {
             hosts,
             host,
             step: WizardStep::Install,
+            source: InstallSource::Iso,
             iso: String::new(),
-            later: false,
+            disk_image: String::new(),
             detected: None,
             os: None,
             common,
@@ -182,7 +195,11 @@ impl NewVmWizard {
         if self.disk_edited {
             vm.disk_gib = self.vm.disk_gib;
         }
-        vm.iso = (!self.later && !self.iso.trim().is_empty()).then(|| self.iso.trim().to_owned());
+        let path = |p: &str, src| {
+            (self.source == src && !p.trim().is_empty()).then(|| p.trim().to_owned())
+        };
+        vm.iso = path(&self.iso, InstallSource::Iso);
+        vm.existing_disk = path(&self.disk_image, InstallSource::DiskImage);
         let keep_pool = self.vm.storage.as_ref().map(|s| s.pool.clone());
         let pools = self.pools();
         vm.storage = keep_pool
@@ -221,42 +238,75 @@ impl NewVmWizard {
     /// Sets the installer ISO and detects its OS. Updates the text field
     /// too, for paths that come from the file picker.
     pub fn set_iso(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_source(InstallSource::Iso, cx);
+        self.set_path(path, window, cx);
+    }
+
+    /// Sets an existing disk image to boot.
+    pub fn set_disk_image(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_source(InstallSource::DiskImage, cx);
+        self.set_path(path, window, cx);
+    }
+
+    fn set_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(f) = &self.text
-            && f.key == "iso"
+            && f.key == source_key(self.source)
         {
             let input = f.input.clone();
             input.update(cx, |i, cx| i.set_value(path.to_owned(), window, cx));
         }
-        self.iso_changed(path.to_owned(), cx);
+        self.path_changed(path.to_owned(), cx);
     }
 
-    fn iso_changed(&mut self, path: String, cx: &mut Context<Self>) {
-        if path == self.iso {
+    fn path_changed(&mut self, path: String, cx: &mut Context<Self>) {
+        let slot = match self.source {
+            InstallSource::Iso => &mut self.iso,
+            InstallSource::DiskImage => &mut self.disk_image,
+            InstallSource::Later => return,
+        };
+        if *slot == path {
             return;
         }
-        self.iso = path;
-        self.later = false;
+        *slot = path;
         self.error = None;
-        let trimmed = self.iso.trim();
-        let found = if trimmed.is_empty() {
-            None
-        } else if self.hosts[self.host].local {
-            self.db.detect_iso(std::path::Path::new(trimmed))
-        } else {
-            let name = trimmed.rsplit('/').next().unwrap_or(trimmed);
-            self.db.guess_from_file_name(name)
-        };
-        self.detected = found.map(|os| os.short_id.clone());
-        if self.detected.is_some() || !trimmed.is_empty() {
-            self.os = self.detected.clone();
-        }
+        self.detect();
         self.rebuild();
         cx.notify();
     }
 
-    pub fn set_install_later(&mut self, later: bool, cx: &mut Context<Self>) {
-        self.later = later;
+    /// Detects the OS from the current source: an ISO's volume ID when we
+    /// can read it, otherwise the file name.
+    fn detect(&mut self) {
+        let path = match self.source {
+            InstallSource::Iso => self.iso.trim(),
+            InstallSource::DiskImage => self.disk_image.trim(),
+            InstallSource::Later => "",
+        };
+        let found = if path.is_empty() {
+            None
+        } else if self.source == InstallSource::Iso && self.hosts[self.host].local {
+            self.db.detect_iso(std::path::Path::new(path))
+        } else {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            self.db.guess_from_file_name(name)
+        };
+        self.detected = found.map(|os| os.short_id.clone());
+        if !path.is_empty() {
+            self.os = self.detected.clone();
+        }
+    }
+
+    pub fn source(&self) -> InstallSource {
+        self.source
+    }
+
+    pub fn set_source(&mut self, source: InstallSource, cx: &mut Context<Self>) {
+        if source == self.source {
+            return;
+        }
+        self.source = source;
         self.error = None;
+        self.detect();
         self.rebuild();
         cx.notify();
     }
@@ -313,9 +363,16 @@ impl NewVmWizard {
 
     fn check(&self) -> Result<(), String> {
         match self.step {
-            WizardStep::Install if !self.later && self.iso.trim().is_empty() => Err(
-                "Choose an installer disc image, or pick “I will install the operating system later”.".into(),
-            ),
+            WizardStep::Install
+                if self.source == InstallSource::Iso && self.iso.trim().is_empty() =>
+            {
+                Err("Choose an installer disc image, or pick “I will install the operating system later”.".into())
+            }
+            WizardStep::Install
+                if self.source == InstallSource::DiskImage && self.disk_image.trim().is_empty() =>
+            {
+                Err("Choose the disk image to boot.".into())
+            }
             WizardStep::Name | WizardStep::Ready => {
                 let names: Vec<&str> = self.hosts[self.host]
                     .vm_names
@@ -335,8 +392,11 @@ impl NewVmWizard {
             return;
         }
         self.error = None;
+        let existing = self.source == InstallSource::DiskImage;
         self.step = match self.step {
             WizardStep::Install => WizardStep::Name,
+            // An existing image needs no new disk.
+            WizardStep::Name if existing => WizardStep::Ready,
             WizardStep::Name => WizardStep::Disk,
             WizardStep::Disk | WizardStep::Ready => WizardStep::Ready,
         };
@@ -348,6 +408,7 @@ impl NewVmWizard {
         self.step = match self.step {
             WizardStep::Install | WizardStep::Name => WizardStep::Install,
             WizardStep::Disk => WizardStep::Name,
+            WizardStep::Ready if self.source == InstallSource::DiskImage => WizardStep::Name,
             WizardStep::Ready => WizardStep::Disk,
         };
         cx.notify();
@@ -386,7 +447,7 @@ impl NewVmWizard {
                 && let Some(path) = paths.first()
             {
                 let path = path.to_string_lossy().into_owned();
-                this.update_in(cx, |w, window, cx| w.set_iso(&path, window, cx))
+                this.update_in(cx, |w, window, cx| w.set_path(&path, window, cx))
                     .ok();
             }
         })
@@ -475,10 +536,10 @@ impl NewVmWizard {
         &self,
         id: &'static str,
         label: &'static str,
-        checked: bool,
-        later: bool,
+        source: InstallSource,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let checked = self.source == source;
         let t = self.theme;
         div()
             .id(id)
@@ -489,9 +550,7 @@ impl NewVmWizard {
             .h(px(28.))
             .child(radio(&t, checked))
             .child(label)
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, _, cx| this.set_install_later(later, cx)),
-            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_source(source, cx)))
     }
 
     fn os_chips(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -601,32 +660,59 @@ impl NewVmWizard {
 
     fn install_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let iso_now = self.iso.clone();
-        let input = self.text_field(
-            "iso",
-            &iso_now,
-            "Path to an .iso on the host",
-            |this, text, cx| this.iso_changed(text, cx),
-            window,
-            cx,
-        );
         let local = self.hosts[self.host].local;
-        let iso_row = div()
-            .flex()
-            .gap(px(8.))
-            .pl(px(26.))
-            .child(self.input_box("iso-path", input))
-            .when(local, |d| {
-                d.child(
-                    button(&t, "Browse…")
-                        .id("iso-browse")
-                        .debug_selector(|| "iso-browse".into())
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, window, cx| this.browse(window, cx)),
-                        ),
+        let path_row = match self.source {
+            InstallSource::Later => None,
+            source => {
+                let (now, placeholder) = match source {
+                    InstallSource::Iso => (self.iso.clone(), "Path to an .iso on the host"),
+                    _ => (
+                        self.disk_image.clone(),
+                        "Path to a .qcow2, .img, .vmdk or .vdi on the host",
+                    ),
+                };
+                let input = self.text_field(
+                    source_key(source),
+                    &now,
+                    placeholder,
+                    |this, text, cx| this.path_changed(text, cx),
+                    window,
+                    cx,
+                );
+                let id = if source == InstallSource::Iso {
+                    "iso-path"
+                } else {
+                    "disk-image-path"
+                };
+                Some(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .pl(px(26.))
+                        .child(self.input_box(id, input))
+                        .when(local, |d| {
+                            d.child(
+                                button(&t, "Browse…")
+                                    .id("iso-browse")
+                                    .debug_selector(|| "iso-browse".into())
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.browse(window, cx)
+                                    })),
+                            )
+                        }),
                 )
-            });
-        let detection = if self.later || self.iso.trim().is_empty() {
+            }
+        };
+        let path_empty = match self.source {
+            InstallSource::Iso => self.iso.trim().is_empty(),
+            InstallSource::DiskImage => self.disk_image.trim().is_empty(),
+            InstallSource::Later => true,
+        };
+        let (iso_row, disk_row) = match self.source {
+            InstallSource::Iso => (path_row, None),
+            _ => (None, path_row),
+        };
+        let detection = if path_empty {
             None
         } else if self.detected.is_some() {
             let os = self.profile();
@@ -661,10 +747,16 @@ impl NewVmWizard {
                 self.card("os-unknown", false)
                     .text_color(t.warn_text)
                     .line_height(px(19.))
-                    .child(if local {
-                        "virt-oxide couldn't tell which operating system is on this disc. Pick it below."
-                    } else {
-                        "The disc is on a remote host, so virt-oxide went by its file name and couldn't tell which operating system it is. Pick it below."
+                    .child(match (self.source, local) {
+                        (InstallSource::DiskImage, _) => {
+                            "virt-oxide can't see inside a disk image, so pick the operating system it has below."
+                        }
+                        (_, true) => {
+                            "virt-oxide couldn't tell which operating system is on this disc. Pick it below."
+                        }
+                        _ => {
+                            "The disc is on a remote host, so virt-oxide went by its file name and couldn't tell which operating system it is. Pick it below."
+                        }
                     })
                     .into_any_element(),
             )
@@ -682,16 +774,21 @@ impl NewVmWizard {
                     .child(self.radio_row(
                         "install-iso",
                         "Installer disc image (ISO)",
-                        !self.later,
-                        false,
+                        InstallSource::Iso,
                         cx,
                     ))
-                    .child(iso_row.when(self.later, |d| d.opacity(0.5)))
+                    .children(iso_row)
+                    .child(self.radio_row(
+                        "install-disk",
+                        "Existing disk image (qcow2, raw, vmdk, vdi)",
+                        InstallSource::DiskImage,
+                        cx,
+                    ))
+                    .children(disk_row)
                     .child(self.radio_row(
                         "install-later",
                         "I will install the operating system later",
-                        self.later,
-                        true,
+                        InstallSource::Later,
                         cx,
                     )),
             )
@@ -732,7 +829,15 @@ impl NewVmWizard {
         });
         let pools = self.pools();
         let current_pool = self.vm.storage.as_ref().map(|s| s.pool.clone());
-        let location = if pools.is_empty() {
+        let location = if let Some(path) = &self.vm.existing_disk {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(self.label("Disk image"))
+                .child(mono(path.clone()).text_color(t.text_body))
+                .into_any_element()
+        } else if pools.is_empty() {
             div()
                 .text_color(t.warn_text)
                 .child("This host has no active storage pool with a directory. Add one with virsh pool-define-as, or set the disk size to 0 on the next step.")
@@ -872,6 +977,9 @@ impl NewVmWizard {
         let vm = &self.vm;
         let host = &self.hosts[self.host];
         let disk = match vm.disk_path() {
+            Some(path) if vm.existing_disk.is_some() => {
+                format!("Existing {} image · {path}", vo_model::image_format(&path))
+            }
             Some(path) => format!("{} GiB {} · {}", vm.disk_gib, bus_label(&vm.disk_bus), path),
             None => "None".into(),
         };
@@ -1132,5 +1240,13 @@ fn bus_label(bus: &vo_model::DiskBus) -> String {
     match bus {
         vo_model::DiskBus::Virtio => "virtio".into(),
         other => other.to_string(),
+    }
+}
+
+fn source_key(source: InstallSource) -> &'static str {
+    match source {
+        InstallSource::Iso => "iso",
+        InstallSource::DiskImage => "disk",
+        InstallSource::Later => "",
     }
 }

@@ -188,3 +188,26 @@ fn libvirt_accepts_the_definition() {
         assert_eq!(stored.disks().len(), 2, "{os}");
     }
 }
+
+#[test]
+fn booting_an_existing_disk_image() {
+    let db = OsDb::builtin();
+    let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps(), &[]);
+    vm.storage = Some(pool());
+    vm.existing_disk = Some("/vms/Fedora 41.vmdk".into());
+    assert!(vm.volumes().is_empty(), "nothing to create");
+    assert_eq!(vm.disk_path().as_deref(), Some("/vms/Fedora 41.vmdk"));
+    let xml = vm.to_xml();
+    let dom = Domain::parse(&xml).unwrap();
+    assert_eq!(
+        dom.disks()[0].source.as_deref(),
+        Some("/vms/Fedora 41.vmdk")
+    );
+    assert!(xml.contains("type=\"vmdk\""), "{xml}");
+    // Boots the disk; the CD drive stays, empty.
+    assert!(!xml.contains("<boot dev=\"cdrom\""), "{xml}");
+    assert_eq!(dom.disks()[1].source, None);
+    // No pool needed.
+    vm.storage = None;
+    assert_eq!(vm.validate(&[]), Ok(()));
+}

@@ -11,7 +11,7 @@ use vo_core::osinfo::OsDb;
 use vo_model::{DiskBus, Domain, Firmware};
 use vo_snap::{SnapContext, assert_snapshot};
 use vo_ui::main_window::{HostLink, MainWindow};
-use vo_ui::wizard::{NewVmWizard, WizardEvent, WizardHost, WizardStep};
+use vo_ui::wizard::{InstallSource, NewVmWizard, WizardEvent, WizardHost, WizardStep};
 use vo_ui::{fixtures, theme::UI_FONT};
 
 fn local_host() -> WizardHost {
@@ -377,4 +377,40 @@ fn wizard_disk() {
         w
     });
     assert_snapshot!("wizard_disk", image);
+}
+
+#[gpui::test]
+fn booting_an_existing_disk_image(cx: &mut TestAppContext) {
+    let (view, cx, events) = wizard(cx);
+    click(cx, "install-disk");
+    assert_eq!(
+        view.read_with(cx, |w, _| w.source()),
+        InstallSource::DiskImage
+    );
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Install, "needs a path");
+    type_into(cx, "disk-image-path", "/vms/ubuntu-24.04-server.qcow2");
+    assert_eq!(
+        view.read_with(cx, |w, _| w.vm().os.short_id.clone()),
+        "ubuntu24.04",
+        "guessed from the name"
+    );
+    click(cx, "wizard-next");
+    assert!(cx.debug_bounds("pool-default").is_none(), "no new disk");
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Ready, "Disk step skipped");
+    click(cx, "wizard-back");
+    assert_eq!(step(&view, cx), WizardStep::Name);
+    click(cx, "wizard-next");
+    click(cx, "wizard-finish");
+    let events = events.borrow();
+    let [WizardEvent::Create { xml, volumes, .. }] = events.as_slice() else {
+        panic!("one Create event, got {events:?}");
+    };
+    assert!(volumes.is_empty());
+    let d = Domain::parse(xml).unwrap();
+    assert_eq!(
+        d.disks()[0].source.as_deref(),
+        Some("/vms/ubuntu-24.04-server.qcow2")
+    );
 }

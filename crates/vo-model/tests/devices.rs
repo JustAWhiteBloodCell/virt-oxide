@@ -157,3 +157,15 @@ fn changing_an_adapter_keeps_its_mac() {
         NetSource::Network("isolated".into())
     );
 }
+
+#[test]
+fn image_formats_come_from_the_file_name() {
+    use vo_model::image_format;
+    assert_eq!(image_format("/v/a.qcow2"), "qcow2");
+    assert_eq!(image_format("/v/Windows 11.VMDK"), "vmdk");
+    assert_eq!(image_format("/v/box.vdi"), "vdi");
+    assert_eq!(image_format("/v/hv.vhdx"), "vhdx");
+    assert_eq!(image_format("/v/old.vhd"), "vpc");
+    assert_eq!(image_format("/v/disk.img"), "raw");
+    assert_eq!(image_format("/dev/sdb"), "raw");
+}
