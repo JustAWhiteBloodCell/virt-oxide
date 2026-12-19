@@ -1,0 +1,223 @@
+//! Reads VMware Workstation's `.vmx` files, so a VMware VM can move to
+//! libvirt with its CPUs, memory, firmware, TPM, disks and adapters.
+//!
+//! A `.vmx` is `key = "value"` lines. Keys are case-insensitive; devices are
+//! `<bus><n>:<unit>.<field>` (`nvme0:0.fileName`) and `ethernet<n>.<field>`.
+
+use std::collections::BTreeMap;
+
+use crate::osinfo::OsDb;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum VmxError {
+    #[error("This isn't a VMware .vmx file.")]
+    NotVmx,
+}
+
+/// A VMware network adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VmxNic {
+    /// `e1000`, `e1000e`, `vmxnet3`, `vlance`.
+    pub model: String,
+    /// `nat`, `bridged`, `hostonly`, `custom`.
+    pub connection: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VmxConfig {
+    pub name: String,
+    /// VMware's guest OS id, such as `windows11-64` or `ubuntu-64`.
+    pub guest_os: String,
+    pub memory_mib: u64,
+    pub vcpus: u32,
+    pub efi: bool,
+    pub secure_boot: bool,
+    pub tpm: bool,
+    /// Hard disk images, as absolute paths, in bus order.
+    pub disks: Vec<String>,
+    /// An ISO in the CD drive, if its path makes sense on this host.
+    pub iso: Option<String>,
+    pub nics: Vec<VmxNic>,
+}
+
+/// VMware guest OS ids and the libosinfo short ids (tried in order) or
+/// search they mean. The first prefix that matches wins.
+const GUEST_OS: &[(&str, &[&str], &str)] = &[
+    ("windows11", &["win11"], "windows 11"),
+    ("windows9srv", &["win2k16"], ""),
+    ("windows2019srvnext", &["win2k22"], ""),
+    ("windows2022srvnext", &["win2k25"], ""),
+    ("windows2019srv", &["win2k19"], ""),
+    ("windows9", &["win10"], "windows 10"),
+    ("windows8srv", &["win2k12r2"], ""),
+    ("windows8", &["win8.1", "win8"], ""),
+    ("windows7srv", &["win2k8r2"], ""),
+    ("windows7", &["win7"], ""),
+    ("winvista", &["winvista"], ""),
+    ("winxp", &["winxp"], ""),
+    ("ubuntu", &[], "ubuntu"),
+    ("debian13", &["debian13"], ""),
+    ("debian12", &["debian12"], ""),
+    ("debian11", &["debian11"], ""),
+    ("debian10", &["debian10"], ""),
+    ("debian", &[], "debian"),
+    ("fedora", &[], "fedora"),
+    ("rhel10", &["rhel10-unknown", "rhel10.0"], ""),
+    ("rhel9", &["rhel9-unknown", "rhel9.0"], ""),
+    ("rhel8", &["rhel8-unknown", "rhel8.0"], ""),
+    ("centos", &[], "centos stream"),
+    ("rockylinux", &[], "rocky linux"),
+    ("almalinux", &[], "almalinux"),
+    ("opensuse", &[], "opensuse"),
+    ("sles", &[], "suse linux enterprise server"),
+    ("archlinux", &["archlinux"], ""),
+    ("freebsd", &[], "freebsd"),
+];
+
+/// Generic Linux, newest first.
+const GENERIC_LINUX: &[&str] = &["linux2024", "linux2022", "linux2020", "linux2018"];
+
+impl VmxConfig {
+    /// Parses a `.vmx`; relative disk paths are resolved against `dir`, the
+    /// folder the `.vmx` is in.
+    pub fn parse(text: &str, dir: &str) -> Result<Self, VmxError> {
+        let mut kv: BTreeMap<String, String> = BTreeMap::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let v = v.trim();
+            let v = v
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or(v);
+            kv.insert(k.trim().to_ascii_lowercase(), v.to_owned());
+        }
+        let get = |k: &str| kv.get(k).map(String::as_str);
+        let yes = |k: &str| get(k).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        if get("config.version").is_none() && get("virtualhw.version").is_none() {
+            return Err(VmxError::NotVmx);
+        }
+        let present = |prefix: &str| {
+            get(&format!("{prefix}.present")).is_none_or(|v| !v.eq_ignore_ascii_case("false"))
+        };
+
+        let mut disks = Vec::new();
+        let mut iso = None;
+        // BTreeMap order is bus order: ide, nvme, sata, scsi, each by unit.
+        for (key, file) in &kv {
+            let Some(dev) = key.strip_suffix(".filename") else {
+                continue;
+            };
+            let is_bus = ["ide", "sata", "scsi", "nvme"]
+                .iter()
+                .any(|b| dev.starts_with(b) && dev.contains(':'));
+            if !is_bus || !present(dev) {
+                continue;
+            }
+            let kind = get(&format!("{dev}.devicetype")).unwrap_or("");
+            if kind.starts_with("cdrom") || kind == "atapi-cdrom" {
+                if kind == "cdrom-image" && file.starts_with('/') {
+                    iso = Some(file.clone());
+                }
+                continue;
+            }
+            if !file.to_ascii_lowercase().ends_with(".vmdk") {
+                continue;
+            }
+            disks.push(if file.starts_with('/') {
+                file.clone()
+            } else {
+                format!("{}/{file}", dir.trim_end_matches('/'))
+            });
+        }
+
+        let mut nics = Vec::new();
+        for n in 0.. {
+            let prefix = format!("ethernet{n}");
+            match get(&format!("{prefix}.present")) {
+                None if n > 9 => break,
+                None => continue,
+                Some(v) if v.eq_ignore_ascii_case("false") => continue,
+                Some(_) => {}
+            }
+            nics.push(VmxNic {
+                model: get(&format!("{prefix}.virtualdev"))
+                    .unwrap_or("e1000")
+                    .to_ascii_lowercase(),
+                connection: get(&format!("{prefix}.connectiontype"))
+                    .unwrap_or("nat")
+                    .to_ascii_lowercase(),
+            });
+        }
+
+        let efi = get("firmware").is_some_and(|f| f.eq_ignore_ascii_case("efi"));
+        Ok(Self {
+            name: get("displayname")
+                .map(|n| n.replace('/', "-"))
+                .unwrap_or_else(|| "Imported VM".into()),
+            guest_os: get("guestos").unwrap_or("other").to_ascii_lowercase(),
+            memory_mib: get("memsize").and_then(|m| m.parse().ok()).unwrap_or(2048),
+            vcpus: get("numvcpus").and_then(|n| n.parse().ok()).unwrap_or(1),
+            efi,
+            secure_boot: efi && yes("uefi.secureboot.enabled"),
+            tpm: yes("vtpm.present"),
+            disks,
+            iso,
+            nics,
+        })
+    }
+
+    pub fn is_linux(&self) -> bool {
+        is_linux_guest(&self.guest_os)
+    }
+
+    /// The libosinfo short id for a VMware guest OS id, if `db` has one.
+    pub fn osinfo_id(db: &OsDb, guest_os: &str) -> Option<String> {
+        let g = guest_os.to_ascii_lowercase();
+        if let Some((_, ids, query)) = GUEST_OS.iter().find(|(p, _, _)| g.starts_with(p)) {
+            if let Some(os) = ids.iter().find_map(|id| db.get(id)) {
+                return Some(os.short_id.clone());
+            }
+            if !query.is_empty()
+                && let Some(os) = db.search(query).next()
+            {
+                return Some(os.short_id.clone());
+            }
+        }
+        if is_linux_guest(&g) {
+            return GENERIC_LINUX
+                .iter()
+                .find_map(|id| db.get(id))
+                .map(|os| os.short_id.clone());
+        }
+        None
+    }
+}
+
+fn is_linux_guest(g: &str) -> bool {
+    g.contains("linux")
+        || [
+            "ubuntu",
+            "debian",
+            "fedora",
+            "rhel",
+            "centos",
+            "opensuse",
+            "sles",
+            "rocky",
+            "alma",
+            "oracle",
+            "mandriva",
+            "asianux",
+            "coreos",
+            "photon",
+            "amazonlinux",
+        ]
+        .iter()
+        .any(|p| g.starts_with(p))
+}

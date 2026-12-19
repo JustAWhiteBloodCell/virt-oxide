@@ -37,6 +37,12 @@ storage pool, set the disk size, and Finish creates the disk image, defines
 the VM and powers it on into its console tab. ISOs on SSH hosts are typed as
 host paths and detected by file name.
 
+The wizard can also boot an **existing disk image** (qcow2, raw, vmdk, vdi,
+vhd/vhdx) in place, or **import a VMware Workstation VM** from its `.vmx`:
+name, CPUs, memory, firmware (BIOS or UEFI, Secure Boot), vTPM and network
+adapters carry over, and each VMDK is copied into the storage pool as qcow2
+through libvirt (the VMware files are left alone).
+
 ## Build and run
 
 Needs Rust 1.100+ (pinned in `rust-toolchain.toml`) and, on Debian/Ubuntu:

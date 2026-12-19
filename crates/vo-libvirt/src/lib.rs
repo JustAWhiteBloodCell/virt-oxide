@@ -114,6 +114,20 @@ pub trait Hypervisor: Send {
         capacity: u64,
         format: &str,
     ) -> Result<String>;
+    /// Copies the disk image at `source` (a path on the host, in any format
+    /// QEMU reads: vmdk, vdi, vhdx, qcow2, raw) into `pool` as a new volume
+    /// in `format`, converting it, and returns the new volume's path.
+    fn import_volume(
+        &mut self,
+        _pool: &str,
+        _name: &str,
+        _source: &str,
+        _format: &str,
+    ) -> Result<String> {
+        Err(HypervisorError::Libvirt(
+            "this host can't import disk images".into(),
+        ))
+    }
     /// Calls `notify` whenever a domain starts, stops, pauses, is defined…
     /// or the connection drops. Returns false if this host can't, in which
     /// case the caller keeps polling.
@@ -138,6 +152,8 @@ pub struct FakeHypervisor {
     pools: Vec<PoolInfo>,
     /// Volumes created so far: (pool, name).
     volumes: Vec<(String, String)>,
+    /// (pool, name, source) of each imported volume.
+    imports: Vec<(String, String, String)>,
     watchers: Arc<Mutex<Vec<Notify>>>,
 }
 
@@ -198,6 +214,11 @@ impl FakeHypervisor {
     /// Volumes created with `create_volume`, as (pool, name).
     pub fn created_volumes(&self) -> &[(String, String)] {
         &self.volumes
+    }
+
+    /// (pool, name, source) of each volume made with `import_volume`.
+    pub fn imported_volumes(&self) -> &[(String, String, String)] {
+        &self.imports
     }
 
     /// Builder for fixtures: what `domain_capabilities` returns.
@@ -408,6 +429,22 @@ impl Hypervisor for FakeHypervisor {
         }
         self.volumes.push((pool.to_owned(), name.to_owned()));
         Ok(format!("{dir}/{name}"))
+    }
+
+    fn import_volume(
+        &mut self,
+        pool: &str,
+        name: &str,
+        source: &str,
+        format: &str,
+    ) -> Result<String> {
+        if source.is_empty() {
+            return Err(HypervisorError::Libvirt("no source image".into()));
+        }
+        let path = self.create_volume(pool, name, 0, format)?;
+        self.imports
+            .push((pool.to_owned(), name.to_owned(), source.to_owned()));
+        Ok(path)
     }
 
     fn watch(&mut self, notify: Notify) -> bool {

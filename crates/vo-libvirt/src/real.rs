@@ -310,6 +310,75 @@ impl Hypervisor for LibvirtHypervisor {
         vol.path().map_err(lv)
     }
 
+    fn import_volume(
+        &mut self,
+        pool: &str,
+        name: &str,
+        source: &str,
+        format: &str,
+    ) -> Result<String> {
+        use virt::storage_vol::StorageVol;
+        let dest = self.conn.lookup_storage_pool_by_name(pool).map_err(lv)?;
+        // libvirt clones (and converts) volume to volume. A source outside
+        // every pool gets a short-lived pool for its directory.
+        let mut transient = None;
+        let src = match self.conn.lookup_storage_vol_by_path(source) {
+            Ok(v) => v,
+            Err(_) => {
+                let dir = std::path::Path::new(source)
+                    .parent()
+                    .and_then(|d| d.to_str())
+                    .filter(|d| !d.is_empty())
+                    .ok_or_else(|| {
+                        HypervisorError::Libvirt(format!("{source} is not a file path"))
+                    })?;
+                let pool_xml = format!(
+                    "<pool type='dir'><name>virt-oxide-import-{}</name>\
+                     <target><path>{}</path></target></pool>",
+                    std::process::id(),
+                    xml_escape(dir)
+                );
+                let p = self
+                    .conn
+                    .create_storage_pool_xml(&pool_xml, 0)
+                    .map_err(lv)?;
+                let file = std::path::Path::new(source)
+                    .file_name()
+                    .and_then(|f| f.to_str())
+                    .unwrap_or_default();
+                let found = p.lookup_storage_vol_by_name(file).map_err(lv);
+                transient = Some(p);
+                match found {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if let Some(p) = &transient {
+                            let _ = p.destroy();
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+        };
+        let result = src
+            .info()
+            .map_err(lv)
+            .and_then(|info| {
+                let xml = format!(
+                    "<volume><name>{}</name><capacity unit='bytes'>{}</capacity>\
+                     <target><format type='{}'/></target></volume>",
+                    xml_escape(name),
+                    info.capacity,
+                    xml_escape(format)
+                );
+                StorageVol::create_xml_from(&dest, &xml, &src, 0).map_err(lv)
+            })
+            .and_then(|v| v.path().map_err(lv));
+        if let Some(p) = transient {
+            let _ = p.destroy();
+        }
+        result
+    }
+
     fn watch(&mut self, notify: Notify) -> bool {
         let notify = std::sync::Arc::new(notify);
         let boxed = |n: &std::sync::Arc<Notify>| {

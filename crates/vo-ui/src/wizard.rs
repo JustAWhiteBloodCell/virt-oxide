@@ -14,6 +14,7 @@ use vo_core::firmware::FirmwareCaps;
 use vo_core::host::{HostResources, NewVolume};
 use vo_core::new_vm::{NewVm, StorageChoice};
 use vo_core::osinfo::{OsDb, OsProfile};
+use vo_core::vmx::VmxConfig;
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, checkbox, mono, primary_button, radio};
@@ -41,6 +42,8 @@ pub enum InstallSource {
     Iso,
     /// Boot a disk image that already has the OS (qcow2, raw, vmdk, vdi…).
     DiskImage,
+    /// Bring over a VMware Workstation VM (.vmx); its disks are converted.
+    Vmware,
     /// An empty disk and CD drive; install whenever.
     Later,
 }
@@ -89,6 +92,9 @@ pub struct NewVmWizard {
     source: InstallSource,
     iso: String,
     disk_image: String,
+    vmx_path: String,
+    /// The .vmx read from `vmx_path`, or why it couldn't be.
+    vmx: Option<Result<VmxConfig, String>>,
     /// What the ISO was detected as, by short id.
     detected: Option<String>,
     /// The guest OS: detected or picked. `None` is "Other".
@@ -146,6 +152,8 @@ impl NewVmWizard {
             source: InstallSource::Iso,
             iso: String::new(),
             disk_image: String::new(),
+            vmx_path: String::new(),
+            vmx: None,
             detected: None,
             os: None,
             common,
@@ -188,7 +196,12 @@ impl NewVmWizard {
     fn rebuild(&mut self) {
         let host = &self.hosts[self.host];
         let names: Vec<&str> = host.vm_names.iter().map(String::as_str).collect();
-        let mut vm = NewVm::new(&self.profile(), &host.caps, &names);
+        let mut vm = match &self.vmx {
+            Some(Ok(vmx)) if self.source == InstallSource::Vmware => {
+                NewVm::from_vmx(vmx, &self.db, &host.caps, &names)
+            }
+            _ => NewVm::new(&self.profile(), &host.caps, &names),
+        };
         if self.name_edited {
             vm.name = self.vm.name.clone();
         }
@@ -262,6 +275,7 @@ impl NewVmWizard {
         let slot = match self.source {
             InstallSource::Iso => &mut self.iso,
             InstallSource::DiskImage => &mut self.disk_image,
+            InstallSource::Vmware => &mut self.vmx_path,
             InstallSource::Later => return,
         };
         if *slot == path {
@@ -269,9 +283,32 @@ impl NewVmWizard {
         }
         *slot = path;
         self.error = None;
+        if self.source == InstallSource::Vmware {
+            self.read_vmx();
+        }
         self.detect();
         self.rebuild();
         cx.notify();
+    }
+
+    /// Reads the .vmx (on this computer) at `vmx_path`.
+    fn read_vmx(&mut self) {
+        let path = self.vmx_path.trim();
+        self.vmx = (!path.is_empty()).then(|| {
+            let text =
+                std::fs::read_to_string(path).map_err(|e| format!("Can't read {path}: {e}"))?;
+            let dir = std::path::Path::new(path)
+                .parent()
+                .and_then(|d| d.to_str())
+                .unwrap_or("");
+            VmxConfig::parse(&text, dir).map_err(|e| e.to_string())
+        });
+    }
+
+    /// Imports a VMware VM from its .vmx on this computer.
+    pub fn set_vmx(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_source(InstallSource::Vmware, cx);
+        self.set_path(path, window, cx);
     }
 
     /// Detects the OS from the current source: an ISO's volume ID when we
@@ -280,7 +317,7 @@ impl NewVmWizard {
         let path = match self.source {
             InstallSource::Iso => self.iso.trim(),
             InstallSource::DiskImage => self.disk_image.trim(),
-            InstallSource::Later => "",
+            InstallSource::Vmware | InstallSource::Later => "",
         };
         let found = if path.is_empty() {
             None
@@ -373,6 +410,19 @@ impl NewVmWizard {
             {
                 Err("Choose the disk image to boot.".into())
             }
+            WizardStep::Install if self.source == InstallSource::Vmware => match &self.vmx {
+                Some(Ok(vmx)) if vmx.disks.is_empty() => {
+                    Err("This VMware VM has no hard disk to bring over.".into())
+                }
+                Some(Ok(_)) => Ok(()),
+                Some(Err(e)) => Err(e.clone()),
+                None => Err("Choose the VMware VM's .vmx file.".into()),
+            },
+            WizardStep::Name | WizardStep::Ready
+                if self.source == InstallSource::Vmware && !self.hosts[self.host].local =>
+            {
+                Err("VMware VMs can be imported to this computer's hosts for now.".into())
+            }
             WizardStep::Name | WizardStep::Ready => {
                 let names: Vec<&str> = self.hosts[self.host]
                     .vm_names
@@ -392,7 +442,7 @@ impl NewVmWizard {
             return;
         }
         self.error = None;
-        let existing = self.source == InstallSource::DiskImage;
+        let existing = self.skips_disk_step();
         self.step = match self.step {
             WizardStep::Install => WizardStep::Name,
             // An existing image needs no new disk.
@@ -403,12 +453,20 @@ impl NewVmWizard {
         cx.notify();
     }
 
+    /// Imports and existing images bring their own disks.
+    fn skips_disk_step(&self) -> bool {
+        matches!(
+            self.source,
+            InstallSource::DiskImage | InstallSource::Vmware
+        )
+    }
+
     pub fn back(&mut self, cx: &mut Context<Self>) {
         self.error = None;
         self.step = match self.step {
             WizardStep::Install | WizardStep::Name => WizardStep::Install,
             WizardStep::Disk => WizardStep::Name,
-            WizardStep::Ready if self.source == InstallSource::DiskImage => WizardStep::Name,
+            WizardStep::Ready if self.skips_disk_step() => WizardStep::Name,
             WizardStep::Ready => WizardStep::Disk,
         };
         cx.notify();
@@ -537,6 +595,7 @@ impl NewVmWizard {
         id: &'static str,
         label: &'static str,
         source: InstallSource,
+        enabled: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let checked = self.source == source;
@@ -550,7 +609,12 @@ impl NewVmWizard {
             .h(px(28.))
             .child(radio(&t, checked))
             .child(label)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_source(source, cx)))
+            .when(!enabled, |d| d.opacity(0.45))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if enabled {
+                    this.set_source(source, cx)
+                }
+            }))
     }
 
     fn os_chips(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -658,17 +722,88 @@ impl NewVmWizard {
             }))
     }
 
+    /// What a .vmx brings over, or why it can't be read.
+    fn vmx_card(&self) -> gpui::AnyElement {
+        let t = self.theme;
+        match &self.vmx {
+            Some(Ok(vmx)) => {
+                let vm = &self.vm;
+                let disks = match vmx.disks.len() {
+                    0 => "None (nothing to import)".to_owned(),
+                    1 => "1 VMDK, copied into the storage pool as qcow2".to_owned(),
+                    n => format!("{n} VMDKs, copied into the storage pool as qcow2"),
+                };
+                let nics = 1 + vm.extra_nics.len();
+                let rows = vec![
+                    ("Guest OS", vm.os.name.clone()),
+                    (
+                        "Hardware",
+                        format!("{} vCPU · {}", vm.vcpus, mib_label(vm.memory_mib)),
+                    ),
+                    (
+                        "Firmware",
+                        if vm.tpm {
+                            format!("{} · TPM 2.0", vm.firmware)
+                        } else {
+                            vm.firmware.to_string()
+                        },
+                    ),
+                    ("Hard disks", disks),
+                    (
+                        "Network",
+                        format!(
+                            "{nics} adapter{} on {} · {}",
+                            if nics == 1 { "" } else { "s" },
+                            vm.network,
+                            std::iter::once(&vm.nic_model)
+                                .chain(&vm.extra_nics)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    ),
+                ];
+                self.card("vmx-found", true)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.ok)
+                            .child(format!("VMware VM “{}”", vmx.name)),
+                    )
+                    .child(self.def_rows(rows))
+                    .child(div().text_size(text_xs()).text_color(t.text_muted).child(
+                        "The VMware files stay as they are. Shut the VM down in VMware first.",
+                    ))
+                    .into_any_element()
+            }
+            Some(Err(e)) => self
+                .card("vmx-error", false)
+                .text_color(t.warn_text)
+                .child(e.clone())
+                .into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+
     fn install_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let local = self.hosts[self.host].local;
         let path_row = match self.source {
             InstallSource::Later => None,
             source => {
-                let (now, placeholder) = match source {
-                    InstallSource::Iso => (self.iso.clone(), "Path to an .iso on the host"),
+                let (now, placeholder, id) = match source {
+                    InstallSource::Iso => {
+                        (self.iso.clone(), "Path to an .iso on the host", "iso-path")
+                    }
+                    InstallSource::Vmware => (
+                        self.vmx_path.clone(),
+                        "Path to the VM's .vmx on this computer",
+                        "vmx-path",
+                    ),
                     _ => (
                         self.disk_image.clone(),
                         "Path to a .qcow2, .img, .vmdk or .vdi on the host",
+                        "disk-image-path",
                     ),
                 };
                 let input = self.text_field(
@@ -679,11 +814,6 @@ impl NewVmWizard {
                     window,
                     cx,
                 );
-                let id = if source == InstallSource::Iso {
-                    "iso-path"
-                } else {
-                    "disk-image-path"
-                };
                 Some(
                     div()
                         .flex()
@@ -706,14 +836,14 @@ impl NewVmWizard {
         let path_empty = match self.source {
             InstallSource::Iso => self.iso.trim().is_empty(),
             InstallSource::DiskImage => self.disk_image.trim().is_empty(),
+            InstallSource::Vmware => self.vmx_path.trim().is_empty(),
             InstallSource::Later => true,
         };
-        let (iso_row, disk_row) = match self.source {
-            InstallSource::Iso => (path_row, None),
-            _ => (None, path_row),
-        };
+        let mut path_row = path_row;
         let detection = if path_empty {
             None
+        } else if self.source == InstallSource::Vmware {
+            Some(self.vmx_card())
         } else if self.detected.is_some() {
             let os = self.profile();
             Some(
@@ -771,29 +901,22 @@ impl NewVmWizard {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(self.radio_row(
-                        "install-iso",
-                        "Installer disc image (ISO)",
-                        InstallSource::Iso,
-                        cx,
-                    ))
-                    .children(iso_row)
-                    .child(self.radio_row(
-                        "install-disk",
-                        "Existing disk image (qcow2, raw, vmdk, vdi)",
-                        InstallSource::DiskImage,
-                        cx,
-                    ))
-                    .children(disk_row)
-                    .child(self.radio_row(
-                        "install-later",
-                        "I will install the operating system later",
-                        InstallSource::Later,
-                        cx,
-                    )),
+                    .children(SOURCES.iter().flat_map(|&(source, id, label)| {
+                        let enabled = local || source != InstallSource::Vmware;
+                        let row = self
+                            .radio_row(id, label, source, enabled, cx)
+                            .into_any_element();
+                        let path = (source == self.source)
+                            .then(|| path_row.take())
+                            .flatten()
+                            .map(IntoElement::into_any_element);
+                        std::iter::once(row).chain(path)
+                    })),
             )
             .children(detection)
-            .child(self.os_chips(cx))
+            .when(self.source != InstallSource::Vmware, |d| {
+                d.child(self.os_chips(cx))
+            })
     }
 
     fn name_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -977,6 +1100,12 @@ impl NewVmWizard {
         let vm = &self.vm;
         let host = &self.hosts[self.host];
         let disk = match vm.disk_path() {
+            _ if !vm.imports.is_empty() => format!(
+                "{} VMware disk{} → qcow2 in {}",
+                vm.imports.len(),
+                if vm.imports.len() == 1 { "" } else { "s" },
+                vm.storage.as_ref().map_or("?", |s| s.pool.as_str())
+            ),
             Some(path) if vm.existing_disk.is_some() => {
                 format!("Existing {} image · {path}", vo_model::image_format(&path))
             }
@@ -1243,10 +1372,35 @@ fn bus_label(bus: &vo_model::DiskBus) -> String {
     }
 }
 
+/// The install sources, as the first page lists them.
+const SOURCES: [(InstallSource, &str, &str); 4] = [
+    (
+        InstallSource::Iso,
+        "install-iso",
+        "Installer disc image (ISO)",
+    ),
+    (
+        InstallSource::DiskImage,
+        "install-disk",
+        "Existing disk image (qcow2, raw, vmdk, vdi)",
+    ),
+    (
+        InstallSource::Vmware,
+        "install-vmware",
+        "Import a VMware virtual machine (.vmx)",
+    ),
+    (
+        InstallSource::Later,
+        "install-later",
+        "I will install the operating system later",
+    ),
+];
+
 fn source_key(source: InstallSource) -> &'static str {
     match source {
         InstallSource::Iso => "iso",
         InstallSource::DiskImage => "disk",
+        InstallSource::Vmware => "vmx",
         InstallSource::Later => "",
     }
 }

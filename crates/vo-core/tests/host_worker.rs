@@ -528,6 +528,7 @@ fn define_creates_new_volumes_first() {
         name: "arch-gpu-1.qcow2".into(),
         capacity: 40 << 30,
         format: "qcow2".into(),
+        source: None,
     };
     w.send(HostCommand::Define {
         xml: ARCH_BIOS.into(),
@@ -553,6 +554,26 @@ fn define_creates_new_volumes_first() {
     assert!(error.contains("nope"), "{error}");
     let xml = probe.lock().unwrap().domain_xml("arch-gpu").unwrap();
     assert!(xml.contains(">8<"), "definition untouched");
+
+    // A volume with a source is imported (copied and converted) instead.
+    w.send(HostCommand::Define {
+        xml: ARCH_BIOS.into(),
+        snapshot_first: None,
+        volumes: vec![NewVolume {
+            name: "imported.qcow2".into(),
+            source: Some("/vms/Arch/Arch.vmdk".into()),
+            ..vol("default")
+        }],
+    });
+    assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    assert_eq!(
+        probe.lock().unwrap().imported_volumes(),
+        [(
+            "default".to_owned(),
+            "imported.qcow2".to_owned(),
+            "/vms/Arch/Arch.vmdk".to_owned()
+        )]
+    );
 }
 
 /// Shares one fake between the worker and the test.
@@ -615,6 +636,9 @@ impl Hypervisor for Proxy {
     }
     fn create_volume(&mut self, p: &str, n: &str, c: u64, f: &str) -> vo_libvirt::Result<String> {
         self.0.lock().unwrap().create_volume(p, n, c, f)
+    }
+    fn import_volume(&mut self, p: &str, n: &str, s: &str, f: &str) -> vo_libvirt::Result<String> {
+        self.0.lock().unwrap().import_volume(p, n, s, f)
     }
     fn watch(&mut self, notify: vo_libvirt::Notify) -> bool {
         self.0.lock().unwrap().watch(notify)

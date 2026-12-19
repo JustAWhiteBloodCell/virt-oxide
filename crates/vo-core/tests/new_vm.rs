@@ -99,6 +99,7 @@ fn the_disk_is_created_in_the_pool() {
             name: "win11.qcow2".into(),
             capacity: 64 * 1024 * 1024 * 1024,
             format: "qcow2".into(),
+            source: None,
         }]
     );
     let mut diskless = win11();

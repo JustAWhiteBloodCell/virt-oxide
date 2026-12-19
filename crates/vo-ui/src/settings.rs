@@ -145,6 +145,7 @@ impl SettingsDialog {
                 name,
                 capacity: 40 * GIB * 1024,
                 format: "qcow2".into(),
+                source: None,
             },
         ));
         let i = self.disks().iter().position(|d| d.target == target);

@@ -73,6 +73,9 @@ pub struct NewVolume {
     pub capacity: u64,
     /// `qcow2` or `raw`.
     pub format: String,
+    /// An image on the host to copy (and convert) instead of starting
+    /// empty; `capacity` is then the source's.
+    pub source: Option<String>,
 }
 
 /// What a host offers new hardware.
@@ -378,13 +381,15 @@ where
                 snapshot_before(hv.as_mut(), &name, snapshot_first.as_deref())
                     .and_then(|()| {
                         volumes.iter().try_for_each(|v| {
-                            hv.create_volume(&v.pool, &v.name, v.capacity, &v.format)
-                                .map(|_| ())
+                            match &v.source {
+                                Some(src) => hv.import_volume(&v.pool, &v.name, src, &v.format),
+                                None => hv.create_volume(&v.pool, &v.name, v.capacity, &v.format),
+                            }
+                            .map(|_| ())
                         })
                     })
                     .and_then(|()| hv.define_xml(xml))
                     .and_then(|()| {
-                        self.gpu.remove(&name);
                         self.gpu.remove(&name);
                         let stored = hv.domain_xml(&name)?;
                         (self.emit)(HostEvent::Xml { name, xml: stored });

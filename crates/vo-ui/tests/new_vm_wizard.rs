@@ -414,3 +414,85 @@ fn booting_an_existing_disk_image(cx: &mut TestAppContext) {
         Some("/vms/ubuntu-24.04-server.qcow2")
     );
 }
+
+/// A VMware VM folder with its .vmx, in a fresh temp dir.
+fn vmware_folder(tag: &str) -> String {
+    // Fixed names: the path shows in a screenshot.
+    let dir = std::env::temp_dir().join(format!("vo-wizard-{tag}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let vmx = include_str!("../../vo-core/tests/fixtures/vmx/win11.vmx");
+    let path = dir.join("Windows 11 x64.vmx");
+    std::fs::write(&path, vmx).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+#[gpui::test]
+fn importing_a_vmware_vm(cx: &mut TestAppContext) {
+    let vmx = vmware_folder("import");
+    let dir = vmx.rsplit_once('/').unwrap().0.to_owned();
+    let (view, cx, events) = wizard(cx);
+    click(cx, "install-vmware");
+    type_into(cx, "vmx-path", &vmx);
+    assert!(cx.debug_bounds("vmx-found").is_some());
+    assert!(
+        cx.debug_bounds("os-win11").is_none(),
+        "the .vmx says the OS"
+    );
+    let vm = view.read_with(cx, |w, _| w.vm().clone());
+    assert_eq!(vm.name, "Windows 11 x64");
+    assert_eq!(vm.memory_mib, 8192);
+    assert!(vm.tpm);
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Name);
+    assert!(
+        cx.debug_bounds("pool-default").is_some(),
+        "disks go to a pool"
+    );
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Ready);
+    click(cx, "wizard-finish");
+    let events = events.borrow();
+    let [WizardEvent::Create { volumes, xml, .. }] = events.as_slice() else {
+        panic!("one Create event, got {events:?}");
+    };
+    assert_eq!(volumes.len(), 1);
+    assert_eq!(
+        volumes[0].source.as_deref(),
+        Some(format!("{dir}/Windows 11 x64.vmdk").as_str())
+    );
+    assert_eq!(
+        Domain::parse(xml).unwrap().disks()[0].source.as_deref(),
+        Some("/var/lib/libvirt/images/Windows 11 x64.qcow2")
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui::test]
+fn a_file_that_is_not_a_vmx(cx: &mut TestAppContext) {
+    let (view, cx, _) = wizard(cx);
+    click(cx, "install-vmware");
+    type_into(cx, "vmx-path", "/etc/hostname");
+    assert!(cx.debug_bounds("vmx-error").is_some());
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Install);
+}
+
+#[test]
+fn wizard_vmware_import() {
+    let vmx = vmware_folder("snap");
+    let dir = vmx.rsplit_once('/').unwrap().0.to_owned();
+    let mut s = snap();
+    let image = s.render_view(size(px(920.), px(620.)), move |window, cx| {
+        vo_ui::init_components(cx);
+        let mut w = NewVmWizard::new(
+            Arc::new(OsDb::builtin()),
+            vec![local_host(), remote_host()],
+            0,
+            cx,
+        );
+        w.set_vmx(&vmx, window, cx);
+        w
+    });
+    std::fs::remove_dir_all(dir).ok();
+    assert_snapshot!("wizard_vmware_import", image);
+}

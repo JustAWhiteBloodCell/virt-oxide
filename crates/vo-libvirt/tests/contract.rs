@@ -102,6 +102,16 @@ fn resources(h: &mut dyn Hypervisor) {
         h.create_volume("no-such-pool", "x.qcow2", 1 << 30, "qcow2")
             .is_err()
     );
+
+    // Importing copies an image (here, the one just made) into a pool.
+    let copy = h
+        .import_volume("default-pool", "contract-copy.qcow2", &path, "qcow2")
+        .unwrap();
+    assert_eq!(copy, "/default-pool/contract-copy.qcow2");
+    assert!(
+        h.import_volume("no-such-pool", "y.qcow2", &path, "qcow2")
+            .is_err()
+    );
 }
 
 #[cfg(feature = "libvirt")]

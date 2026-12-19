@@ -9,3 +9,4 @@ pub mod library;
 pub mod new_vm;
 pub mod osinfo;
 pub mod summary;
+pub mod vmx;
