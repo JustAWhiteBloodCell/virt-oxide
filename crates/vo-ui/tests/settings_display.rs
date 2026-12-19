@@ -1,0 +1,148 @@
+//! VM Settings: Display and GPU. 3D acceleration (virgl, Venus) on a host
+//! render node, PCI passthrough of whole cards, and the host checks.
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use vo_core::gpu::Level;
+use vo_model::{Accel, Domain};
+use vo_snap::{SnapContext, assert_snapshot};
+use vo_ui::settings::{SettingsDialog, SettingsPage};
+use vo_ui::{fixtures, theme::UI_FONT};
+
+fn dialog(cx: &mut TestAppContext) -> (Entity<SettingsDialog>, &mut VisualTestContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_resources(fixtures::local_resources())
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn click(cx: &mut VisualTestContext, id: &str) {
+    cx.run_until_parked();
+    let b = cx
+        .debug_bounds(Box::leak(id.to_owned().into_boxed_str()))
+        .unwrap_or_else(|| panic!("{id} is not drawn"));
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn saved(view: &Entity<SettingsDialog>, cx: &mut VisualTestContext) -> Domain {
+    let xml = view
+        .read_with(cx, |d, _| d.pending_xml())
+        .expect("there are changes to save");
+    Domain::parse(&xml).unwrap()
+}
+
+#[gpui::test]
+fn the_display_row_opens_the_page(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-display");
+    assert_eq!(view.read_with(cx, |d, _| d.page()), SettingsPage::Display);
+    assert_eq!(view.read_with(cx, |d, _| d.pending_xml()), None);
+}
+
+#[gpui::test]
+fn virgl_renders_on_the_gpu_the_vm_does_not_take(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-display");
+    click(cx, "settings-accel-virgl");
+    let d3 = saved(&view, cx).display3d();
+    assert_eq!(d3.accel, Accel::Virgl);
+    // arch-gpu takes the AMD card, so the Intel iGPU renders.
+    assert_eq!(d3.render_node.as_deref(), Some("/dev/dri/renderD128"));
+    // The passed-through card is not offered.
+    click(cx, "settings-render-0000:03:00.0");
+    assert_eq!(
+        saved(&view, cx).display3d().render_node.as_deref(),
+        Some("/dev/dri/renderD128")
+    );
+    click(cx, "settings-accel-basic");
+    assert_eq!(view.read_with(cx, |d, _| d.pending_xml()), None);
+}
+
+#[gpui::test]
+fn venus_is_virgl_plus_vulkan(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-display");
+    click(cx, "settings-accel-venus");
+    assert_eq!(saved(&view, cx).display3d().accel, Accel::Venus);
+    view.read_with(cx, |d, _| {
+        assert!(
+            d.gpu_checks()
+                .iter()
+                .any(|c| c.level == Level::Warn && c.text.contains("Vulkan"))
+        )
+    });
+}
+
+#[gpui::test]
+fn passthrough_takes_and_returns_the_whole_card(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-display");
+    click(cx, "settings-pci-0000:03:00.0");
+    assert!(saved(&view, cx).pci_hostdevs().is_empty());
+    // With the card back on the host it can render.
+    click(cx, "settings-accel-virgl");
+    click(cx, "settings-render-0000:03:00.0");
+    assert_eq!(
+        saved(&view, cx).display3d().render_node.as_deref(),
+        Some("/dev/dri/renderD129")
+    );
+    // Passing it through again moves rendering off it.
+    click(cx, "settings-pci-0000:03:00.0");
+    let d = saved(&view, cx);
+    assert_eq!(d.pci_hostdevs(), vec!["0000:03:00.0", "0000:03:00.1"]);
+    assert_eq!(
+        d.display3d().render_node.as_deref(),
+        Some("/dev/dri/renderD128")
+    );
+}
+
+#[gpui::test]
+fn checks_explain_the_rebind(cx: &mut TestAppContext) {
+    let (view, _cx) = dialog(cx);
+    view.read_with(_cx, |d, _| {
+        let checks = d.gpu_checks();
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.level == Level::Ok && c.text.contains("IOMMU group 14")),
+            "{checks:?}"
+        );
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.level == Level::Warn && c.text.contains("amdgpu")),
+            "{checks:?}"
+        );
+    });
+}
+
+#[gpui::test]
+fn without_host_devices_passthrough_is_still_shown(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx);
+        d.show(SettingsPage::Display, cx);
+        d
+    });
+    cx.run_until_parked();
+    // The VM's own hostdevs can still be removed.
+    click(cx, "settings-pci-0000:03:00.0");
+    assert_eq!(saved(&view, cx).pci_hostdevs(), vec!["0000:03:00.1"]);
+}
+
+#[test]
+fn settings_display_page() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(760.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_resources(fixtures::local_resources());
+        d.show(SettingsPage::Display, cx);
+        d.set_accel(Accel::Virgl, cx);
+        d
+    });
+    assert_snapshot!("settings_display_page", image);
+}

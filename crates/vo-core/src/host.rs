@@ -135,6 +135,8 @@ pub struct StorageView {
 pub struct HostResources {
     pub networks: Vec<vo_libvirt::NetworkInfo>,
     pub pools: Vec<vo_libvirt::PoolInfo>,
+    /// PCI devices, for GPU passthrough and picking a render node.
+    pub pci: Vec<vo_libvirt::PciDevice>,
 }
 
 impl HostCommand {
@@ -665,6 +667,7 @@ where
         (self.emit)(HostEvent::Resources(HostResources {
             networks: hv.networks().unwrap_or_default(),
             pools: hv.storage_pools().unwrap_or_default(),
+            pci: hv.host_pci_devices().unwrap_or_default(),
         }));
     }
 

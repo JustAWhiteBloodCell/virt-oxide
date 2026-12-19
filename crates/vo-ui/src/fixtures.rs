@@ -21,7 +21,7 @@ pub fn minimal_domain(name: &str) -> String {
 }
 
 pub fn local_system() -> FakeHypervisor {
-    FakeHypervisor::new("qemu:///system")
+    let h = FakeHypervisor::new("qemu:///system")
         .with_domcaps(DOMCAPS_XML)
         .with_network("default", true)
         .with_network("isolated", true)
@@ -29,7 +29,8 @@ pub fn local_system() -> FakeHypervisor {
         .with_domain(WIN11_XML, PowerState::Running)
         .with_domain(ARCH_GPU_XML, PowerState::ShutOff)
         .with_domain(&minimal_domain("fedora-41"), PowerState::Paused)
-        .with_domain(&minimal_domain("debian-13-build"), PowerState::ShutOff)
+        .with_domain(&minimal_domain("debian-13-build"), PowerState::ShutOff);
+    host_pci().into_iter().fold(h, |h, d| h.with_pci_device(d))
 }
 
 pub fn local_session() -> FakeHypervisor {
@@ -103,7 +104,72 @@ pub fn local_resources() -> vo_core::host::HostResources {
             available: 412 << 30,
             ..Default::default()
         }],
+        pci: host_pci(),
     }
+}
+
+/// A desktop with Intel integrated graphics and an AMD card (with its HDMI
+/// audio) alone in IOMMU group 14: the card arch-gpu passes through.
+pub fn host_pci() -> Vec<vo_libvirt::PciDevice> {
+    use vo_libvirt::PciDevice;
+    let group = |n: u32, members: &[&str]| -> (Option<u32>, Vec<String>) {
+        (Some(n), members.iter().map(|s| s.to_string()).collect())
+    };
+    let dev = |address: &str,
+               class: u32,
+               vendor: &str,
+               product: &str,
+               driver: &str,
+               g: (Option<u32>, Vec<String>),
+               node: Option<&str>| PciDevice {
+        address: address.into(),
+        class,
+        vendor: vendor.into(),
+        product: product.into(),
+        driver: Some(driver.into()),
+        iommu_group: g.0,
+        group: g.1,
+        render_node: node.map(Into::into),
+    };
+    let dgpu = ["0000:03:00.0", "0000:03:00.1"];
+    vec![
+        dev(
+            "0000:00:02.0",
+            0x030000,
+            "Intel Corporation",
+            "Raptor Lake-S GT1 [UHD Graphics 770]",
+            "i915",
+            group(0, &["0000:00:02.0"]),
+            Some("/dev/dri/renderD128"),
+        ),
+        dev(
+            "0000:00:14.0",
+            0x0c0330,
+            "Intel Corporation",
+            "Raptor Lake USB 3.2 Gen 2x2 XHCI Host Controller",
+            "xhci_hcd",
+            group(5, &["0000:00:14.0"]),
+            None,
+        ),
+        dev(
+            "0000:03:00.0",
+            0x030000,
+            "Advanced Micro Devices, Inc. [AMD/ATI]",
+            "Navi 32 [Radeon RX 7700 XT / 7800 XT]",
+            "amdgpu",
+            group(14, &dgpu),
+            Some("/dev/dri/renderD129"),
+        ),
+        dev(
+            "0000:03:00.1",
+            0x040300,
+            "Advanced Micro Devices, Inc. [AMD/ATI]",
+            "Navi 31 HDMI/DP Audio",
+            "snd_hda_intel",
+            group(14, &dgpu),
+            None,
+        ),
+    ]
 }
 
 /// win11-dev's snapshots as the Snapshot Manager mockup shows them: a

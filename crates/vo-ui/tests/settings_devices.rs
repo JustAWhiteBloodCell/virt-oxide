@@ -194,6 +194,7 @@ fn resources() -> vo_core::host::HostResources {
                 ..Default::default()
             },
         ],
+        pci: vec![],
     }
 }
 

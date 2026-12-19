@@ -1106,3 +1106,20 @@ fn a_new_vm_is_recorded_as_created() {
     let reasons: Vec<&str> = versions.iter().map(|v| v.reason.as_str()).collect();
     assert_eq!(reasons, vec!["Created"]);
 }
+
+#[test]
+fn resources_include_the_hosts_pci_devices() {
+    let gpu = vo_libvirt::PciDevice {
+        address: "0000:03:00.0".into(),
+        class: 0x030000,
+        ..Default::default()
+    };
+    let (w, rx) = spawn(fake().with_pci_device(gpu.clone()));
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::FetchResources);
+    let HostEvent::Resources(r) = next(&rx) else {
+        panic!("expected resources")
+    };
+    assert_eq!(r.pci, vec![gpu]);
+}

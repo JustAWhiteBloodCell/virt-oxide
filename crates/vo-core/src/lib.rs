@@ -4,6 +4,7 @@
 pub mod connection;
 pub mod console;
 pub mod firmware;
+pub mod gpu;
 pub mod host;
 pub mod library;
 pub mod networks;

@@ -9,9 +9,13 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use vo_core::connection::Driver;
 use vo_core::firmware::{FirmwareCaps, FirmwarePlan, PlanError, plan_firmware_switch};
+use vo_core::gpu::{
+    Check, HostGpu, Level, gpu_name, gpus, passthrough_addresses, passthrough_checks,
+    pick_render_node, render_checks,
+};
 use vo_core::host::{HostResources, NewVolume};
 use vo_core::summary::{device_rows, format_kib};
-use vo_model::{DiskBus, DiskDevice, Domain, Firmware, Interface, NetSource, NewDisk};
+use vo_model::{Accel, DiskBus, DiskDevice, Domain, Firmware, Interface, NetSource, NewDisk};
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, checkbox, mono, primary_button, radio};
@@ -30,6 +34,8 @@ pub enum SettingsPage {
     Disk(usize),
     /// A network adapter, by position.
     Network(usize),
+    /// Display and GPU: 3D acceleration and PCI passthrough.
+    Display,
     Firmware,
 }
 
@@ -69,6 +75,9 @@ pub struct SettingsDialog {
     memory_kib: u64,
     vcpus: u32,
     selected: Firmware,
+    /// 3D acceleration as edited; written into the definition at OK only
+    /// if it changed, so an untouched VM keeps its XML as it is.
+    d3: vo_model::Display3d,
     plan: Result<FirmwarePlan, PlanError>,
     /// Drawn over the main window: no backdrop of its own.
     modal: bool,
@@ -86,6 +95,7 @@ impl SettingsDialog {
             memory_kib: domain.memory_kib(),
             vcpus: domain.vcpus(),
             selected: domain.firmware(),
+            d3: domain.display3d(),
             edited: domain.clone(),
             text: None,
             resources: HostResources::default(),
@@ -339,6 +349,9 @@ impl SettingsDialog {
         if self.vcpus != self.domain.vcpus() {
             d.set_vcpus(self.vcpus);
         }
+        if self.d3 != self.domain.display3d() {
+            d.set_display3d(&self.d3);
+        }
         (d != self.domain).then(|| d.to_xml())
     }
 
@@ -409,6 +422,7 @@ impl SettingsDialog {
                         "Firmware",
                         "Machine",
                         "Network adapter",
+                        "PCI passthrough",
                     ]
                     .contains(&k.as_str())
                         && !k.starts_with("Hard disk")
@@ -432,6 +446,11 @@ impl SettingsDialog {
             )
         }));
         rows.splice(at..at, devices);
+        rows.push((
+            "Display and GPU".into(),
+            self.display_tag(),
+            Some(SettingsPage::Display),
+        ));
         rows.push((
             "Firmware".into(),
             self.firmware_tag(),
@@ -1150,6 +1169,377 @@ impl SettingsDialog {
             .children(self.next_boot_note(self.vcpus != self.domain.vcpus()))
     }
 
+    fn host_gpus(&self) -> Vec<HostGpu> {
+        gpus(&self.resources.pci)
+    }
+
+    /// 3D acceleration as edited. Picks a render node when it turns on.
+    pub fn set_accel(&mut self, accel: Accel, cx: &mut Context<Self>) {
+        self.d3.accel = accel;
+        if accel == Accel::Basic {
+            self.d3.render_node = None;
+        } else if self.d3.render_node.is_none() {
+            self.d3.render_node = pick_render_node(&self.host_gpus(), &self.edited.pci_hostdevs());
+        }
+        cx.notify();
+    }
+
+    /// Renders on `node`, unless its GPU is passed through to the VM.
+    pub fn set_render_node(&mut self, node: &str, cx: &mut Context<Self>) {
+        let passed = self.edited.pci_hostdevs();
+        let taken = self.host_gpus().iter().any(|g| {
+            g.device.render_node.as_deref() == Some(node) && passed.contains(&g.device.address)
+        });
+        if taken || self.d3.accel == Accel::Basic {
+            return;
+        }
+        self.d3.render_node = Some(node.to_owned());
+        cx.notify();
+    }
+
+    /// Passes the card at `address` through with its other functions, or
+    /// gives it back to the host. An address that isn't a host GPU is
+    /// toggled on its own.
+    pub fn toggle_passthrough(&mut self, address: &str, cx: &mut Context<Self>) {
+        let passed = self.edited.pci_hostdevs();
+        let addresses = self
+            .host_gpus()
+            .iter()
+            .find(|g| g.device.address == address)
+            .map(passthrough_addresses)
+            .unwrap_or_else(|| vec![address.to_owned()]);
+        if passed.iter().any(|p| p == address) {
+            for a in &addresses {
+                self.edited.remove_pci_hostdev(a);
+            }
+        } else {
+            for a in &addresses {
+                let _ = self.edited.add_pci_hostdev(a);
+            }
+            // Rendering moves off a card the VM now takes.
+            let node_taken = self.host_gpus().iter().any(|g| {
+                addresses.contains(&g.device.address)
+                    && g.device.render_node.is_some()
+                    && g.device.render_node == self.d3.render_node
+            });
+            if self.d3.accel != Accel::Basic && node_taken {
+                self.d3.render_node =
+                    pick_render_node(&self.host_gpus(), &self.edited.pci_hostdevs());
+            }
+        }
+        cx.notify();
+    }
+
+    /// The readiness checklist for the page: rendering, then each card
+    /// passed through.
+    pub fn gpu_checks(&self) -> Vec<Check> {
+        let gpus = self.host_gpus();
+        let passed = self.edited.pci_hostdevs();
+        let d3 = self.d3.clone();
+        let mut out = Vec::new();
+        if !gpus.is_empty() {
+            out.extend(render_checks(
+                d3.accel,
+                d3.render_node.as_deref(),
+                &gpus,
+                &passed,
+            ));
+        } else if d3.accel == Accel::Venus {
+            out.push(vo_core::gpu::venus_check());
+        }
+        for g in gpus.iter().filter(|g| passed.contains(&g.device.address)) {
+            for c in passthrough_checks(g, &self.resources.pci) {
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+
+    fn display_tag(&self) -> String {
+        let accel = match self.d3.accel {
+            Accel::Basic => "Basic 2D",
+            Accel::Virgl => "virgl",
+            Accel::Venus => "Venus",
+        };
+        match (self.edited.pci_hostdevs().is_empty(), self.d3.accel) {
+            (true, _) => accel.to_owned(),
+            (false, Accel::Basic) => "PCI passthrough".to_owned(),
+            (false, _) => format!("{accel} + passthrough"),
+        }
+    }
+
+    fn display_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let d3 = self.d3.clone();
+        let passed = self.edited.pci_hostdevs();
+        let host = self.host_gpus();
+        let label = |text: &'static str| {
+            div()
+                .text_size(text_xs())
+                .text_color(t.text_muted)
+                .child(text)
+        };
+        let accel_row = |id: &'static str, text: &'static str, hint: &'static str, a: Accel| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .h(px(30.))
+                .cursor_pointer()
+                .child(radio(&t, d3.accel == a))
+                .child(div().child(text))
+                .child(
+                    div()
+                        .text_size(text_xs())
+                        .text_color(t.text_muted)
+                        .child(hint),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_accel(a, cx)))
+        };
+        let card = |selected: bool, dim: bool| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(12.))
+                .py(px(9.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(if selected { t.accent } else { t.border_strong })
+                .when(selected, |d| d.bg(t.info_bg))
+                .when(dim, |d| d.opacity(0.55))
+        };
+        let short = |a: &str| a.strip_prefix("0000:").unwrap_or(a).to_owned();
+
+        let render: gpui::AnyElement = if d3.accel == Accel::Basic {
+            div().into_any_element()
+        } else if host.iter().all(|g| g.device.render_node.is_none()) {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(label("Render on host GPU"))
+                .child(div().text_color(t.text_muted).child(match &d3.render_node {
+                    Some(n) => format!("{n} (virt-oxide couldn't list this host's GPUs)"),
+                    None => "libvirt picks a render node.".to_owned(),
+                }))
+                .into_any_element()
+        } else {
+            let auto = pick_render_node(&host, &passed);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(label("Render on host GPU"))
+                .children(host.iter().filter_map(|g| {
+                    let node = g.device.render_node.clone()?;
+                    let taken = passed.contains(&g.device.address);
+                    let selected = !taken && d3.render_node.as_deref() == Some(node.as_str());
+                    let id = format!("settings-render-{}", g.device.address);
+                    let sel = id.clone();
+                    let detail = [
+                        Some(node.clone()),
+                        g.device.driver.clone(),
+                        Some(g.device.address.clone()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    let note = if taken {
+                        "passed through below"
+                    } else if auto.as_deref() == Some(node.as_str()) {
+                        "auto-picked"
+                    } else {
+                        ""
+                    };
+                    let pick = node.clone();
+                    Some(
+                        card(selected, taken)
+                            .id(SharedString::from(id))
+                            .debug_selector(move || sel.clone())
+                            .when(!taken, |d| d.cursor_pointer())
+                            .child(radio(&t, selected))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                                        "{}{}",
+                                        gpu_name(&g.device),
+                                        if g.integrated { " (iGPU)" } else { "" }
+                                    )))
+                                    .child(mono(detail).text_color(t.text_muted)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(text_xs())
+                                    .text_color(t.text_muted)
+                                    .child(note),
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.set_render_node(&pick, cx)
+                            })),
+                    )
+                }))
+                .into_any_element()
+        };
+
+        // Host GPUs, then hostdevs that aren't one (or every hostdev when
+        // the host's devices are unknown).
+        let mut pci_rows: Vec<(String, String, String, bool)> = host
+            .iter()
+            .map(|g| {
+                let mut title = gpu_name(&g.device);
+                if g.integrated {
+                    title.push_str(" (iGPU)");
+                }
+                match g.functions.len() {
+                    0 => {}
+                    1 if g.functions[0].class >> 8 == 0x0403 => title.push_str(" + HDMI audio"),
+                    n => title.push_str(&format!(" + {n} more functions")),
+                }
+                let addrs: Vec<String> =
+                    passthrough_addresses(g).iter().map(|a| short(a)).collect();
+                let detail = match g.device.iommu_group {
+                    Some(n) => format!("IOMMU group {n} · {}", addrs.join(", ")),
+                    None => addrs.join(", "),
+                };
+                (
+                    g.device.address.clone(),
+                    title,
+                    detail,
+                    passed.contains(&g.device.address),
+                )
+            })
+            .collect();
+        let covered: Vec<String> = host.iter().flat_map(passthrough_addresses).collect();
+        pci_rows.extend(
+            passed
+                .iter()
+                .filter(|a| !covered.contains(a))
+                .map(|a| (a.clone(), "PCI device".to_owned(), a.clone(), true)),
+        );
+        let pci: gpui::AnyElement = if pci_rows.is_empty() {
+            div()
+                .text_color(t.text_muted)
+                .child("No GPUs found on this host.")
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(pci_rows.into_iter().map(|(address, title, detail, on)| {
+                    let id = format!("settings-pci-{address}");
+                    let sel = id.clone();
+                    card(false, false)
+                        .id(SharedString::from(id))
+                        .debug_selector(move || sel.clone())
+                        .cursor_pointer()
+                        .child(checkbox(&t, on))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                                .child(mono(detail).text_color(t.text_muted)),
+                        )
+                        .child(
+                            div()
+                                .text_size(text_xs())
+                                .text_color(t.text_muted)
+                                .child(if on { "passed through" } else { "" }),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.toggle_passthrough(&address, cx)
+                        }))
+                }))
+                .into_any_element()
+        };
+
+        let checks = self.gpu_checks();
+        let fail: gpui::Hsla = gpui::rgb(0xf87171).into();
+        div()
+            .id("settings-display-page")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(page_title("Display and GPU"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(label("Virtual display (shown in the console tab)"))
+                    .child(accel_row(
+                        "settings-accel-basic",
+                        "Basic 2D",
+                        "",
+                        Accel::Basic,
+                    ))
+                    .child(accel_row(
+                        "settings-accel-virgl",
+                        "Accelerate 3D graphics (virgl, OpenGL)",
+                        "",
+                        Accel::Virgl,
+                    ))
+                    .child(accel_row(
+                        "settings-accel-venus",
+                        "Accelerate 3D graphics (Venus, Vulkan)",
+                        "· needs QEMU 9.2+ and host Vulkan",
+                        Accel::Venus,
+                    )),
+            )
+            .child(render)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(label("PCI passthrough"))
+                    .child(pci),
+            )
+            .when(!checks.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .px(px(16.))
+                        .py(px(10.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(t.border_strong)
+                        .bg(t.panel)
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .pb(px(4.))
+                                .child("Host checks"),
+                        )
+                        .children(checks.into_iter().map(|c| {
+                            let (mark, color) = match c.level {
+                                Level::Ok => ("✓", t.ok),
+                                Level::Warn => ("!", t.paused),
+                                Level::Fail => ("✕", fail),
+                            };
+                            div()
+                                .flex()
+                                .gap(px(10.))
+                                .child(div().w(px(12.)).flex_none().text_color(color).child(mark))
+                                .child(div().flex_1().text_color(t.text_body).child(c.text))
+                        })),
+                )
+            })
+    }
+
     fn firmware_tag(&self) -> String {
         let current = self.domain.firmware();
         if current == self.selected {
@@ -1243,6 +1633,7 @@ fn page_slug(p: SettingsPage) -> String {
         SettingsPage::Processors => "processors".into(),
         SettingsPage::Disk(i) => format!("disk-{i}"),
         SettingsPage::Network(i) => format!("network-{i}"),
+        SettingsPage::Display => "display".into(),
         SettingsPage::Firmware => "firmware".into(),
     }
 }
@@ -1331,6 +1722,7 @@ impl Render for SettingsDialog {
             SettingsPage::Processors => self.processors_page(cx).into_any_element(),
             SettingsPage::Disk(i) => self.disk_page(i, window, cx),
             SettingsPage::Network(i) => self.network_page(i, window, cx),
+            SettingsPage::Display => self.display_page(cx).into_any_element(),
             SettingsPage::Firmware => div()
                 .flex()
                 .flex_col()

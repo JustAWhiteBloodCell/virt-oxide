@@ -377,6 +377,7 @@ fn new_disks_are_created_through_the_host(cx: &mut TestAppContext) {
             available: 1 << 40,
             ..Default::default()
         }],
+        pci: vec![],
     };
     view.update(cx, |w, cx| w.apply(0, HostEvent::Resources(resources), cx));
     open_arch(&view, cx);

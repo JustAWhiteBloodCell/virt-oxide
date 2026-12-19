@@ -62,6 +62,17 @@ merge back. On libvirt 10.0, going to an external snapshot also puts an overlay
 next to an inserted ISO, so keep ISOs in a folder QEMU can write to, or eject
 them first.
 
+**Display and GPU** in VM Settings turns on 3D acceleration and passes
+GPUs through. Pick Basic 2D, virgl (OpenGL) or Venus (Vulkan, needs QEMU 9.2+,
+host Vulkan drivers and Mesa 24.2+ in the guest). virt-oxide picks the host
+GPU to render on, preferring an integrated GPU the VM doesn't take, and you can
+pick another. Under PCI passthrough, ticking a card passes it through with its
+other functions (its HDMI audio) as managed hostdevs, so libvirt binds them to
+vfio-pci at power on and gives them back afterwards. Host checks below say
+whether the IOMMU is on, whether the card is alone in its IOMMU group (naming
+whatever shares it), which driver holds it now, and when it is the host's only
+GPU.
+
 **Configuration history** (on a VM's Summary) keeps every definition
 virt-oxide saves for a VM: the one before and after each settings change,
 snapshot revert or restore, plus changes made outside virt-oxide that it
