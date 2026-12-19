@@ -41,7 +41,9 @@ The wizard can also boot an **existing disk image** (qcow2, raw, vmdk, vdi,
 vhd/vhdx) in place, or **import a VMware Workstation VM** from its `.vmx`:
 name, CPUs, memory, firmware (BIOS or UEFI, Secure Boot), vTPM and network
 adapters carry over, and each VMDK is copied into the storage pool as qcow2
-through libvirt (the VMware files are left alone).
+through libvirt (the VMware files are left alone). OVF appliances (`.ova`)
+work the same way: the appliance is unpacked to a cache folder, its disks are
+converted into the pool, and the unpacked copy is removed afterwards.
 
 ## Build and run
 

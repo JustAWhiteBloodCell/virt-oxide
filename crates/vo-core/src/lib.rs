@@ -8,5 +8,6 @@ pub mod host;
 pub mod library;
 pub mod new_vm;
 pub mod osinfo;
+pub mod ova;
 pub mod summary;
 pub mod vmx;

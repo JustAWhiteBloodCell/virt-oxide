@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui-component.workspace = true
+tar.workspace = true
 vo-model.workspace = true
 vo-core = { workspace = true, default-features = false }
 vo-libvirt = { workspace = true, default-features = false }
@@ -21,3 +22,4 @@ image.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 vo-snap.workspace = true
 gpui-component.workspace = true
+tar.workspace = true

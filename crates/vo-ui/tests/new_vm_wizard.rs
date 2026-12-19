@@ -127,6 +127,7 @@ fn typical_path_creates_and_powers_on(cx: &mut TestAppContext) {
             xml,
             volumes,
             power_on,
+            ..
         },
     ] = events.as_slice()
     else {
@@ -495,4 +496,77 @@ fn wizard_vmware_import() {
     });
     std::fs::remove_dir_all(dir).ok();
     assert_snapshot!("wizard_vmware_import", image);
+}
+
+/// An .ova (tar: .ovf, then disks) in a fresh temp dir.
+fn appliance(tag: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("vo-wizard-ova-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("debian-appliance-{tag}-{}.ova", std::process::id()));
+    let mut b = tar::Builder::new(std::fs::File::create(&path).unwrap());
+    for (name, data) in [
+        (
+            "Debian 12.ovf",
+            include_bytes!("../../vo-core/tests/fixtures/ovf/debian12.ovf").as_slice(),
+        ),
+        ("Debian 12-disk1.vmdk", b"one".as_slice()),
+        ("Debian 12-disk2.vmdk", b"two".as_slice()),
+    ] {
+        let mut h = tar::Header::new_ustar();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append_data(&mut h, name, data).unwrap();
+    }
+    b.finish().unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+#[gpui::test]
+fn importing_an_ova_appliance(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let ova = appliance("main");
+    let sent = Recorder::default();
+    let link = sent.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(0, Rc::new(link));
+        w.set_os_db(Arc::new(OsDb::builtin()));
+        w.apply(0, HostEvent::Resources(fixtures::local_resources()), cx);
+        w
+    });
+    click(cx, "home-new-vm");
+    click(cx, "install-vmware");
+    type_into(cx, "vmx-path", &ova);
+    assert!(cx.debug_bounds("vmx-found").is_some(), "the .ovf was read");
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    sent.0.borrow_mut().clear();
+    click(cx, "wizard-finish");
+    cx.run_until_parked();
+    let cmds = sent.0.borrow().clone();
+    let [
+        HostCommand::Define { volumes, .. },
+        HostCommand::Start(name),
+    ] = cmds.as_slice()
+    else {
+        panic!("expected Define then Start after unpacking, got {cmds:?}");
+    };
+    assert_eq!(name, "Debian 12");
+    assert_eq!(volumes.len(), 2);
+    let unpacked = volumes[1].source.clone().unwrap();
+    assert_eq!(std::fs::read(&unpacked).unwrap(), b"two", "unpacked first");
+    // Once the VM is defined, the unpacked copies go.
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Xml {
+                name: "Debian 12".into(),
+                xml: fixtures::minimal_domain("Debian 12"),
+            },
+            cx,
+        )
+    });
+    assert!(!std::path::Path::new(&unpacked).exists());
+    std::fs::remove_dir_all(std::path::Path::new(&ova).parent().unwrap()).ok();
 }

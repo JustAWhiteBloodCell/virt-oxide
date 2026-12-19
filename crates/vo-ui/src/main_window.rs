@@ -112,6 +112,9 @@ pub struct MainWindow {
     settings: Option<(usize, Entity<SettingsDialog>, Subscription)>,
     connect: Option<(Entity<ConnectDialog>, Subscription)>,
     wizard: Option<(Entity<NewVmWizard>, Subscription)>,
+    /// Folders .ova disks were unpacked to, removed once their VM is
+    /// defined (or failed to be).
+    unpacked: HashMap<VmKey, String>,
     /// libosinfo's OS database, for the New VM wizard.
     os_db: Arc<OsDb>,
     /// Each host's URI, for hosts added by URI (not demo fixtures).
@@ -147,6 +150,7 @@ impl MainWindow {
             settings: None,
             connect: None,
             wizard: None,
+            unpacked: HashMap::new(),
             os_db: Arc::new(OsDb::builtin()),
             connector: None,
             hosts_file: None,
@@ -384,20 +388,55 @@ impl MainWindow {
                 xml,
                 volumes,
                 power_on,
+                unpack,
             } = ev
             {
                 this.notice = None;
-                this.send(
-                    *host,
-                    HostCommand::Define {
-                        xml: xml.clone(),
-                        snapshot_first: None,
-                        volumes: volumes.clone(),
-                    },
-                );
-                if *power_on {
-                    this.send(*host, HostCommand::Start(name.clone()));
+                let (host, name, power_on) = (*host, name.clone(), *power_on);
+                let define = HostCommand::Define {
+                    xml: xml.clone(),
+                    snapshot_first: None,
+                    volumes: volumes.clone(),
+                };
+                match unpack.clone() {
+                    None => {
+                        this.send(host, define);
+                        if power_on {
+                            this.send(host, HostCommand::Start(name.clone()));
+                        }
+                    }
+                    Some(unpack) => {
+                        // Big files: unpack off the UI thread, then create.
+                        this.notice = Some(format!("Unpacking {}…", unpack.ova));
+                        let job = unpack.clone();
+                        let task = cx.background_spawn(async move { job.run() });
+                        let vm = name.clone();
+                        cx.spawn(async move |this, cx| {
+                            let result = task.await;
+                            this.update(cx, |w, cx| {
+                                match result {
+                                    Ok(()) => {
+                                        w.notice = None;
+                                        w.unpacked.insert((host, vm.clone()), unpack.dest);
+                                        w.send(host, define);
+                                        if power_on {
+                                            w.send(host, HostCommand::Start(vm));
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let _ = std::fs::remove_dir_all(&unpack.dest);
+                                        w.notice =
+                                            Some(format!("Could not unpack {}: {e}", unpack.ova));
+                                    }
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                        })
+                        .detach();
+                    }
                 }
+                let (host, name) = (&host, &name);
                 if !this.focus_tab(*host, name, cx) {
                     let config = match Domain::parse(xml) {
                         Ok(d) => TabConfig::Loaded(Box::new(d)),
@@ -630,6 +669,9 @@ impl MainWindow {
             }
             HostEvent::Console { name, socket } => self.console_opened(host, name, socket, cx),
             HostEvent::Xml { name, xml } => {
+                if let Some(dir) = self.unpacked.remove(&(host, name.clone())) {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
                 if let Some(tab) = self
                     .tabs
                     .iter_mut()
@@ -648,6 +690,11 @@ impl MainWindow {
                 action,
                 error,
             } => {
+                if action == "save the settings of"
+                    && let Some(dir) = self.unpacked.remove(&(host, name.clone()))
+                {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
                 if action == HostCommand::OpenConsole(String::new()).verb() {
                     let key = (host, name.clone());
                     self.console_pending.remove(&key);

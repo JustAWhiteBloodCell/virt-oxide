@@ -14,6 +14,7 @@ use vo_core::firmware::FirmwareCaps;
 use vo_core::host::{HostResources, NewVolume};
 use vo_core::new_vm::{NewVm, StorageChoice};
 use vo_core::osinfo::{OsDb, OsProfile};
+use vo_core::ova::Unpack;
 use vo_core::vmx::VmxConfig;
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
@@ -73,6 +74,8 @@ pub enum WizardEvent {
         /// Disk images to create first.
         volumes: Vec<NewVolume>,
         power_on: bool,
+        /// Disks to unpack from an .ova first, on this computer.
+        unpack: Option<Unpack>,
     },
     Cancel,
 }
@@ -93,8 +96,10 @@ pub struct NewVmWizard {
     iso: String,
     disk_image: String,
     vmx_path: String,
-    /// The .vmx read from `vmx_path`, or why it couldn't be.
+    /// The .vmx or .ova read from `vmx_path`, or why it couldn't be.
     vmx: Option<Result<VmxConfig, String>>,
+    /// For an .ova: its disks, to unpack before creating the VM.
+    unpack: Option<Unpack>,
     /// What the ISO was detected as, by short id.
     detected: Option<String>,
     /// The guest OS: detected or picked. `None` is "Other".
@@ -154,6 +159,7 @@ impl NewVmWizard {
             disk_image: String::new(),
             vmx_path: String::new(),
             vmx: None,
+            unpack: None,
             detected: None,
             os: None,
             common,
@@ -295,9 +301,28 @@ impl NewVmWizard {
         cx.notify();
     }
 
-    /// Reads the .vmx (on this computer) at `vmx_path`.
+    /// Reads the .vmx or .ova (on this computer) at `vmx_path`.
     fn read_vmx(&mut self) {
         let path = self.vmx_path.trim();
+        self.unpack = None;
+        if path.to_ascii_lowercase().ends_with(".ova") {
+            let ova = std::path::Path::new(path);
+            let dest = vo_core::ova::unpack_dir(ova);
+            self.vmx = Some(
+                vo_core::ova::read(ova)
+                    .map_err(|e| format!("Can't read {path}: {e}"))
+                    .and_then(|pkg| {
+                        let vm = VmxConfig::from_ovf(&pkg.ovf, &dest).map_err(|e| e.to_string())?;
+                        self.unpack = Some(Unpack {
+                            ova: path.to_owned(),
+                            files: pkg.disks,
+                            dest,
+                        });
+                        Ok(vm)
+                    }),
+            );
+            return;
+        }
         self.vmx = (!path.is_empty()).then(|| {
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("Can't read {path}: {e}"))?;
@@ -490,6 +515,10 @@ impl NewVmWizard {
             xml: vm.to_xml(),
             volumes: vm.volumes(),
             power_on: self.power_on,
+            unpack: self
+                .unpack
+                .clone()
+                .filter(|_| self.source == InstallSource::Vmware),
         });
     }
 
@@ -734,8 +763,8 @@ impl NewVmWizard {
                 let vm = &self.vm;
                 let disks = match vmx.disks.len() {
                     0 => "None (nothing to import)".to_owned(),
-                    1 => "1 VMDK, copied into the storage pool as qcow2".to_owned(),
-                    n => format!("{n} VMDKs, copied into the storage pool as qcow2"),
+                    1 => "1 disk, copied into the storage pool as qcow2".to_owned(),
+                    n => format!("{n} disks, copied into the storage pool as qcow2"),
                 };
                 let nics = 1 + vm.extra_nics.len();
                 let rows = vec![
@@ -772,11 +801,19 @@ impl NewVmWizard {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.ok)
-                            .child(format!("VMware VM “{}”", vmx.name)),
+                            .child(if self.unpack.is_some() {
+                                format!("Appliance “{}”", vmx.name)
+                            } else {
+                                format!("VMware VM “{}”", vmx.name)
+                            }),
                     )
                     .child(self.def_rows(rows))
                     .child(div().text_size(text_xs()).text_color(t.text_muted).child(
-                        "The VMware files stay as they are. Shut the VM down in VMware first.",
+                        if self.unpack.is_some() {
+                            "The .ova stays as it is. Its disks are unpacked to your cache folder while the VM is created."
+                        } else {
+                            "The VMware files stay as they are. Shut the VM down in VMware first."
+                        },
                     ))
                     .into_any_element()
             }
@@ -801,7 +838,7 @@ impl NewVmWizard {
                     }
                     InstallSource::Vmware => (
                         self.vmx_path.clone(),
-                        "Path to the VM's .vmx on this computer",
+                        "Path to the VM's .vmx or .ova on this computer",
                         "vmx-path",
                     ),
                     _ => (
@@ -1105,7 +1142,7 @@ impl NewVmWizard {
         let host = &self.hosts[self.host];
         let disk = match vm.disk_path() {
             _ if !vm.imports.is_empty() => format!(
-                "{} VMware disk{} → qcow2 in {}",
+                "{} imported disk{} → qcow2 in {}",
                 vm.imports.len(),
                 if vm.imports.len() == 1 { "" } else { "s" },
                 vm.storage.as_ref().map_or("?", |s| s.pool.as_str())
@@ -1391,7 +1428,7 @@ const SOURCES: [(InstallSource, &str, &str); 4] = [
     (
         InstallSource::Vmware,
         "install-vmware",
-        "Import a VMware virtual machine (.vmx)",
+        "Import a VMware VM or appliance (.vmx, .ova)",
     ),
     (
         InstallSource::Later,

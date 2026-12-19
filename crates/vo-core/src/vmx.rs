@@ -12,6 +12,8 @@ use crate::osinfo::OsDb;
 pub enum VmxError {
     #[error("This isn't a VMware .vmx file.")]
     NotVmx,
+    #[error("This isn't an OVF descriptor (.ovf).")]
+    NotOvf,
 }
 
 /// A VMware network adapter.
@@ -48,6 +50,7 @@ const GUEST_OS: &[(&str, &[&str], &str)] = &[
     ("windows2019srvnext", &["win2k22"], ""),
     ("windows2022srvnext", &["win2k25"], ""),
     ("windows2019srv", &["win2k19"], ""),
+    ("windows10", &["win10"], "windows 10"),
     ("windows9", &["win10"], "windows 10"),
     ("windows8srv", &["win2k12r2"], ""),
     ("windows8", &["win8.1", "win8"], ""),
@@ -56,10 +59,10 @@ const GUEST_OS: &[(&str, &[&str], &str)] = &[
     ("winvista", &["winvista"], ""),
     ("winxp", &["winxp"], ""),
     ("ubuntu", &[], "ubuntu"),
-    ("debian13", &["debian13"], ""),
-    ("debian12", &["debian12"], ""),
-    ("debian11", &["debian11"], ""),
-    ("debian10", &["debian10"], ""),
+    ("debian13", &["debian13"], "debian"),
+    ("debian12", &["debian12"], "debian"),
+    ("debian11", &["debian11"], "debian"),
+    ("debian10", &["debian10"], "debian"),
     ("debian", &[], "debian"),
     ("fedora", &[], "fedora"),
     ("rhel10", &["rhel10-unknown", "rhel10.0"], ""),
@@ -170,6 +173,126 @@ impl VmxConfig {
             iso,
             nics,
         })
+    }
+
+    /// Reads an OVF descriptor (the `.ovf` in an `.ova`). Disk files are
+    /// resolved against `dir`, where the package's files are (or will be).
+    pub fn from_ovf(xml: &str, dir: &str) -> Result<Self, VmxError> {
+        use xmltree::{Element, XMLNode};
+        let root = Element::parse(xml.as_bytes()).map_err(|_| VmxError::NotOvf)?;
+        if root.name != "Envelope" {
+            return Err(VmxError::NotOvf);
+        }
+        fn kids(e: &Element) -> impl Iterator<Item = &Element> {
+            e.children.iter().filter_map(XMLNode::as_element)
+        }
+        fn kid<'a>(e: &'a Element, name: &str) -> Option<&'a Element> {
+            kids(e).find(|c| c.name == name)
+        }
+        fn text(e: &Element, name: &str) -> Option<String> {
+            kid(e, name)
+                .and_then(|c| c.get_text())
+                .map(|t| t.trim().to_owned())
+        }
+        let attr = |e: &Element, k: &str| e.attributes.get(k).cloned();
+
+        // file id -> href, disk id -> file id.
+        let files: BTreeMap<String, String> = kid(&root, "References")
+            .into_iter()
+            .flat_map(kids)
+            .filter(|f| f.name == "File")
+            .filter_map(|f| Some((attr(f, "id")?, attr(f, "href")?)))
+            .collect();
+        let disk_files: BTreeMap<String, String> = kid(&root, "DiskSection")
+            .into_iter()
+            .flat_map(kids)
+            .filter(|d| d.name == "Disk")
+            .filter_map(|d| Some((attr(d, "diskId")?, files.get(&attr(d, "fileRef")?)?.clone())))
+            .collect();
+
+        let system = kid(&root, "VirtualSystem")
+            .or_else(|| kid(&root, "VirtualSystemCollection").and_then(|c| kid(c, "VirtualSystem")))
+            .ok_or(VmxError::NotOvf)?;
+        let name = text(system, "Name")
+            .or_else(|| attr(system, "id"))
+            .unwrap_or_else(|| "Imported VM".into())
+            .replace('/', "-");
+        let os = kid(system, "OperatingSystemSection");
+        // vSphere's "debian12_64Guest" and VirtualBox's "Debian12_64" read
+        // as the .vmx's "debian12-64".
+        let guest_os = os
+            .and_then(|o| attr(o, "osType"))
+            .or_else(|| os.and_then(|o| text(o, "OSType")))
+            .or_else(|| os.and_then(|o| text(o, "Description")))
+            .unwrap_or_else(|| "other".into())
+            .to_ascii_lowercase()
+            .trim_end_matches("guest")
+            .replace('_', "-");
+
+        let hw = kid(system, "VirtualHardwareSection").ok_or(VmxError::NotOvf)?;
+        let mut vm = Self {
+            name,
+            guest_os,
+            memory_mib: 2048,
+            vcpus: 1,
+            efi: false,
+            secure_boot: false,
+            tpm: false,
+            disks: Vec::new(),
+            iso: None,
+            nics: Vec::new(),
+        };
+        for item in kids(hw) {
+            match item.name.as_str() {
+                "Item" | "EthernetPortItem" | "StorageItem" => {
+                    let kind = text(item, "ResourceType").unwrap_or_default();
+                    let qty = text(item, "VirtualQuantity").and_then(|q| q.parse::<u64>().ok());
+                    match kind.as_str() {
+                        "3" => vm.vcpus = qty.unwrap_or(1) as u32,
+                        "4" => {
+                            let units = text(item, "AllocationUnits").unwrap_or_default();
+                            let q = qty.unwrap_or(2048);
+                            vm.memory_mib = if units.contains("2^30") {
+                                q * 1024
+                            } else if units.contains("2^10") {
+                                q / 1024
+                            } else if units == "byte" {
+                                q / (1024 * 1024)
+                            } else {
+                                q
+                            };
+                        }
+                        "17" => {
+                            let res = text(item, "HostResource").unwrap_or_default();
+                            let id = res.rsplit('/').next().unwrap_or_default();
+                            if let Some(href) = disk_files.get(id) {
+                                vm.disks
+                                    .push(format!("{}/{href}", dir.trim_end_matches('/')));
+                            }
+                        }
+                        "10" => vm.nics.push(VmxNic {
+                            model: text(item, "ResourceSubType")
+                                .unwrap_or_else(|| "e1000".into())
+                                .to_ascii_lowercase(),
+                            connection: text(item, "Connection")
+                                .unwrap_or_else(|| "nat".into())
+                                .to_ascii_lowercase(),
+                        }),
+                        _ => {}
+                    }
+                }
+                "Config" => match (attr(item, "key"), attr(item, "value")) {
+                    (Some(k), Some(v)) if k == "firmware" => vm.efi = v == "efi",
+                    (Some(k), Some(v)) if k == "uefi.secureBoot.enabled" => {
+                        vm.secure_boot = v == "true"
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        vm.secure_boot &= vm.efi;
+        Ok(vm)
     }
 
     pub fn is_linux(&self) -> bool {
