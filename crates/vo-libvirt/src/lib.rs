@@ -321,6 +321,44 @@ impl SnapshotInfo {
     }
 }
 
+/// A screenshot taken by reading one full frame from the VM's VNC
+/// display, for drivers without `virDomainScreenshot` (bhyve). PPM, like
+/// QEMU's.
+pub fn screenshot_over_vnc(stream: UnixStream) -> Result<Screenshot> {
+    let vnc = |e: vo_vnc::VncError| HypervisorError::Libvirt(format!("VNC: {e}"));
+    // A guest that never draws must not hang the host's worker.
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let mut client = vo_vnc::Client::connect(stream).map_err(vnc)?;
+    let mut fb = vo_vnc::Framebuffer::new(client.width(), client.height());
+    client.request_update(false).map_err(vnc)?;
+    loop {
+        if let vo_vnc::ServerMessage::Update(rects) = client.read_message().map_err(vnc)? {
+            for r in &rects {
+                fb.apply(r);
+            }
+            // A resize comes on its own; the picture follows in the next update.
+            if rects
+                .iter()
+                .all(|r| r.data == vo_vnc::RectData::DesktopSize)
+            {
+                client.request_update(false).map_err(vnc)?;
+                continue;
+            }
+            break;
+        }
+    }
+    let (w, h) = (fb.width() as usize, fb.height() as usize);
+    let mut data = format!("P6\n{w} {h}\n255\n").into_bytes();
+    data.reserve(w * h * 3);
+    for px in fb.bgra().as_chunks::<4>().0 {
+        data.extend([px[2], px[1], px[0]]);
+    }
+    Ok(Screenshot {
+        mime: "image/x-portable-pixmap".into(),
+        data,
+    })
+}
+
 fn no_network(name: &str) -> HypervisorError {
     HypervisorError::Libvirt(format!("no network named {name}"))
 }

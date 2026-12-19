@@ -8,6 +8,7 @@ use gpui::{
     ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, ImageSource, ObjectFit,
     RenderImage, SharedString, StyledImage, Subscription, Window, div, img, prelude::*, px,
 };
+use vo_core::connection::Driver;
 use vo_core::connection::HostsFile;
 use vo_core::firmware::FirmwareCaps;
 use vo_core::host::{HostCommand, HostEvent, HostResources};
@@ -360,6 +361,9 @@ impl MainWindow {
     /// Ctrl+M), on the Take Snapshot form with `take`.
     pub fn open_snapshots(&mut self, take: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.active else { return };
+        if !self.driver(self.tabs[i].host).has_snapshots() {
+            return;
+        }
         let key = (self.tabs[i].host, self.tabs[i].name.clone());
         let running = matches!(
             self.vm_state(key.0, &key.1),
@@ -484,6 +488,28 @@ impl MainWindow {
 
     pub fn network_editor(&self) -> Option<Entity<NetworkEditor>> {
         self.networks.as_ref().map(|(_, e, _)| e.clone())
+    }
+
+    /// The host's libvirt driver: from its capabilities once it has sent
+    /// them, else from its URI.
+    fn driver(&self, host: usize) -> Driver {
+        self.caps
+            .get(host)
+            .and_then(|c| c.as_ref())
+            .map(|c| c.driver)
+            .or_else(|| {
+                self.uris
+                    .get(host)
+                    .and_then(|u| u.as_deref())
+                    .and_then(Driver::from_uri)
+            })
+            .unwrap_or_default()
+    }
+
+    fn active_driver(&self) -> Driver {
+        self.active
+            .map(|i| self.driver(self.tabs[i].host))
+            .unwrap_or_default()
     }
 
     pub fn snapshot_manager(&self) -> Option<Entity<SnapshotManager>> {
@@ -985,6 +1011,9 @@ impl MainWindow {
         {
             return;
         }
+        if matches!(action, Power::Pause | Power::Resume) && !self.driver(host).can_pause() {
+            return;
+        }
         self.notice = None;
         self.send(host, action.command(&name));
         cx.notify();
@@ -1123,8 +1152,11 @@ impl MainWindow {
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let state = self.active_state();
+        let driver = self.active_driver();
         let tool = |id: &'static str, label: &'static str, action: Power, color: Option<Hsla>| {
-            let enabled = state.is_some_and(|s| action.allowed(s));
+            let pauses = matches!(action, Power::Pause | Power::Resume);
+            let enabled =
+                state.is_some_and(|s| action.allowed(s)) && (!pauses || driver.can_pause());
             div()
                 .id(id)
                 .debug_selector(move || id.to_owned())
@@ -1163,7 +1195,7 @@ impl MainWindow {
                 .child(label)
         };
         let sep = || div().w(px(1.)).h(px(22.)).mx(px(6.)).bg(t.border_strong);
-        let has_vm = self.active.is_some();
+        let has_vm = self.active.is_some() && driver.has_snapshots();
         let vm_tool = |id: &'static str, label: &'static str, take: bool| {
             plain(label)
                 .id(id)

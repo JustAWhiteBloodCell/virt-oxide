@@ -3,7 +3,7 @@
 
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 
 use vo_libvirt::tunnel::{SshTarget, TunnelError, open_tunnel_with, tunnel_args, vnc_address};
 
@@ -131,4 +131,68 @@ while (b := s.recv(65536)):
     let c = vo_vnc::Client::connect(stream).unwrap();
     assert_eq!((c.name(), c.width()), ("k3s-node-1", 32));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Relays a TCP connection to a fake VNC desktop that only speaks over a
+/// UNIX socket, as bhyve's VNC server would be reached over TCP.
+fn fake_vnc_over_tcp(name: &'static str, w: u16, h: u16) -> (u16, vo_vnc::Framebuffer) {
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let desktop = vo_vnc::fake::FakeDesktop::new(name, w, h);
+    let fb = desktop.framebuffer();
+    std::thread::spawn(move || {
+        let (tcp, _) = listener.accept().unwrap();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        desktop.serve(theirs);
+        let (mut a, mut b) = (tcp.try_clone().unwrap(), ours.try_clone().unwrap());
+        std::thread::spawn(move || std::io::copy(&mut a, &mut b));
+        let (mut a, mut b) = (ours, tcp);
+        let _ = std::io::copy(&mut a, &mut b);
+    });
+    (port, fb)
+}
+
+#[test]
+fn tcp_vnc_servers_are_relayed_like_libvirts_socket() {
+    let (port, _) = fake_vnc_over_tcp("bhyve-vm", 40, 30);
+    let stream = vo_libvirt::tunnel::open_tcp("127.0.0.1", port).unwrap();
+    let c = vo_vnc::Client::connect(stream).unwrap();
+    assert_eq!((c.name(), c.width(), c.height()), ("bhyve-vm", 40, 30));
+}
+
+#[test]
+fn closed_tcp_ports_are_reported() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    // The listener is gone: nothing answers.
+    assert!(vo_libvirt::tunnel::open_tcp("127.0.0.1", port).is_err());
+}
+
+#[test]
+fn a_vnc_frame_makes_a_screenshot() {
+    let (port, fb) = fake_vnc_over_tcp("bhyve-vm", 40, 30);
+    let stream = vo_libvirt::tunnel::open_tcp("127.0.0.1", port).unwrap();
+    let shot = vo_libvirt::screenshot_over_vnc(stream).unwrap();
+    assert_eq!(shot.mime, "image/x-portable-pixmap");
+    let header = b"P6\n40 30\n255\n";
+    assert_eq!(&shot.data[..header.len()], header);
+    assert_eq!(shot.data.len(), header.len() + 40 * 30 * 3);
+    // Pixel (5, 7) in RGB order.
+    let [b, g, r, _] = fb.pixel(5, 7);
+    let i = header.len() + (7 * 40 + 5) * 3;
+    assert_eq!(&shot.data[i..i + 3], &[r, g, b]);
+}
+
+#[test]
+fn bhyve_vnc_address_from_its_live_xml() {
+    // As libvirt's bhyve driver reports a running VM's framebuffer.
+    let xml = "<domain type='bhyve'><name>alpine</name><devices>\
+        <graphics type='vnc' port='5900' autoport='yes' listen='127.0.0.1'>\
+        <listen type='address' address='127.0.0.1'/></graphics>\
+        <video><model type='gop' heads='1' primary='yes'/></video></devices></domain>";
+    assert_eq!(vnc_address(xml), Ok(("127.0.0.1".into(), 5900)));
 }

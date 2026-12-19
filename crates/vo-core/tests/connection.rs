@@ -165,4 +165,6 @@ fn driver_from_uri() {
     assert_eq!(Driver::from_uri("test:///default"), None);
     assert_eq!(Driver::Bhyve.label(), "bhyve");
     assert_eq!(Driver::Qemu.label(), "QEMU/KVM");
+    assert!(Driver::Qemu.can_pause() && Driver::Qemu.has_snapshots());
+    assert!(!Driver::Bhyve.can_pause() && !Driver::Bhyve.has_snapshots());
 }

@@ -294,7 +294,15 @@ impl Hypervisor for LibvirtHypervisor {
             return Err(HypervisorError::NotRunning(name.to_owned()));
         }
         let stream = Stream::new(&self.conn, 0).map_err(lv)?;
-        let mime = dom.screenshot(&stream, 0, 0).map_err(lv)?;
+        let mime = match dom.screenshot(&stream, 0, 0) {
+            Ok(mime) => mime,
+            // bhyve: read a frame from the VM's VNC display instead.
+            Err(e) if e.code() == Enum::Known(ErrorNumber::NoSupport) => {
+                let _ = stream.abort();
+                return crate::screenshot_over_vnc(self.open_graphics(name)?);
+            }
+            Err(e) => return Err(lv(e)),
+        };
         let mut data = Vec::new();
         let mut buf = vec![0u8; 256 * 1024];
         loop {
@@ -327,6 +335,12 @@ impl Hypervisor for LibvirtHypervisor {
         }
         // Open the VNC display by its index: a VM can have SPICE first.
         let live = dom.xml_desc(0).map_err(lv)?;
+        // bhyve can't hand over the display socket; its VNC server is a
+        // TCP port on this machine.
+        if self.uri.starts_with("bhyve:") {
+            let (address, port) = tunnel::vnc_address(&live).map_err(tunnel_err)?;
+            return tunnel::open_tcp(&address, port).map_err(tunnel_err);
+        }
         let displays = vo_model::Domain::parse(&live)
             .map(|d| d.displays())
             .unwrap_or_default();

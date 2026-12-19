@@ -184,6 +184,49 @@ pub fn open_tunnel_with(
     Ok(ours)
 }
 
+/// Connects to a VNC server on this machine over TCP, for drivers that
+/// can't hand over the display socket (bhyve). The stream is relayed into a
+/// UNIX socket so consoles get the same kind of stream either way.
+pub fn open_tcp(address: &str, port: u16) -> Result<UnixStream, TunnelError> {
+    let io = |e: std::io::Error| TunnelError::Spawn(e.to_string());
+    let tcp = std::net::TcpStream::connect((address, port))
+        .map_err(|e| TunnelError::Spawn(format!("{address}:{port}: {e}")))?;
+    let _ = tcp.set_nodelay(true);
+    let (ours, theirs) = UnixStream::pair().map_err(io)?;
+    let relay = |mut from: Box<dyn std::io::Read + Send>,
+                 mut to: Box<dyn std::io::Write + Send>,
+                 done: Box<dyn FnOnce() + Send>| {
+        std::thread::Builder::new()
+            .name("vo-vnc-tcp".into())
+            .spawn(move || {
+                let _ = std::io::copy(&mut from, &mut to);
+                done();
+            })
+            .map(|_| ())
+            .map_err(io)
+    };
+    let (tcp_r, tcp_w) = (tcp.try_clone().map_err(io)?, tcp);
+    let (sock_r, sock_w) = (theirs.try_clone().map_err(io)?, theirs);
+    let tcp_shut = tcp_w.try_clone().map_err(io)?;
+    let sock_shut = sock_w.try_clone().map_err(io)?;
+    // When either side closes, close the other so neither thread lingers.
+    relay(
+        Box::new(tcp_r),
+        Box::new(sock_w),
+        Box::new(move || {
+            let _ = sock_shut.shutdown(std::net::Shutdown::Both);
+        }),
+    )?;
+    relay(
+        Box::new(sock_r),
+        Box::new(tcp_w),
+        Box::new(move || {
+            let _ = tcp_shut.shutdown(std::net::Shutdown::Both);
+        }),
+    )?;
+    Ok(ours)
+}
+
 /// [`open_tunnel_with`] the system's `ssh`.
 pub fn open_tunnel(t: &SshTarget, address: &str, port: u16) -> Result<UnixStream, TunnelError> {
     open_tunnel_with("ssh", t, address, port)

@@ -42,6 +42,16 @@ impl Driver {
         }
     }
 
+    /// Pause and resume (`virDomainSuspend`); bhyve's driver has neither.
+    pub fn can_pause(self) -> bool {
+        self == Self::Qemu
+    }
+
+    /// libvirt snapshots; bhyve's driver has none.
+    pub fn has_snapshots(self) -> bool {
+        self == Self::Qemu
+    }
+
     /// The driver a libvirt URI names; `None` for others (`test:///`).
     pub fn from_uri(uri: &str) -> Option<Self> {
         let scheme = uri.split("://").next()?;

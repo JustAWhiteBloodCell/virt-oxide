@@ -712,3 +712,28 @@ fn a_headless_vm_is_not_asked_for_screenshots(cx: &mut TestAppContext) {
             .contains(&HostCommand::Screenshot("win11-dev".into()))
     );
 }
+
+/// libvirt's bhyve driver can't pause or snapshot: once the host says it
+/// is bhyve, those tools are greyed out and their shortcuts do nothing.
+#[gpui::test]
+fn bhyve_hosts_have_no_pause_or_snapshots(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Caps(Some(fixtures::bhyve_caps())), cx);
+        w.open_vm("win11-dev", fixtures::WIN11_XML, cx);
+    });
+    sent.take();
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-shift-p");
+    let pause = cx.debug_bounds("tool-pause").expect("toolbar drawn");
+    cx.simulate_click(pause.center(), Modifiers::none());
+    cx.simulate_keystrokes("ctrl-m");
+    let snap = cx.debug_bounds("tool-snapshot").expect("toolbar drawn");
+    cx.simulate_click(snap.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(sent.take(), vec![]);
+    view.read_with(cx, |w, _| assert!(w.snapshot_manager().is_none()));
+    // Shutting down still works.
+    cx.simulate_keystrokes("ctrl-e");
+    assert_eq!(sent.take(), vec![HostCommand::Shutdown("win11-dev".into())]);
+}
