@@ -1,0 +1,5 @@
+<network>
+  <name>isolated</name>
+  <bridge name='virbr1'/>
+  <ip address='10.10.0.1' prefix='24'/>
+</network>

@@ -12,7 +12,7 @@ use vo_model::PowerState;
 
 use crate::tunnel::{self, SshTarget, TunnelError};
 use crate::{DomainInfo, Hypervisor, HypervisorError, Result, Screenshot, SnapshotInfo};
-use crate::{NetworkInfo, Notify, PoolInfo};
+use crate::{HostNic, NetworkDef, NetworkInfo, Notify, PoolInfo};
 
 pub struct LibvirtHypervisor {
     uri: String,
@@ -335,6 +335,104 @@ impl Hypervisor for LibvirtHypervisor {
             out.push(NetworkInfo {
                 name: n.name().map_err(lv)?,
                 active: n.is_active().map_err(lv)?,
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    fn network(&self, name: &str) -> Result<NetworkDef> {
+        let n = self.conn.lookup_network_by_name(name).map_err(lv)?;
+        Ok(NetworkDef {
+            // The test driver rejects INACTIVE; its live XML is the same.
+            xml: n
+                .xml_desc(virt::sys::VIR_NETWORK_XML_INACTIVE)
+                .or_else(|_| n.xml_desc(0))
+                .map_err(lv)?,
+            active: n.is_active().map_err(lv)?,
+            autostart: n.autostart().map_err(lv)?,
+        })
+    }
+
+    fn define_network(&mut self, xml: &str) -> Result<()> {
+        self.conn.define_network_xml(xml).map(|_| ()).map_err(lv)
+    }
+
+    fn start_network(&mut self, name: &str) -> Result<()> {
+        self.conn
+            .lookup_network_by_name(name)
+            .and_then(|n| n.create())
+            .map_err(lv)
+    }
+
+    fn stop_network(&mut self, name: &str) -> Result<()> {
+        self.conn
+            .lookup_network_by_name(name)
+            .and_then(|n| n.destroy())
+            .map_err(lv)
+    }
+
+    fn undefine_network(&mut self, name: &str) -> Result<()> {
+        self.conn
+            .lookup_network_by_name(name)
+            .and_then(|n| n.undefine())
+            .map_err(lv)
+    }
+
+    fn set_network_autostart(&mut self, name: &str, on: bool) -> Result<()> {
+        self.conn
+            .lookup_network_by_name(name)
+            .and_then(|n| n.set_autostart(on))
+            .map_err(lv)
+    }
+
+    fn update_network_dhcp_host(&mut self, name: &str, host: &str, add: bool) -> Result<()> {
+        let n = self.conn.lookup_network_by_name(name).map_err(lv)?;
+        let mut flags = virt::sys::VIR_NETWORK_UPDATE_AFFECT_CONFIG;
+        if n.is_active().map_err(lv)? {
+            flags |= virt::sys::VIR_NETWORK_UPDATE_AFFECT_LIVE;
+        }
+        let cmd = if add {
+            virt::sys::VIR_NETWORK_UPDATE_COMMAND_ADD_LAST
+        } else {
+            virt::sys::VIR_NETWORK_UPDATE_COMMAND_DELETE
+        };
+        n.update(
+            cmd,
+            virt::sys::VIR_NETWORK_SECTION_IP_DHCP_HOST,
+            -1,
+            host,
+            flags,
+        )
+        .map_err(lv)
+    }
+
+    fn host_nics(&self) -> Result<Vec<HostNic>> {
+        let devs = self
+            .conn
+            .list_all_node_devices(virt::sys::VIR_CONNECT_LIST_NODE_DEVICES_CAP_NET)
+            .map_err(lv)?;
+        let mut out = Vec::new();
+        for d in devs {
+            let Ok(xml) = d.xml_desc(0) else { continue };
+            let Ok(root) = xmltree::Element::parse(xml.as_bytes()) else {
+                continue;
+            };
+            let text = |e: Option<&xmltree::Element>| {
+                e.and_then(|e| e.get_text()).map(|t| t.trim().to_owned())
+            };
+            let cap = root.get_child("capability");
+            let Some(name) = text(cap.and_then(|c| c.get_child("interface"))) else {
+                continue;
+            };
+            if name == "lo" {
+                continue;
+            }
+            let path = text(root.get_child("path")).unwrap_or_default();
+            out.push(HostNic {
+                name,
+                mac: text(cap.and_then(|c| c.get_child("address"))),
+                physical: !path.contains("/virtual/"),
             });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));

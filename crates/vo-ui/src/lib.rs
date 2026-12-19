@@ -6,6 +6,7 @@ pub mod connect;
 pub mod console;
 pub mod fixtures;
 pub mod main_window;
+pub mod networks;
 pub mod settings;
 pub mod snapshots;
 pub mod theme;

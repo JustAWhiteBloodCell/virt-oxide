@@ -142,3 +142,44 @@ pub fn win11_snapshots() -> vo_core::snapshots::SnapshotTree {
         Some("before-uefi-switch".into()),
     )
 }
+
+/// The networks the Virtual Network Editor mockup shows: libvirt's NAT
+/// `default` with a reservation, a host-only lab network, and a bridge to
+/// the LAN.
+pub fn demo_networks() -> Vec<vo_libvirt::NetworkDef> {
+    let def = |xml: &str, active: bool| vo_libvirt::NetworkDef {
+        xml: xml.into(),
+        active,
+        autostart: active,
+    };
+    vec![
+        def(
+            include_str!("../../vo-model/tests/fixtures/networks/default.xml"),
+            true,
+        ),
+        def(
+            include_str!("../../vo-model/tests/fixtures/networks/isolated.xml"),
+            false,
+        ),
+        def(
+            include_str!("../../vo-model/tests/fixtures/networks/host-bridge.xml"),
+            true,
+        ),
+    ]
+}
+
+/// Will's NICs: one wired card, the LAN bridge on it, and libvirt's own.
+pub fn demo_nics() -> Vec<vo_libvirt::HostNic> {
+    let nic = |name: &str, physical: bool| vo_libvirt::HostNic {
+        name: name.into(),
+        mac: None,
+        physical,
+    };
+    vec![
+        nic("br0", false),
+        nic("enp5s0", true),
+        nic("virbr0", false),
+        nic("vnet3", false),
+        nic("wlp6s0", true),
+    ]
+}

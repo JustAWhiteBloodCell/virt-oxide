@@ -56,6 +56,23 @@ pub struct NetworkInfo {
     pub active: bool,
 }
 
+/// A virtual network's persistent definition and state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkDef {
+    pub xml: String,
+    pub active: bool,
+    pub autostart: bool,
+}
+
+/// A network interface on the host, for bridged and macvtap networks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostNic {
+    pub name: String,
+    pub mac: Option<String>,
+    /// A real NIC rather than a bridge, tap or other virtual device.
+    pub physical: bool,
+}
+
 /// A storage pool new disks can go in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PoolInfo {
@@ -128,6 +145,20 @@ impl SnapshotInfo {
             external: external_mem || external_disk,
         })
     }
+}
+
+fn no_network(name: &str) -> HypervisorError {
+    HypervisorError::Libvirt(format!("no network named {name}"))
+}
+
+fn network_name(xml: &str) -> Result<String> {
+    vo_model::network::Network::parse(xml)
+        .map(|n| n.name().to_owned())
+        .map_err(|e| HypervisorError::InvalidXml(e.to_string()))
+}
+
+fn unsupported(what: &str) -> HypervisorError {
+    HypervisorError::Libvirt(format!("this host can't {what}"))
 }
 
 /// `<domainsnapshot>` XML for an external snapshot of a VM whose live
@@ -266,6 +297,38 @@ pub trait Hypervisor: Send {
     fn open_graphics(&self, name: &str) -> Result<UnixStream>;
     fn networks(&self) -> Result<Vec<NetworkInfo>>;
     fn storage_pools(&self) -> Result<Vec<PoolInfo>>;
+    /// A network's persistent definition, whether it runs, and whether it
+    /// starts with the host.
+    fn network(&self, _name: &str) -> Result<NetworkDef> {
+        Err(unsupported("read virtual networks"))
+    }
+    /// Defines a new network or replaces a definition. A running network
+    /// keeps its old settings until restarted.
+    fn define_network(&mut self, _xml: &str) -> Result<()> {
+        Err(unsupported("change virtual networks"))
+    }
+    fn start_network(&mut self, _name: &str) -> Result<()> {
+        Err(unsupported("start virtual networks"))
+    }
+    fn stop_network(&mut self, _name: &str) -> Result<()> {
+        Err(unsupported("stop virtual networks"))
+    }
+    fn undefine_network(&mut self, _name: &str) -> Result<()> {
+        Err(unsupported("remove virtual networks"))
+    }
+    fn set_network_autostart(&mut self, _name: &str, _on: bool) -> Result<()> {
+        Err(unsupported("change virtual networks"))
+    }
+    /// Adds (or with `add` false, removes) a DHCP reservation, given as a
+    /// `<host mac name ip/>` element, in the definition and, if the network
+    /// runs, live, without restarting it.
+    fn update_network_dhcp_host(&mut self, _name: &str, _host: &str, _add: bool) -> Result<()> {
+        Err(unsupported("change virtual networks"))
+    }
+    /// The host's network interfaces.
+    fn host_nics(&self) -> Result<Vec<HostNic>> {
+        Ok(Vec::new())
+    }
     /// Creates an empty volume of `capacity` bytes in `format` (`qcow2`,
     /// `raw`) and returns its path.
     fn create_volume(
@@ -312,7 +375,9 @@ pub struct FakeHypervisor {
     /// Server ends of open consoles, closed when the VM stops (as QEMU's
     /// display goes away with it).
     displays: Arc<Mutex<BTreeMap<String, Vec<UnixStream>>>>,
-    networks: Vec<NetworkInfo>,
+    /// Networks by name: definition, running, autostart.
+    networks: BTreeMap<String, NetworkDef>,
+    nics: Vec<HostNic>,
     pools: Vec<PoolInfo>,
     /// Volumes created so far: (pool, name).
     volumes: Vec<(String, String)>,
@@ -347,9 +412,47 @@ impl FakeHypervisor {
 
     /// Builder for fixtures: a virtual network.
     pub fn with_network(mut self, name: &str, active: bool) -> Self {
-        self.networks.push(NetworkInfo {
+        // NAT networks on virbr0, virbr1... with subnets 192.168.122.0/24,
+        // 192.168.123.0/24...
+        let n = self.networks.len();
+        let xml = format!(
+            "<network><name>{name}</name><forward mode='nat'/>\
+             <bridge name='virbr{n}' stp='on' delay='0'/>\
+             <ip address='192.168.{net}.1' netmask='255.255.255.0'><dhcp>\
+             <range start='192.168.{net}.2' end='192.168.{net}.254'/></dhcp></ip></network>",
+            net = 122 + n
+        );
+        self.networks.insert(
+            name.to_owned(),
+            NetworkDef {
+                xml,
+                active,
+                autostart: active,
+            },
+        );
+        self
+    }
+
+    /// Builder for fixtures: a network with this exact definition.
+    pub fn with_network_xml(mut self, xml: &str, active: bool) -> Self {
+        let name = network_name(xml).expect("fixture network has a name");
+        self.networks.insert(
+            name,
+            NetworkDef {
+                xml: xml.to_owned(),
+                active,
+                autostart: active,
+            },
+        );
+        self
+    }
+
+    /// Builder for fixtures: a network interface on the host.
+    pub fn with_host_nic(mut self, name: &str, physical: bool) -> Self {
+        self.nics.push(HostNic {
             name: name.to_owned(),
-            active,
+            mac: None,
+            physical,
         });
         self
     }
@@ -639,7 +742,106 @@ impl Hypervisor for FakeHypervisor {
     }
 
     fn networks(&self) -> Result<Vec<NetworkInfo>> {
-        Ok(self.networks.clone())
+        Ok(self
+            .networks
+            .iter()
+            .map(|(name, n)| NetworkInfo {
+                name: name.clone(),
+                active: n.active,
+            })
+            .collect())
+    }
+
+    fn network(&self, name: &str) -> Result<NetworkDef> {
+        self.networks
+            .get(name)
+            .cloned()
+            .ok_or_else(|| no_network(name))
+    }
+
+    fn define_network(&mut self, xml: &str) -> Result<()> {
+        let name = network_name(xml)?;
+        let entry = self.networks.entry(name).or_insert(NetworkDef {
+            xml: String::new(),
+            active: false,
+            autostart: false,
+        });
+        entry.xml = xml.to_owned();
+        Ok(())
+    }
+
+    fn start_network(&mut self, name: &str) -> Result<()> {
+        let n = self
+            .networks
+            .get_mut(name)
+            .ok_or_else(|| no_network(name))?;
+        if n.active {
+            return Err(HypervisorError::Libvirt(format!(
+                "network {name} is already active"
+            )));
+        }
+        n.active = true;
+        Ok(())
+    }
+
+    fn stop_network(&mut self, name: &str) -> Result<()> {
+        let n = self
+            .networks
+            .get_mut(name)
+            .ok_or_else(|| no_network(name))?;
+        if !n.active {
+            return Err(HypervisorError::Libvirt(format!(
+                "network {name} is not active"
+            )));
+        }
+        n.active = false;
+        Ok(())
+    }
+
+    fn undefine_network(&mut self, name: &str) -> Result<()> {
+        self.networks
+            .remove(name)
+            .map(|_| ())
+            .ok_or_else(|| no_network(name))
+    }
+
+    fn set_network_autostart(&mut self, name: &str, on: bool) -> Result<()> {
+        self.networks
+            .get_mut(name)
+            .ok_or_else(|| no_network(name))?
+            .autostart = on;
+        Ok(())
+    }
+
+    fn update_network_dhcp_host(&mut self, name: &str, host: &str, add: bool) -> Result<()> {
+        let n = self
+            .networks
+            .get_mut(name)
+            .ok_or_else(|| no_network(name))?;
+        let el = xmltree::Element::parse(host.as_bytes())
+            .map_err(|e| HypervisorError::InvalidXml(e.to_string()))?;
+        let ip = el
+            .attributes
+            .get("ip")
+            .and_then(|i| i.parse().ok())
+            .ok_or_else(|| HypervisorError::InvalidXml("<host> without an ip".into()))?;
+        let mut net = vo_model::network::Network::parse(&n.xml)
+            .map_err(|e| HypervisorError::InvalidXml(e.to_string()))?;
+        if add {
+            net.add_dhcp_host(&vo_model::network::DhcpHost {
+                mac: el.attributes.get("mac").cloned(),
+                name: el.attributes.get("name").cloned(),
+                ip,
+            });
+        } else {
+            net.remove_dhcp_host(ip);
+        }
+        n.xml = net.to_xml();
+        Ok(())
+    }
+
+    fn host_nics(&self) -> Result<Vec<HostNic>> {
+        Ok(self.nics.clone())
     }
 
     fn storage_pools(&self) -> Result<Vec<PoolInfo>> {

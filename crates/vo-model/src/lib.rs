@@ -6,6 +6,7 @@
 //! round trip untouched. That is a hard rule: saving a VM must never drop
 //! settings that virt-oxide does not know about.
 
+pub mod network;
 mod power;
 pub use power::PowerState;
 
@@ -24,6 +25,8 @@ pub enum ModelError {
     Missing(&'static str),
     #[error("no disk with target {0}")]
     NoSuchDisk(String),
+    #[error("expected a <network> root element, found <{0}>")]
+    NotANetwork(String),
     #[error("no network adapter number {0}")]
     NoSuchInterface(usize),
 }
@@ -748,23 +751,23 @@ fn write_interface(e: &mut Element, nic: &Interface) {
     }
 }
 
-fn text_of(el: &Element) -> Option<&str> {
+pub(crate) fn text_of(el: &Element) -> Option<&str> {
     el.children.iter().find_map(XMLNode::as_text)
 }
 
-fn set_text(el: &mut Element, text: &str) {
+pub(crate) fn set_text(el: &mut Element, text: &str) {
     el.children.retain(|n| n.as_text().is_none());
     el.children.insert(0, XMLNode::Text(text.to_owned()));
 }
 
-fn child_or_insert<'a>(parent: &'a mut Element, name: &str) -> &'a mut Element {
+pub(crate) fn child_or_insert<'a>(parent: &'a mut Element, name: &str) -> &'a mut Element {
     if parent.get_child(name).is_none() {
         parent.children.push(XMLNode::Element(Element::new(name)));
     }
     parent.get_mut_child(name).expect("just inserted")
 }
 
-fn remove_children(parent: &mut Element, name: &str) {
+pub(crate) fn remove_children(parent: &mut Element, name: &str) {
     parent
         .children
         .retain(|n| n.as_element().is_none_or(|e| e.name != name));

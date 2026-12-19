@@ -18,6 +18,7 @@ use vo_model::{Domain, PowerState};
 
 use crate::connect::{ConnectDialog, ConnectEvent, TestStatus};
 use crate::console::{ConsoleView, ConsoleViewEvent};
+use crate::networks::{NetworkEditor, NetworkEditorEvent};
 use crate::settings::{SettingsDialog, SettingsEvent};
 use crate::snapshots::{SnapshotEvent, SnapshotManager};
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
@@ -114,6 +115,8 @@ pub struct MainWindow {
     settings: Option<(usize, Entity<SettingsDialog>, Subscription)>,
     connect: Option<(Entity<ConnectDialog>, Subscription)>,
     wizard: Option<(Entity<NewVmWizard>, Subscription)>,
+    /// The open Virtual Network Editor and its host.
+    networks: Option<(usize, Entity<NetworkEditor>, Subscription)>,
     /// The open Snapshot Manager and the VM it shows.
     snapshots: Option<(VmKey, Entity<SnapshotManager>, Subscription)>,
     /// Folders .ova disks were unpacked to, removed once their VM is
@@ -158,6 +161,7 @@ impl MainWindow {
             connect: None,
             wizard: None,
             snapshots: None,
+            networks: None,
             unpacked: HashMap::new(),
             os_db: Arc::new(OsDb::builtin()),
             connector: None,
@@ -393,6 +397,56 @@ impl MainWindow {
         self.send(key.0, HostCommand::FetchSnapshots(key.1.clone()));
         self.snapshots = Some((key, manager, sub));
         cx.notify();
+    }
+
+    /// Opens the Virtual Network Editor for the active tab's host, or the
+    /// first connected one.
+    pub fn open_networks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self
+            .active
+            .map(|i| self.tabs[i].host)
+            .filter(|h| self.links[*h].is_some())
+            .or_else(|| {
+                (0..self.hosts.len()).find(|&h| {
+                    self.links[h].is_some() && self.hosts[h].status == HostStatus::Connected
+                })
+            })
+            .or_else(|| (0..self.hosts.len()).find(|&h| self.links[h].is_some()));
+        let Some(host) = host else {
+            self.notice = Some("Connect to a host to edit its networks.".into());
+            cx.notify();
+            return;
+        };
+        let label = host_label(&self.hosts[host]);
+        let editor = cx.new(|cx| NetworkEditor::new(&label, window, cx));
+        let sub = cx.subscribe(&editor, move |this, _, ev: &NetworkEditorEvent, cx| {
+            match ev {
+                NetworkEditorEvent::Apply {
+                    plans,
+                    deletes,
+                    close,
+                } => {
+                    for d in deletes {
+                        this.send(host, HostCommand::DeleteNetwork(d.clone()));
+                    }
+                    for p in plans {
+                        this.send(host, HostCommand::ApplyNetwork(p.clone()));
+                    }
+                    if *close {
+                        this.networks = None;
+                    }
+                }
+                NetworkEditorEvent::Cancel | NetworkEditorEvent::Close => this.networks = None,
+            }
+            cx.notify();
+        });
+        self.send(host, HostCommand::FetchNetworks);
+        self.networks = Some((host, editor, sub));
+        cx.notify();
+    }
+
+    pub fn network_editor(&self) -> Option<Entity<NetworkEditor>> {
+        self.networks.as_ref().map(|(_, e, _)| e.clone())
     }
 
     pub fn snapshot_manager(&self) -> Option<Entity<SnapshotManager>> {
@@ -751,6 +805,13 @@ impl MainWindow {
                 self.sync_consoles(cx);
             }
             HostEvent::Console { name, socket } => self.console_opened(host, name, socket, cx),
+            HostEvent::Networks { list, nics } => {
+                if let Some((h, e, _)) = &self.networks
+                    && *h == host
+                {
+                    e.update(cx, |e, cx| e.set_networks(list, nics, cx));
+                }
+            }
             HostEvent::Snapshots {
                 name,
                 list,
@@ -808,6 +869,20 @@ impl MainWindow {
                     "delete a snapshot of",
                 ]
                 .contains(&action);
+                if [
+                    "save the network",
+                    "remove the network",
+                    "list the networks of",
+                ]
+                .contains(&action)
+                    && let Some((h, e, _)) = &self.networks
+                    && *h == host
+                {
+                    let msg = format!("Could not {action} {name}: {error}");
+                    e.update(cx, |e, cx| e.set_host_error(msg, cx));
+                    cx.notify();
+                    return;
+                }
                 if action == "revert to a snapshot of" {
                     self.reverting.remove(&(host, name.clone()));
                 }
@@ -1479,6 +1554,14 @@ impl MainWindow {
                     )
                     .child(button(t, "Open a Virtual Machine"))
                     .child(
+                        button(t, "Virtual Network Editor")
+                            .id("home-networks")
+                            .debug_selector(|| "home-networks".into())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_networks(window, cx)
+                            })),
+                    )
+                    .child(
                         button(t, "Connect to a Host")
                             .id("home-connect")
                             .debug_selector(|| "home-connect".into())
@@ -1502,9 +1585,10 @@ impl MainWindow {
     fn status_bar(&self, cx: &gpui::App) -> impl IntoElement {
         let t = &self.theme;
         let count = |st: HostStatus| self.hosts.iter().filter(|h| h.status == st).count();
+        let connected = count(HostStatus::Connected);
         let mut hosts = format!(
-            "{} hosts connected · {} offline",
-            count(HostStatus::Connected),
+            "{connected} {} connected · {} offline",
+            if connected == 1 { "host" } else { "hosts" },
             count(HostStatus::Offline)
         );
         let connecting = count(HostStatus::Connecting);
@@ -1531,9 +1615,11 @@ impl MainWindow {
             .children(self.notice.clone().map(|n| {
                 div()
                     .debug_selector(|| "status-notice".into())
+                    .flex_1()
+                    .min_w_0()
                     .text_color(t.warn_text)
-                    .overflow_hidden()
-                    .child(n)
+                    .truncate()
+                    .child(n.replace('\n', " "))
             }))
     }
 }
@@ -1546,6 +1632,8 @@ impl MainWindow {
             (d.clone().into_any_element(), 920., 620.)
         } else if let Some((_, d, _)) = &self.settings {
             (d.clone().into_any_element(), 1000., 660.)
+        } else if let Some((_, d, _)) = &self.networks {
+            (d.clone().into_any_element(), 980., 660.)
         } else if let Some((_, d, _)) = &self.snapshots {
             (d.clone().into_any_element(), 920., 600.)
         } else if let Some((d, _)) = &self.connect {

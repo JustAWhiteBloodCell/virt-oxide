@@ -112,8 +112,51 @@ fn snapshot_tree(h: &mut dyn Hypervisor, prefix: &str) {
     h.undefine(&name).unwrap();
 }
 
+/// Virtual networks: define, start, autostart, live DHCP reservations, stop
+/// and remove.
+fn network_lifecycle(h: &mut dyn Hypervisor) {
+    let xml = "<network><name>vo-lab</name><forward mode='nat'/><bridge name='virbr9'/>\
+<ip address='192.168.209.1' netmask='255.255.255.0'><dhcp>\
+<range start='192.168.209.2' end='192.168.209.254'/></dhcp></ip></network>";
+    h.define_network(xml).unwrap();
+    let listed = |h: &dyn Hypervisor| {
+        h.networks()
+            .unwrap()
+            .into_iter()
+            .find(|n| n.name == "vo-lab")
+    };
+    assert_eq!(listed(h).map(|n| n.active), Some(false));
+    let def = h.network("vo-lab").unwrap();
+    assert!(!def.active && !def.autostart);
+    let parsed = vo_model::network::Network::parse(&def.xml).unwrap();
+    assert_eq!(parsed.bridge(), Some("virbr9"));
+
+    h.start_network("vo-lab").unwrap();
+    h.set_network_autostart("vo-lab", true).unwrap();
+    let def = h.network("vo-lab").unwrap();
+    assert!(def.active && def.autostart);
+
+    let host = "<host mac='52:54:00:00:00:01' name='lab-a' ip='192.168.209.10'/>";
+    h.update_network_dhcp_host("vo-lab", host, true).unwrap();
+    let hosts = |h: &dyn Hypervisor| {
+        vo_model::network::Network::parse(&h.network("vo-lab").unwrap().xml)
+            .unwrap()
+            .dhcp_hosts()
+    };
+    assert_eq!(hosts(h).len(), 1);
+    h.update_network_dhcp_host("vo-lab", host, false).unwrap();
+    assert!(hosts(h).is_empty());
+
+    h.stop_network("vo-lab").unwrap();
+    assert!(!h.network("vo-lab").unwrap().active);
+    h.undefine_network("vo-lab").unwrap();
+    assert!(listed(h).is_none());
+    assert!(h.network("vo-lab").is_err());
+}
+
 #[test]
 fn fake_hypervisor_meets_the_contract() {
+    network_lifecycle(&mut FakeHypervisor::new("fake:///"));
     contract(&mut FakeHypervisor::new("fake:///"), "fake");
     snapshot_tree(&mut FakeHypervisor::new("fake:///"), "fake");
     resources(
@@ -179,6 +222,7 @@ fn libvirt_test_driver_meets_the_contract() {
     );
     contract(&mut h, "real");
     snapshot_tree(&mut h, "real");
+    network_lifecycle(&mut h);
     resources(&mut h);
 }
 

@@ -71,6 +71,13 @@ pub enum HostCommand {
         /// Delete its children too, rather than handing them to its parent.
         children: bool,
     },
+    /// List virtual networks and host NICs; answered by
+    /// [`HostEvent::Networks`], as are the two network actions below.
+    FetchNetworks,
+    /// Save a network as the Virtual Network Editor planned it.
+    ApplyNetwork(crate::networks::NetworkPlan),
+    /// Stop a network if it runs, and remove it.
+    DeleteNetwork(String),
 }
 
 impl HostCommand {
@@ -108,7 +115,12 @@ impl HostCommand {
     /// The domain this command acts on, if any.
     pub fn domain(&self) -> Option<String> {
         match self {
-            Self::Refresh | Self::FetchCaps | Self::FetchResources => None,
+            Self::Refresh
+            | Self::FetchCaps
+            | Self::FetchResources
+            | Self::FetchNetworks
+            | Self::ApplyNetwork(_)
+            | Self::DeleteNetwork(_) => None,
             Self::Screenshot(n) | Self::OpenConsole(n) => Some(n.clone()),
             Self::Define { xml, .. } => Domain::parse(xml).ok().map(|d| d.name().to_owned()),
             Self::FetchSnapshots(n)
@@ -121,6 +133,17 @@ impl HostCommand {
             | Self::PowerOff(n)
             | Self::Pause(n)
             | Self::Resume(n) => Some(n.clone()),
+        }
+    }
+
+    /// What a failure is about: the VM, or the network for network
+    /// commands.
+    pub fn subject(&self) -> Option<String> {
+        match self {
+            Self::ApplyNetwork(p) => Some(p.name.clone()),
+            Self::DeleteNetwork(n) => Some(n.clone()),
+            Self::FetchNetworks => Some("this host".into()),
+            _ => self.domain(),
         }
     }
 
@@ -143,6 +166,9 @@ impl HostCommand {
             Self::TakeSnapshot { .. } => "take a snapshot of",
             Self::RevertSnapshot { .. } => "revert to a snapshot of",
             Self::DeleteSnapshot { .. } => "delete a snapshot of",
+            Self::FetchNetworks => "list the networks of",
+            Self::ApplyNetwork(_) => "save the network",
+            Self::DeleteNetwork(_) => "remove the network",
         }
     }
 }
@@ -179,6 +205,11 @@ pub enum HostEvent {
         name: String,
         list: Vec<vo_libvirt::SnapshotInfo>,
         current: Option<String>,
+    },
+    /// The host's virtual networks and network interfaces.
+    Networks {
+        list: Vec<vo_libvirt::NetworkDef>,
+        nics: Vec<vo_libvirt::HostNic>,
     },
     /// The VM's display, ready for [`crate::console::Console::start`].
     Console {
@@ -399,11 +430,7 @@ where
                 })
             }),
             HostCommand::FetchResources => {
-                let resources = HostResources {
-                    networks: hv.networks().unwrap_or_default(),
-                    pools: hv.storage_pools().unwrap_or_default(),
-                };
-                (self.emit)(HostEvent::Resources(resources));
+                self.resources();
                 Ok(())
             }
             HostCommand::FetchSnapshots(name) => self.snapshots(name),
@@ -433,6 +460,21 @@ where
             } => hv
                 .delete_snapshot(name, snapshot, *children)
                 .and_then(|()| self.snapshots(name)),
+            HostCommand::FetchNetworks => self.networks(),
+            HostCommand::ApplyNetwork(p) => apply_network(hv.as_mut(), p)
+                .and_then(|()| self.networks())
+                .map(|()| self.resources()),
+            HostCommand::DeleteNetwork(name) => hv
+                .network(name)
+                .and_then(|n| {
+                    let hv = self.hv.as_mut().expect("connected");
+                    if n.active {
+                        hv.stop_network(name)?;
+                    }
+                    hv.undefine_network(name)
+                })
+                .and_then(|()| self.networks())
+                .map(|()| self.resources()),
             HostCommand::Define {
                 xml,
                 snapshot_first,
@@ -460,10 +502,18 @@ where
         };
         if let Err(e) = result {
             (self.emit)(HostEvent::Failed {
-                name: cmd.domain().unwrap_or_else(|| "a VM".into()),
+                name: cmd.subject().unwrap_or_else(|| "a VM".into()),
                 action: cmd.verb(),
                 error: e.to_string(),
             });
+            // A half-done save (defined but not started) is still a change.
+            if matches!(
+                cmd,
+                HostCommand::ApplyNetwork(_) | HostCommand::DeleteNetwork(_)
+            ) && self.networks().is_ok()
+            {
+                self.resources();
+            }
         }
         if !matches!(
             cmd,
@@ -473,9 +523,34 @@ where
                 | HostCommand::Screenshot(_)
                 | HostCommand::OpenConsole(_)
                 | HostCommand::FetchSnapshots(_)
+                | HostCommand::FetchNetworks
+                | HostCommand::ApplyNetwork(_)
+                | HostCommand::DeleteNetwork(_)
         ) {
             self.refresh();
         }
+    }
+
+    /// Emits the networks and storage pools VM Settings offers.
+    fn resources(&self) {
+        let Some(hv) = self.hv.as_deref() else { return };
+        (self.emit)(HostEvent::Resources(HostResources {
+            networks: hv.networks().unwrap_or_default(),
+            pools: hv.storage_pools().unwrap_or_default(),
+        }));
+    }
+
+    /// Emits every network's definition, and the host's NICs.
+    fn networks(&self) -> Result<()> {
+        let hv = self.hv.as_deref().expect("connected");
+        let list = hv
+            .networks()?
+            .into_iter()
+            .map(|n| hv.network(&n.name))
+            .collect::<Result<Vec<_>>>()?;
+        let nics = hv.host_nics().unwrap_or_default();
+        (self.emit)(HostEvent::Networks { list, nics });
+        Ok(())
     }
 
     /// Emits the VM's snapshot tree.
@@ -508,6 +583,31 @@ where
             }
         }
     }
+}
+
+/// Carries out a Virtual Network Editor plan.
+fn apply_network(hv: &mut dyn Hypervisor, p: &crate::networks::NetworkPlan) -> Result<()> {
+    if let Some(xml) = &p.define {
+        hv.define_network(xml)?;
+    }
+    if p.restart {
+        hv.stop_network(&p.name)?;
+        hv.start_network(&p.name)?;
+    } else if p.start {
+        hv.start_network(&p.name)?;
+    } else if p.stop {
+        hv.stop_network(&p.name)?;
+    }
+    if let Some(on) = p.autostart {
+        hv.set_network_autostart(&p.name, on)?;
+    }
+    for h in &p.remove_hosts {
+        hv.update_network_dhcp_host(&p.name, h, false)?;
+    }
+    for h in &p.add_hosts {
+        hv.update_network_dhcp_host(&p.name, h, true)?;
+    }
+    Ok(())
 }
 
 /// Takes snapshot `wanted` of `name` (as `wanted-2`, `-3`... if taken).

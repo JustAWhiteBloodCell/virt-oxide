@@ -56,6 +56,17 @@ merge back. On libvirt 10.0, going to an external snapshot also puts an overlay
 next to an inserted ISO, so keep ISOs in a folder QEMU can write to, or eject
 them first.
 
+The **Virtual Network Editor** (Home) lists the host's libvirt networks like
+VMware's: type, external and host connection, DHCP and subnet. Add, remove
+or change one: NAT, Routed, Host-only, Bridged (onto a host bridge such as
+`br0`) or Macvtap (straight onto a network card), its subnet, DHCP range and
+reserved addresses, and whether it runs now and starts with the host. Clashes
+(same name, bridge or overlapping subnet, a range outside the subnet) are
+caught before saving. Reservations change live; any other change to a
+running network restarts it, and the editor says so first, because libvirt
+doesn't put running VMs back on a restarted network until they're powered
+off and on. NAT and host-only networks need `dnsmasq` on the host.
+
 ## Build and run
 
 Needs Rust 1.100+ (pinned in `rust-toolchain.toml`) and, on Debian/Ubuntu:

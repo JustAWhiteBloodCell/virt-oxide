@@ -1,0 +1,6 @@
+<network>
+  <name>direct</name>
+  <forward mode='bridge'>
+    <interface dev='enp5s0'/>
+  </forward>
+</network>

@@ -810,3 +810,64 @@ fn snapshot_commands_answer_with_the_tree() {
         ("win11-dev", "revert to a snapshot of")
     );
 }
+
+#[test]
+fn network_commands_answer_with_the_networks() {
+    use vo_core::networks::{plan, suggest_new};
+    let (w, rx) = spawn(
+        fake()
+            .with_network("default", true)
+            .with_host_nic("enp5s0", true),
+    );
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::FetchNetworks);
+    let HostEvent::Networks { list, nics } = next(&rx) else {
+        panic!("expected networks")
+    };
+    assert_eq!(list.len(), 1);
+    assert_eq!(nics[0].name, "enp5s0");
+
+    let existing: Vec<_> = list
+        .iter()
+        .map(|d| vo_model::network::Network::parse(&d.xml).unwrap())
+        .collect();
+    let new = suggest_new(&existing);
+    w.send(HostCommand::ApplyNetwork(plan(
+        None,
+        &new,
+        vo_core::networks::Wanted {
+            running: true,
+            autostart: true,
+        },
+    )));
+    let HostEvent::Networks { list, .. } = next(&rx) else {
+        panic!("expected networks")
+    };
+    let made = list
+        .iter()
+        .find(|d| d.xml.contains("<name>network1</name>"))
+        .expect("defined");
+    assert!(made.active && made.autostart);
+    assert!(
+        matches!(next(&rx), HostEvent::Resources(r) if r.networks.len() == 2),
+        "VM Settings hears about it too"
+    );
+
+    w.send(HostCommand::DeleteNetwork("network1".into()));
+    let HostEvent::Networks { list, .. } = next(&rx) else {
+        panic!("expected networks")
+    };
+    assert_eq!(list.len(), 1);
+    next(&rx);
+
+    w.send(HostCommand::DeleteNetwork("nope".into()));
+    let HostEvent::Failed { name, action, .. } = next(&rx) else {
+        panic!("expected a failure")
+    };
+    assert_eq!((name.as_str(), action), ("nope", "remove the network"));
+    assert!(
+        matches!(next(&rx), HostEvent::Networks { list, .. } if list.len() == 1),
+        "a failure still sends the networks, so the editor shows what's there"
+    );
+}
