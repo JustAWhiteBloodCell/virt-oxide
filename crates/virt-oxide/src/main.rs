@@ -91,6 +91,9 @@ fn build(mode: Mode, cx: &mut gpui::Context<MainWindow>) -> MainWindow {
         Mode::Uris(uris) => {
             let mut w = MainWindow::new(Vec::new(), cx);
             w.set_connector(libvirt_connector());
+            if let Some(h) = vo_core::xml_history::XmlHistory::default_location() {
+                w.set_xml_history(h);
+            }
             for uri in uris {
                 w.add_host(&uri, false, cx);
             }
@@ -99,6 +102,9 @@ fn build(mode: Mode, cx: &mut gpui::Context<MainWindow>) -> MainWindow {
         Mode::Saved => {
             let mut w = MainWindow::new(Vec::new(), cx);
             w.set_connector(libvirt_connector());
+            if let Some(h) = vo_core::xml_history::XmlHistory::default_location() {
+                w.set_xml_history(h);
+            }
             let file = HostsFile::default_location();
             let mut uris = match file.as_ref().map(HostsFile::load) {
                 Some(Ok(uris)) => uris,

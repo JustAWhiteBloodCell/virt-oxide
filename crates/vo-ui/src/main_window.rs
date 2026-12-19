@@ -26,10 +26,12 @@ use crate::storage::{StorageEvent, StorageManager};
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, caps_heading, dot, kv_row, mono};
 use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
+use crate::xml_history::{XmlHistoryDialog, XmlHistoryEvent};
 use crate::{
     CloseTab, GrabConsole, NewVm, OpenSettings, OpenSnapshots, Pause, PowerOff, PowerOn,
     SendCtrlAltDel, ShutDown,
 };
+use vo_core::xml_history::XmlHistory;
 
 /// Where the main window sends commands for one host. In the app this is the
 /// host's worker thread; tests pass a recorder.
@@ -122,6 +124,11 @@ pub struct MainWindow {
     storage: Option<(usize, Entity<StorageManager>, Subscription)>,
     /// The open Snapshot Manager and the VM it shows.
     snapshots: Option<(VmKey, Entity<SnapshotManager>, Subscription)>,
+    /// The open Configuration History and the VM it shows.
+    xml_history: Option<(VmKey, Entity<XmlHistoryDialog>, Subscription)>,
+    /// Where each VM's saved definitions are kept, shared with the host
+    /// workers; `None` keeps no history.
+    history_store: Option<XmlHistory>,
     /// Folders .ova disks were unpacked to, removed once their VM is
     /// defined (or failed to be).
     unpacked: HashMap<VmKey, String>,
@@ -167,6 +174,8 @@ impl MainWindow {
             connect: None,
             wizard: None,
             snapshots: None,
+            xml_history: None,
+            history_store: None,
             networks: None,
             storage: None,
             unpacked: HashMap::new(),
@@ -208,9 +217,14 @@ impl MainWindow {
     ) {
         use futures::StreamExt;
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let worker = vo_core::host::HostWorker::spawn(connect, poll, move |ev| {
-            let _ = tx.unbounded_send(ev);
-        });
+        let worker = vo_core::host::HostWorker::spawn_with(
+            connect,
+            poll,
+            self.history_store.clone(),
+            move |ev| {
+                let _ = tx.unbounded_send(ev);
+            },
+        );
         self.set_link(host, Rc::new(worker));
         cx.spawn(async move |this, cx| {
             while let Some(ev) = rx.next().await {
@@ -220,6 +234,49 @@ impl MainWindow {
             }
         })
         .detach();
+    }
+
+    /// Keeps each VM's definitions in `store` before and after every save.
+    /// Set it before attaching workers.
+    pub fn set_xml_history(&mut self, store: XmlHistory) {
+        self.history_store = Some(store);
+    }
+
+    /// Opens Configuration History for the active tab's VM.
+    pub fn open_xml_history(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        let key = (self.tabs[i].host, self.tabs[i].name.clone());
+        let running = matches!(
+            self.vm_state(key.0, &key.1),
+            Some(PowerState::Running | PowerState::Paused)
+        );
+        let enabled = self.history_store.as_ref().is_some_and(|h| h.enabled());
+        let dialog = cx.new(|_| XmlHistoryDialog::new(&key.1, running, enabled).with_local_time());
+        let k = key.clone();
+        let sub = cx.subscribe(&dialog, move |this, _, ev: &XmlHistoryEvent, cx| {
+            let (host, name) = k.clone();
+            match ev.clone() {
+                XmlHistoryEvent::Restore(id) => {
+                    this.send(host, HostCommand::RestoreXml { name, id })
+                }
+                XmlHistoryEvent::SetEnabled(on) => {
+                    if let Some(h) = &this.history_store {
+                        h.set_enabled(on);
+                    }
+                }
+                XmlHistoryEvent::Close => {
+                    this.xml_history = None;
+                    cx.notify();
+                }
+            }
+        });
+        self.send(key.0, HostCommand::FetchXmlHistory(key.1.clone()));
+        self.xml_history = Some((key, dialog, sub));
+        cx.notify();
+    }
+
+    pub fn xml_history_dialog(&self) -> Option<Entity<XmlHistoryDialog>> {
+        self.xml_history.as_ref().map(|(_, d, _)| d.clone())
     }
 
     pub fn set_connector(&mut self, connector: Connector) {
@@ -900,6 +957,18 @@ impl MainWindow {
                     e.update(cx, |e, cx| e.set_networks(list, nics, cx));
                 }
             }
+            HostEvent::XmlHistory {
+                name,
+                versions,
+                current,
+            } => {
+                if let Some(((h, n), d, _)) = &self.xml_history
+                    && *h == host
+                    && *n == name
+                {
+                    d.update(cx, |d, cx| d.set_history(versions, current, cx));
+                }
+            }
             HostEvent::Snapshots {
                 name,
                 list,
@@ -987,6 +1056,18 @@ impl MainWindow {
                     e.update(cx, |e, cx| e.set_host_error(msg, cx));
                     cx.notify();
                     return;
+                }
+                if [
+                    "read the configuration history of",
+                    "restore an earlier configuration of",
+                ]
+                .contains(&action)
+                    && let Some(((h, n), d, _)) = &self.xml_history
+                    && *h == host
+                    && *n == name
+                {
+                    let msg = format!("Could not {action} {name}: {error}");
+                    d.update(cx, |d, cx| d.set_error(msg, cx));
                 }
                 if action == "revert to a snapshot of" {
                     self.reverting.remove(&(host, name.clone()));
@@ -1648,6 +1729,15 @@ impl MainWindow {
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.open_settings(cx)
                                     })),
+                            )
+                            .child(
+                                action("Configuration history")
+                                    .id("summary-xml-history")
+                                    .debug_selector(|| "summary-xml-history".into())
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.open_xml_history(cx)
+                                    })),
                             ),
                     )
                     .child(body),
@@ -1830,6 +1920,8 @@ impl MainWindow {
         } else if let Some((_, d, _)) = &self.storage {
             (d.clone().into_any_element(), 980., 660.)
         } else if let Some((_, d, _)) = &self.snapshots {
+            (d.clone().into_any_element(), 920., 600.)
+        } else if let Some((_, d, _)) = &self.xml_history {
             (d.clone().into_any_element(), 920., 600.)
         } else if let Some((d, _)) = &self.connect {
             (d.clone().into_any_element(), 720., 560.)

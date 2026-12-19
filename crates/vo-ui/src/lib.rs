@@ -13,6 +13,7 @@ pub mod storage;
 pub mod theme;
 pub mod widgets;
 pub mod wizard;
+pub mod xml_history;
 
 use gpui::{App, KeyBinding, actions};
 

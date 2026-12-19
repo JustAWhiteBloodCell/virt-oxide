@@ -974,3 +974,135 @@ fn storage_commands_answer_with_pools_volumes_and_users() {
         "and the list again"
     );
 }
+
+fn spawn_with_history(
+    h: FakeHypervisor,
+    tag: &str,
+) -> (
+    HostWorker,
+    mpsc::Receiver<HostEvent>,
+    vo_core::xml_history::XmlHistory,
+) {
+    let dir = std::env::temp_dir().join(format!("vo-worker-history-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let history = vo_core::xml_history::XmlHistory::at(dir);
+    let (tx, rx) = mpsc::channel();
+    let worker = HostWorker::spawn_with(
+        move || Ok(Box::new(h.clone()) as Box<dyn Hypervisor>),
+        None,
+        Some(history.clone()),
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    next(&rx);
+    next(&rx);
+    (worker, rx, history)
+}
+
+fn vcpus(xml: &str) -> u32 {
+    vo_model::Domain::parse(xml).unwrap().vcpus()
+}
+
+fn history_of(rx: &mpsc::Receiver<HostEvent>) -> (Vec<vo_core::xml_history::XmlVersion>, String) {
+    match next(rx) {
+        HostEvent::XmlHistory {
+            name,
+            versions,
+            current,
+        } => {
+            assert_eq!(name, "arch-gpu");
+            (versions, current)
+        }
+        other => panic!("expected the history, got {other:?}"),
+    }
+}
+
+#[test]
+fn saving_settings_keeps_the_old_and_new_definitions() {
+    let (w, rx, _h) = spawn_with_history(fake(), "save");
+    let mut d = vo_model::Domain::parse(ARCH_BIOS).unwrap();
+    d.set_vcpus(4);
+    w.send(HostCommand::define(d.to_xml()));
+    assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    w.send(HostCommand::FetchXmlHistory("arch-gpu".into()));
+    let (versions, current) = history_of(&rx);
+    assert_eq!(vcpus(&current), 4);
+    let summary: Vec<(u32, &str)> = versions
+        .iter()
+        .map(|v| (vcpus(&v.xml), v.reason.as_str()))
+        .collect();
+    assert_eq!(summary, vec![(4, "Settings saved"), (8, "Original")]);
+}
+
+#[test]
+fn restoring_an_old_version_defines_it_again() {
+    let (w, rx, _h) = spawn_with_history(fake(), "restore");
+    let mut d = vo_model::Domain::parse(ARCH_BIOS).unwrap();
+    d.set_vcpus(4);
+    w.send(HostCommand::define(d.to_xml()));
+    next(&rx);
+    w.send(HostCommand::FetchXmlHistory("arch-gpu".into()));
+    let (versions, _) = history_of(&rx);
+    let original = versions.last().unwrap().id.clone();
+    w.send(HostCommand::RestoreXml {
+        name: "arch-gpu".into(),
+        id: original,
+    });
+    let HostEvent::Xml { xml, .. } = next(&rx) else {
+        panic!("expected the restored XML")
+    };
+    assert_eq!(vcpus(&xml), 8);
+    let (versions, current) = history_of(&rx);
+    assert_eq!(vcpus(&current), 8);
+    assert_eq!(versions.len(), 3);
+    assert_eq!(versions[0].reason, "Restored an earlier version");
+}
+
+#[test]
+fn restoring_a_version_that_is_gone_fails_cleanly() {
+    let (w, rx, _h) = spawn_with_history(fake(), "gone");
+    w.send(HostCommand::RestoreXml {
+        name: "arch-gpu".into(),
+        id: "0000000000000-000".into(),
+    });
+    assert!(matches!(
+        next(&rx),
+        HostEvent::Failed {
+            action: "restore an earlier configuration of",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn with_history_off_saving_records_nothing() {
+    let (w, rx, h) = spawn_with_history(fake(), "off");
+    h.set_enabled(false);
+    let mut d = vo_model::Domain::parse(ARCH_BIOS).unwrap();
+    d.set_vcpus(4);
+    w.send(HostCommand::define(d.to_xml()));
+    next(&rx);
+    w.send(HostCommand::FetchXmlHistory("arch-gpu".into()));
+    assert!(history_of(&rx).0.is_empty());
+}
+
+#[test]
+fn a_new_vm_is_recorded_as_created() {
+    let (w, rx, _h) = spawn_with_history(fake(), "new");
+    let xml = ARCH_BIOS
+        .replace("<name>arch-gpu</name>", "<name>fresh</name>")
+        .replace(
+            "4b1e0c52-7d1a-4f0e-9a51-2c6f0d9b9c2a",
+            "11111111-2222-3333-4444-555555555555",
+        );
+    w.send(HostCommand::define(xml));
+    w.send(HostCommand::FetchXmlHistory("fresh".into()));
+    let versions = loop {
+        if let HostEvent::XmlHistory { versions, .. } = next(&rx) {
+            break versions;
+        }
+    };
+    let reasons: Vec<&str> = versions.iter().map(|v| v.reason.as_str()).collect();
+    assert_eq!(reasons, vec!["Created"]);
+}

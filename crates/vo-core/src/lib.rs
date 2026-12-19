@@ -14,3 +14,4 @@ pub mod snapshots;
 pub mod storage;
 pub mod summary;
 pub mod vmx;
+pub mod xml_history;

@@ -62,6 +62,17 @@ merge back. On libvirt 10.0, going to an external snapshot also puts an overlay
 next to an inserted ISO, so keep ISOs in a folder QEMU can write to, or eject
 them first.
 
+**Configuration history** (on a VM's Summary) keeps every definition
+virt-oxide saves for a VM: the one before and after each settings change,
+snapshot revert or restore, plus changes made outside virt-oxide that it
+notices on the next save. Pick a version to see what restoring it would change
+as a line diff, then Restore This Version; the restore is kept too, so it can
+be undone the same way. A running VM picks it up at its next start. Versions
+live on this computer in `~/.local/share/virt-oxide/xml-history/` (100 per VM,
+found by UUID so renames keep their history). It is on by default; the switch
+in the dialog turns it off for every VM and is remembered as
+`xml-history = off` in `~/.config/virt-oxide/settings`.
+
 The **Virtual Network Editor** (Home) lists the host's libvirt networks like
 VMware's: type, external and host connection, DHCP and subnet. Add, remove
 or change one: NAT, Routed, Host-only, Bridged (onto a host bridge such as

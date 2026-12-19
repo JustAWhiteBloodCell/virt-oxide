@@ -19,6 +19,7 @@ use crate::console::GraphicsSocket;
 use crate::firmware::FirmwareCaps;
 use crate::library::VmNode;
 use crate::storage::StorageOp;
+use crate::xml_history::{HostXmlHistory, XmlHistory};
 
 /// How often a host that sends events is still polled, just in case.
 const WATCHED_POLL: Duration = Duration::from_secs(15);
@@ -83,6 +84,16 @@ pub enum HostCommand {
     /// [`HostEvent::Storage`], as is every [`StorageOp`].
     FetchStorage,
     Storage(StorageOp),
+    /// List the VM's saved definitions; answered by
+    /// [`HostEvent::XmlHistory`].
+    FetchXmlHistory(String),
+    /// Define a saved definition again, by its
+    /// [`crate::xml_history::XmlVersion::id`]. Answered with
+    /// [`HostEvent::Xml`], then the history.
+    RestoreXml {
+        name: String,
+        id: String,
+    },
 }
 
 impl HostCommand {
@@ -144,6 +155,7 @@ impl HostCommand {
             | Self::TakeSnapshot { name: n, .. }
             | Self::RevertSnapshot { name: n, .. }
             | Self::DeleteSnapshot { name: n, .. } => Some(n.clone()),
+            Self::FetchXmlHistory(n) | Self::RestoreXml { name: n, .. } => Some(n.clone()),
             Self::FetchXml(n)
             | Self::Start(n)
             | Self::Shutdown(n)
@@ -189,6 +201,8 @@ impl HostCommand {
             Self::DeleteNetwork(_) => "remove the network",
             Self::FetchStorage => "list the storage of",
             Self::Storage(op) => op.verb(),
+            Self::FetchXmlHistory(_) => "read the configuration history of",
+            Self::RestoreXml { .. } => "restore an earlier configuration of",
         }
     }
 }
@@ -243,6 +257,13 @@ pub enum HostEvent {
     NoVncDisplay {
         name: String,
         kind: String,
+    },
+    /// The VM's saved definitions, newest first (empty when history is
+    /// off or has nothing yet), and its definition now.
+    XmlHistory {
+        name: String,
+        versions: Vec<crate::xml_history::XmlVersion>,
+        current: String,
     },
 }
 
@@ -314,12 +335,27 @@ impl HostWorker {
         poll: Option<Duration>,
         emit: impl Fn(HostEvent) + Send + 'static,
     ) -> Self {
+        Self::spawn_with(connect, poll, None, emit)
+    }
+
+    /// [`Self::spawn`], keeping each definition the worker saves in
+    /// `history`.
+    pub fn spawn_with(
+        connect: impl FnMut() -> Result<Box<dyn Hypervisor>> + Send + 'static,
+        poll: Option<Duration>,
+        history: Option<XmlHistory>,
+        emit: impl Fn(HostEvent) + Send + 'static,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         thread::Builder::new()
             .name("vo-host".into())
             .spawn({
                 let tx = tx.clone();
-                move || Worker::new(connect, emit, tx).run(rx, poll)
+                move || {
+                    let mut w = Worker::new(connect, emit, tx);
+                    w.history_store = history;
+                    w.run(rx, poll)
+                }
             })
             .expect("spawn host worker thread");
         Self { tx }
@@ -344,6 +380,9 @@ struct Worker<C, E> {
     /// Whether each domain has PCI passthrough, so listing only fetches XML
     /// for domains it hasn't seen.
     gpu: HashMap<String, bool>,
+    history_store: Option<XmlHistory>,
+    /// This host's part of it, once connected.
+    history: Option<HostXmlHistory>,
 }
 
 impl<C, E> Worker<C, E>
@@ -360,6 +399,8 @@ where
             hv: None,
             last: None,
             gpu: HashMap::new(),
+            history_store: None,
+            history: None,
         }
     }
 
@@ -399,6 +440,7 @@ where
                 self.watching = hv.watch(Box::new(move || {
                     let _ = tx.lock().map(|t| t.send(Msg::Cmd(HostCommand::Refresh)));
                 }));
+                self.history = self.history_store.as_ref().map(|h| h.host(hv.uri()));
                 self.hv = Some(hv);
                 self.last = None;
                 (self.emit)(HostEvent::Connected);
@@ -477,17 +519,49 @@ where
             } => hv
                 .create_snapshot(name, snapshot, description)
                 .and_then(|()| self.snapshots(name)),
-            HostCommand::RevertSnapshot { name, snapshot } => hv
-                .revert_snapshot(name, snapshot)
-                .and_then(|()| self.snapshots(name))
-                .and_then(|()| {
-                    let hv = self.hv.as_deref().expect("connected");
-                    let xml = hv.domain_xml(name)?;
+            HostCommand::RevertSnapshot { name, snapshot } => {
+                keep(self.history.as_ref(), hv.domain_xml(name).ok(), "Original");
+                hv.revert_snapshot(name, snapshot)
+                    .and_then(|()| self.snapshots(name))
+                    .and_then(|()| {
+                        let hv = self.hv.as_deref().expect("connected");
+                        let xml = hv.domain_xml(name)?;
+                        keep(
+                            self.history.as_ref(),
+                            Some(xml.clone()),
+                            &format!("Went to snapshot {snapshot}"),
+                        );
+                        (self.emit)(HostEvent::Xml {
+                            name: name.clone(),
+                            xml,
+                        });
+                        Ok(())
+                    })
+            }
+            HostCommand::FetchXmlHistory(name) => self.xml_history(name),
+            HostCommand::RestoreXml { name, id } => hv
+                .domain_xml(name)
+                .and_then(|now| {
+                    self.history
+                        .as_ref()
+                        .and_then(|h| h.get(&now, id))
+                        .ok_or_else(|| {
+                            HypervisorError::Libvirt("that saved configuration is gone".into())
+                        })
+                })
+                .and_then(|v| {
+                    let hv = self.hv.as_deref_mut().expect("connected");
+                    let history = self.history.as_ref();
+                    keep(history, hv.domain_xml(name).ok(), "Original");
+                    hv.define_xml(&v.xml)?;
+                    let stored = hv.domain_xml(name)?;
+                    keep(history, Some(stored.clone()), "Restored an earlier version");
+                    self.gpu.remove(name);
                     (self.emit)(HostEvent::Xml {
                         name: name.clone(),
-                        xml,
+                        xml: stored,
                     });
-                    Ok(())
+                    self.xml_history(name)
                 }),
             HostCommand::DeleteSnapshot {
                 name,
@@ -521,6 +595,13 @@ where
                 volumes,
             } => {
                 let name = cmd.domain().unwrap_or_default();
+                let before = hv.domain_xml(&name).ok();
+                let reason = if before.is_some() {
+                    "Settings saved"
+                } else {
+                    "Created"
+                };
+                keep(self.history.as_ref(), before, "Original");
                 snapshot_before(hv.as_mut(), &name, snapshot_first.as_deref())
                     .and_then(|()| {
                         volumes.iter().try_for_each(|v| {
@@ -535,6 +616,7 @@ where
                     .and_then(|()| {
                         self.gpu.remove(&name);
                         let stored = hv.domain_xml(&name)?;
+                        keep(self.history.as_ref(), Some(stored.clone()), reason);
                         (self.emit)(HostEvent::Xml { name, xml: stored });
                         Ok(())
                     })
@@ -571,6 +653,7 @@ where
                 | HostCommand::DeleteNetwork(_)
                 | HostCommand::FetchStorage
                 | HostCommand::Storage(_)
+                | HostCommand::FetchXmlHistory(_)
         ) {
             self.refresh();
         }
@@ -626,6 +709,23 @@ where
             .collect::<Result<Vec<_>>>()?;
         let nics = hv.host_nics().unwrap_or_default();
         (self.emit)(HostEvent::Networks { list, nics });
+        Ok(())
+    }
+
+    /// Emits the VM's saved definitions.
+    fn xml_history(&self, name: &str) -> Result<()> {
+        let hv = self.hv.as_deref().expect("connected");
+        let current = hv.domain_xml(name)?;
+        let versions = self
+            .history
+            .as_ref()
+            .map(|h| h.list(&current))
+            .unwrap_or_default();
+        (self.emit)(HostEvent::XmlHistory {
+            name: name.to_owned(),
+            versions,
+            current,
+        });
         Ok(())
     }
 
@@ -726,6 +826,22 @@ fn apply_storage(hv: &mut dyn Hypervisor, op: &StorageOp) -> Result<()> {
 }
 
 /// Takes snapshot `wanted` of `name` (as `wanted-2`, `-3`... if taken).
+/// Adds `xml` to the history. "Original" is only the first version kept:
+/// a definition that changed since the last one we saved was changed
+/// outside virt-oxide.
+fn keep(history: Option<&HostXmlHistory>, xml: Option<String>, reason: &str) {
+    let (Some(h), Some(xml)) = (history, xml) else {
+        return;
+    };
+    let reason = if reason == "Original" && !h.list(&xml).is_empty() {
+        "Changed outside virt-oxide"
+    } else {
+        reason
+    };
+    // History is a safety net: failing to write it mustn't stop the save.
+    let _ = h.record(&xml, reason);
+}
+
 fn snapshot_before(hv: &mut dyn Hypervisor, name: &str, wanted: Option<&str>) -> Result<()> {
     let Some(wanted) = wanted else {
         return Ok(());
