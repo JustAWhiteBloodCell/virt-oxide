@@ -75,6 +75,22 @@ its unused space, in place), or delete it. A disk that a running VM uses,
 or that a snapshot needs, is left alone, and the reason is shown. Expanding
 grows the disk, not the guest's partition.
 
+**bhyve hosts** (FreeBSD) connect the same way: pick bhyve in Connect to a
+Host for `bhyve:///system` or `bhyve+ssh://user@host/system`. New VMs get what
+libvirt's bhyve driver supports: UEFI (bhyve's own firmware, no Secure Boot),
+raw disk images or zvols, a SATA CD/DVD, virtio or e1000 NICs and the UEFI
+framebuffer over VNC, which the console reaches over TCP or `ssh -W`. bhyve
+has no TPM (Windows 11 needs its checks bypassed), no pause and no libvirt
+snapshots, so those tools are greyed out. On the FreeBSD host:
+
+```sh
+pkg install libvirt bhyve-firmware
+sysrc libvirtd_enable=YES kld_list+="vmm nmdm if_bridge pf"
+# let your ssh user reach libvirt: in /usr/local/etc/libvirt/libvirtd.conf
+#   unix_sock_group = "wheel"   and   unix_sock_rw_perms = "0770"
+service libvirtd start
+```
+
 ## Build and run
 
 Needs Rust 1.100+ (pinned in `rust-toolchain.toml`) and, on Debian/Ubuntu:
