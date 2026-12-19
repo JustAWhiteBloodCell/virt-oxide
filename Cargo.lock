@@ -6525,6 +6525,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "insta",
+ "regex",
  "thiserror 2.0.21",
  "vo-libvirt",
  "vo-model",

@@ -1,0 +1,80 @@
+<?xml version="1.0"?>
+<!-- Used when the host has no osinfo-db installed: the installers people
+     reach for most, in the osinfo-db format. -->
+<libosinfo version="0.0.1">
+  <os id="http://microsoft.com/win/11">
+    <short-id>win11</short-id>
+    <name>Microsoft Windows 11</name>
+    <version>11.0</version>
+    <vendor>Microsoft Corporation</vendor>
+    <family>winnt</family>
+    <distro>win</distro>
+    <release-date>2021-10-05</release-date>
+    <firmware arch="x86_64" type="efi"/>
+    <firmware arch="x86_64" type="bios" supported="false"/>
+    <media arch="x86_64"><iso><volume-id>^(J_)?(CCSN?A|C?CCOMA)_X64FREE?_</volume-id></iso></media>
+    <resources arch="x86_64"><minimum><n-cpus>2</n-cpus><ram>4294967296</ram><storage>68719476736</storage></minimum></resources>
+  </os>
+  <os id="http://microsoft.com/win/10">
+    <short-id>win10</short-id>
+    <name>Microsoft Windows 10</name>
+    <version>10.0</version>
+    <vendor>Microsoft Corporation</vendor>
+    <family>winnt</family>
+    <distro>win</distro>
+    <release-date>2018-11-13</release-date>
+    <media arch="x86_64"><iso><volume-id>^(J_)?(CCSN?A|C?CCOMA)_X64FREE?_</volume-id></iso></media>
+    <resources arch="x86_64"><minimum><n-cpus>1</n-cpus><ram>2147483648</ram><storage>21474836480</storage></minimum></resources>
+  </os>
+  <os id="http://fedoraproject.org/fedora/41">
+    <short-id>fedora41</short-id>
+    <name>Fedora Linux 41</name>
+    <version>41</version>
+    <vendor>Fedora Project</vendor>
+    <family>linux</family>
+    <distro>fedora</distro>
+    <release-date>2024-10-29</release-date>
+    <media arch="x86_64"><iso><volume-id>^Fedora-.*-41</volume-id></iso></media>
+    <resources arch="x86_64"><recommended><ram>4294967296</ram><storage>21474836480</storage></recommended></resources>
+  </os>
+  <os id="http://ubuntu.com/ubuntu/24.04">
+    <short-id>ubuntu24.04</short-id>
+    <name>Ubuntu 24.04 LTS</name>
+    <version>24.04</version>
+    <vendor>Canonical Ltd</vendor>
+    <family>linux</family>
+    <distro>ubuntu</distro>
+    <release-date>2024-04-25</release-date>
+    <media arch="x86_64"><iso><volume-id>^Ubuntu.* 24\.04</volume-id></iso></media>
+    <resources arch="x86_64"><recommended><n-cpus>2</n-cpus><ram>4294967296</ram><storage>26843545600</storage></recommended></resources>
+  </os>
+  <os id="http://debian.org/debian/13">
+    <short-id>debian13</short-id>
+    <name>Debian 13</name>
+    <version>13</version>
+    <vendor>Debian Project</vendor>
+    <family>linux</family>
+    <distro>debian</distro>
+    <release-date>2025-08-09</release-date>
+    <media arch="x86_64"><iso><volume-id>^Debian 13\.</volume-id></iso></media>
+    <resources arch="x86_64"><recommended><ram>2147483648</ram><storage>21474836480</storage></recommended></resources>
+  </os>
+  <os id="http://archlinux.org/archlinux/rolling">
+    <short-id>archlinux</short-id>
+    <name>Arch Linux</name>
+    <vendor>Arch Linux</vendor>
+    <family>linux</family>
+    <distro>archlinux</distro>
+    <firmware arch="x86_64" type="efi"/>
+    <media arch="x86_64"><iso><volume-id>ARCH_\d{6}</volume-id></iso></media>
+  </os>
+  <os id="http://libosinfo.org/linux/2024">
+    <short-id>linux2024</short-id>
+    <name>Generic Linux 2024</name>
+    <version>2024</version>
+    <vendor>libosinfo</vendor>
+    <family>linux</family>
+    <distro>linux</distro>
+    <release-date>2024-01-01</release-date>
+  </os>
+</libosinfo>

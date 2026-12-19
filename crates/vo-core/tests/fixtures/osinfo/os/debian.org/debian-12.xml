@@ -1,0 +1,318 @@
+<?xml version="1.0"?>
+<libosinfo version="0.0.1">
+  <!-- Licensed under the GNU General Public License version 2 or later.
+     See http://www.gnu.org/licenses/ for a copy of the license text -->
+  <os id="http://debian.org/debian/12">
+    <short-id>debian12</short-id>
+    <short-id>debianbookworm</short-id>
+    <name>Debian 12</name>
+    <name xml:lang="zh_Hans">Debian 12</name>
+    <name xml:lang="cs">Debian 12</name>
+    <name xml:lang="ka">Debian 12</name>
+    <name xml:lang="ko">&#xB370;&#xBE44;&#xC548; 12</name>
+    <name xml:lang="uk">Debian 12</name>
+    <name xml:lang="tr">Debian 12</name>
+    <name xml:lang="pl">Debian 12</name>
+    <name xml:lang="it">Debian 12</name>
+    <name xml:lang="id">Debian 12</name>
+    <name xml:lang="fr">Debian 12</name>
+    <name xml:lang="de">Debian 12</name>
+    <version>12</version>
+    <vendor>Debian Project</vendor>
+    <vendor xml:lang="zh_Hans">Debian Project</vendor>
+    <vendor xml:lang="cs">Debian Project</vendor>
+    <vendor xml:lang="ka">Debian Project</vendor>
+    <vendor xml:lang="ko">&#xB370;&#xBE44;&#xC548; &#xD504;&#xB85C;&#xC81D;&#xD2B8;</vendor>
+    <vendor xml:lang="fi">Debian projekti</vendor>
+    <vendor xml:lang="uk">&#x41F;&#x440;&#x43E;&#x454;&#x43A;&#x442; Debian</vendor>
+    <vendor xml:lang="tr">Debian Projesi</vendor>
+    <vendor xml:lang="pt_BR">Projeto Debian</vendor>
+    <vendor xml:lang="pl">Projekt Debian</vendor>
+    <vendor xml:lang="ja">Debian &#x30D7;&#x30ED;&#x30B8;&#x30A7;&#x30AF;&#x30C8;</vendor>
+    <vendor xml:lang="it">Progetto Debian</vendor>
+    <vendor xml:lang="id">Proyek Debian</vendor>
+    <vendor xml:lang="fr">Projet Debian</vendor>
+    <vendor xml:lang="es">Debian Project</vendor>
+    <vendor xml:lang="de">Debian Project</vendor>
+    <vendor xml:lang="ca">Projecte Debian</vendor>
+    <family>linux</family>
+    <distro>debian</distro>
+    <codename>bookworm</codename>
+    <upgrades id="http://debian.org/debian/11"/>
+    <derives-from id="http://debian.org/debian/11"/>
+    <release-date>2023-06-10</release-date>
+    <eol-date>2028-06-30</eol-date>
+    <resources arch="all">
+      <minimum>
+        <cpu>1000000000</cpu>
+        <n-cpus>1</n-cpus>
+        <ram>1073741824</ram>
+        <storage>10737418240</storage>
+      </minimum>
+      <recommended>
+        <cpu>1000000000</cpu>
+        <ram>2147483648</ram>
+        <storage>21474836480</storage>
+      </recommended>
+    </resources>
+    <variant id="universal">
+      <name>Debian 12</name>
+      <name xml:lang="zh_Hans">Debian 12</name>
+      <name xml:lang="cs">Debian 12</name>
+      <name xml:lang="ka">Debian 12</name>
+      <name xml:lang="ko">&#xB370;&#xBE44;&#xC548; 12</name>
+      <name xml:lang="uk">Debian 12</name>
+      <name xml:lang="tr">Debian 12</name>
+      <name xml:lang="pl">Debian 12</name>
+      <name xml:lang="it">Debian 12</name>
+      <name xml:lang="id">Debian 12</name>
+      <name xml:lang="fr">Debian 12</name>
+      <name xml:lang="de">Debian 12</name>
+    </variant>
+    <variant id="universal-netinst">
+      <name>Debian 12</name>
+      <name xml:lang="zh_Hans">Debian 12</name>
+      <name xml:lang="cs">Debian 12</name>
+      <name xml:lang="ka">Debian 12</name>
+      <name xml:lang="ko">&#xB370;&#xBE44;&#xC548; 12</name>
+      <name xml:lang="uk">Debian 12</name>
+      <name xml:lang="tr">Debian 12</name>
+      <name xml:lang="pl">Debian 12</name>
+      <name xml:lang="it">Debian 12</name>
+      <name xml:lang="id">Debian 12</name>
+      <name xml:lang="fr">Debian 12</name>
+      <name xml:lang="de">Debian 12</name>
+    </variant>
+    <variant id="generic">
+      <name>Debian 12 (Generic)</name>
+      <name xml:lang="zh_Hans">Debian 12 (Generic)</name>
+      <name xml:lang="cs">Debian 12 (Generic)</name>
+      <name xml:lang="ka">Debian 12 (Generic)</name>
+      <name xml:lang="ko">&#xB370;&#xBE44;&#xC548; 12 (&#xC77C;&#xBC18;)</name>
+      <name xml:lang="uk">Debian 12 (&#x442;&#x438;&#x43F;&#x43E;&#x432;&#x438;&#x439;)</name>
+      <name xml:lang="tr">Debian 12 (Genel)</name>
+      <name xml:lang="pl">Debian 12 (Generic)</name>
+      <name xml:lang="it">Debian 12 (Generic)</name>
+      <name xml:lang="id">Debian 12 (Generik)</name>
+      <name xml:lang="fr">Debian 12 (g&#xE9;n&#xE9;rique)</name>
+      <name xml:lang="de">Debian 12 (Generisch)</name>
+    </variant>
+    <variant id="genericcloud">
+      <name>Debian 12 (Generic Cloud)</name>
+      <name xml:lang="zh_Hans">Debian 12 (Generic Cloud)</name>
+      <name xml:lang="cs">Debian 12 (Generic Cloud)</name>
+      <name xml:lang="ka">Debian 12 (Generic Cloud)</name>
+      <name xml:lang="ko">&#xB370;&#xBE44;&#xC548; 12 (&#xC77C;&#xBC18; &#xD074;&#xB77C;&#xC6B0;&#xB4DC;)</name>
+      <name xml:lang="uk">Debian 12 (&#x442;&#x438;&#x43F;&#x43E;&#x432;&#x438;&#x439;, &#x445;&#x43C;&#x430;&#x440;&#x43D;&#x438;&#x439;)</name>
+      <name xml:lang="tr">Debian 12 (Bulut, Genel)</name>
+      <name xml:lang="pl">Debian 12 (Generic Cloud)</name>
+      <name xml:lang="it">Debian 12 (Generic Cloud)</name>
+      <name xml:lang="id">Debian 12 (Cloud Generik)</name>
+      <name xml:lang="fr">Debian 12 (cloud g&#xE9;n&#xE9;rique)</name>
+      <name xml:lang="de">Debian 12 (Generic Cloud)</name>
+    </variant>
+    <variant id="nocloud">
+      <name>Debian 12 (No Cloud)</name>
+      <name xml:lang="zh_Hans">Debian 12 (No Cloud)</name>
+      <name xml:lang="cs">Debian 12 (No Cloud)</name>
+      <name xml:lang="ka">Debian 12 (No Cloud)</name>
+      <name xml:lang="ko">&#xB370;&#xBE44;&#xC548; 12 (&#xD074;&#xB77C;&#xC6B0;&#xB4DC; &#xC544;&#xB2D8;)</name>
+      <name xml:lang="uk">Debian 12 (&#x431;&#x435;&#x437; &#x445;&#x43C;&#x430;&#x440;&#x438;)</name>
+      <name xml:lang="tr">Debian 12 (NoCloud)</name>
+      <name xml:lang="pl">Debian 12 (No Cloud)</name>
+      <name xml:lang="it">Debian 12 (No Cloud)</name>
+      <name xml:lang="id">Debian 12 (No Cloud)</name>
+      <name xml:lang="fr">Debian 12 (hors cloud)</name>
+      <name xml:lang="de">Debian 12 (Keine Cloud)</name>
+    </variant>
+    <variant id="live">
+      <name>Debian 12 (Live)</name>
+    </variant>
+    <!-- Network installer -->
+    <media arch="x86_64">
+      <variant id="universal-netinst"/>
+      <url>https://cdimage.debian.org/cdimage/release/12.11.0/amd64/iso-cd/debian-12.11.0-amd64-netinst.iso</url>
+      <iso>
+        <volume-id>Debian 12.\d+.\d+ amd64 n</volume-id>
+      </iso>
+      <kernel>install.amd/vmlinuz</kernel>
+      <initrd>install.amd/initrd.gz</initrd>
+    </media>
+    <media arch="i686">
+      <variant id="universal-netinst"/>
+      <url>https://cdimage.debian.org/cdimage/release/12.11.0/i386/iso-cd/debian-12.11.0-i386-netinst.iso</url>
+      <iso>
+        <volume-id>Debian 12.\d+.\d+ i386 n</volume-id>
+      </iso>
+      <kernel>install.386/vmlinuz</kernel>
+      <initrd>install.386/initrd.gz</initrd>
+    </media>
+    <media arch="aarch64">
+      <variant id="universal-netinst"/>
+      <url>https://cdimage.debian.org/cdimage/release/12.11.0/arm64/iso-cd/debian-12.11.0-arm64-netinst.iso</url>
+      <iso>
+        <volume-id>Debian 12.\d+.\d+ arm64 n</volume-id>
+      </iso>
+      <kernel>install.a64/vmlinuz</kernel>
+      <initrd>install.a64/initrd.gz</initrd>
+    </media>
+    <media arch="armv7l">
+      <variant id="universal-netinst"/>
+      <url>https://cdimage.debian.org/cdimage/release/12.11.0/armhf/iso-cd/debian-12.11.0-armhf-netinst.iso</url>
+      <iso>
+        <volume-id>Debian 12.\d+.\d+ armhf n</volume-id>
+      </iso>
+      <kernel>install.ahf/vmlinuz</kernel>
+      <initrd>install.ahf/initrd.gz</initrd>
+    </media>
+    <media arch="ppc64le">
+      <variant id="universal-netinst"/>
+      <url>https://cdimage.debian.org/cdimage/release/12.11.0/ppc64el/iso-cd/debian-12.11.0-ppc64el-netinst.iso</url>
+      <iso>
+        <volume-id>Debian 12.\d+.\d+ p64el n</volume-id>
+      </iso>
+      <kernel>install/vmlinux</kernel>
+      <initrd>install/initrd.gz</initrd>
+    </media>
+    <media arch="s390x">
+      <variant id="universal-netinst"/>
+      <url>https://cdimage.debian.org/cdimage/release/12.11.0/s390x/iso-cd/debian-12.11.0-s390x-netinst.iso</url>
+      <iso>
+        <volume-id>Debian 12.\d+.\d+ s390x n</volume-id>
+      </iso>
+      <kernel>boot/linux_vm</kernel>
+      <initrd>boot/root.bin</initrd>
+    </media>
+    <!-- DVD -->
+    <media arch="x86_64">
+      <variant id="universal"/>
+      <url>https://cdimage.debian.org/cdimage/release/12.11.0/amd64/iso-dvd/debian-12.11.0-amd64-DVD-1.iso</url>
+      <iso>
+        <volume-id>Debian 12.\d+.\d+ amd64 \d+</volume-id>
+      </iso>
+      <kernel>install.amd/vmlinuz</kernel>
+      <initrd>install.amd/initrd.gz</initrd>
+    </media>
+    <media arch="i686">
+      <variant id="universal"/>
+      <url>https://cdimage.debian.org/cdimage/release/12.11.0/i386/iso-dvd/debian-12.11.0-i386-DVD-1.iso</url>
+      <iso>
+        <volume-id>Debian 12.\d+.\d+ i386 \d+</volume-id>
+      </iso>
+      <kernel>install.386/vmlinuz</kernel>
+      <initrd>install.386/initrd.gz</initrd>
+    </media>
+    <media arch="aarch64">
+      <variant id="universal"/>
+      <url>https://cdimage.debian.org/cdimage/release/12.11.0/arm64/iso-dvd/debian-12.11.0-arm64-DVD-1.iso</url>
+      <iso>
+        <volume-id>Debian 12.\d+.\d+ arm64 \d+</volume-id>
+      </iso>
+      <kernel>install.a64/vmlinuz</kernel>
+      <initrd>install.a64/initrd.gz</initrd>
+    </media>
+    <media arch="armv7l">
+      <variant id="universal"/>
+      <url>https://cdimage.debian.org/cdimage/release/12.11.0/armhf/iso-dvd/debian-12.11.0-armhf-DVD-1.iso</url>
+      <iso>
+        <volume-id>Debian 12.\d+.\d+ armhf \d+</volume-id>
+      </iso>
+      <kernel>install.ahf/vmlinuz</kernel>
+      <initrd>install.ahf/initrd.gz</initrd>
+    </media>
+    <media arch="ppc64le">
+      <variant id="universal"/>
+      <url>https://cdimage.debian.org/cdimage/release/12.11.0/ppc64el/iso-dvd/debian-12.11.0-ppc64el-DVD-1.iso</url>
+      <iso>
+        <volume-id>Debian 12.\d+.\d+ p64el \d+</volume-id>
+      </iso>
+      <kernel>install/vmlinux</kernel>
+      <initrd>install/initrd.gz</initrd>
+    </media>
+    <media arch="s390x">
+      <variant id="universal"/>
+      <url>https://cdimage.debian.org/cdimage/release/12.11.0/s390x/iso-dvd/debian-12.11.0-s390x-DVD-1.iso</url>
+      <iso>
+        <volume-id>Debian 12.\d+.\d+ s390x \d+</volume-id>
+      </iso>
+      <kernel>boot/linux_vm</kernel>
+      <initrd>boot/root.bin</initrd>
+    </media>
+    <!-- Live -->
+    <media arch="x86_64" live="true">
+      <variant id="live"/>
+      <url>https://cdimage.debian.org/cdimage/release/12.11.0-live/amd64/iso-hybrid/debian-live-12.11.0-amd64-gnome.iso</url>
+      <iso>
+        <volume-id>d-live 12\.\d+\.\d+ .. amd64</volume-id>
+      </iso>
+      <kernel>install/gtk/vmlinuz</kernel>
+      <initrd>install/gtk/initrd.gz</initrd>
+    </media>
+    <tree arch="x86_64">
+      <url>http://deb.debian.org/debian/dists/bookworm/main/installer-amd64</url>
+      <kernel>current/images/netboot/debian-installer/amd64/linux</kernel>
+      <initrd>current/images/netboot/debian-installer/amd64/initrd.gz</initrd>
+    </tree>
+    <tree arch="i686">
+      <url>http://deb.debian.org/debian/dists/bookworm/main/installer-i386</url>
+      <kernel>current/images/netboot/debian-installer/i386/linux</kernel>
+      <initrd>current/images/netboot/debian-installer/i386/initrd.gz</initrd>
+    </tree>
+    <tree arch="aarch64">
+      <url>http://deb.debian.org/debian/dists/bookworm/main/installer-arm64</url>
+      <kernel>current/images/netboot/debian-installer/arm64/linux</kernel>
+      <initrd>current/images/netboot/debian-installer/arm64/initrd.gz</initrd>
+    </tree>
+    <tree arch="armv7l">
+      <url>http://deb.debian.org/debian/dists/bookworm/main/installer-armhf</url>
+      <kernel>current/images/netboot/vmlinuz</kernel>
+      <initrd>current/images/netboot/initrd.gz</initrd>
+    </tree>
+    <tree arch="s390x">
+      <url>http://deb.debian.org/debian/dists/bookworm/main/installer-s390x</url>
+      <kernel>current/images/generic/kernel.debian</kernel>
+      <initrd>current/images/generic/initrd.debian</initrd>
+    </tree>
+    <tree arch="ppc64le">
+      <url>http://deb.debian.org/debian/dists/bookworm/main/installer-ppc64el</url>
+      <kernel>current/images/netboot/debian-installer/ppc64el/vmlinux</kernel>
+      <initrd>current/images/netboot/debian-installer/ppc64el/initrd.gz</initrd>
+    </tree>
+    <image arch="x86_64" format="qcow2" cloud-init="true">
+      <variant id="generic"/>
+      <url>https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-amd64.qcow2</url>
+    </image>
+    <image arch="aarch64" format="qcow2" cloud-init="true">
+      <variant id="generic"/>
+      <url>https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-arm64.qcow2</url>
+    </image>
+    <image arch="ppc64le" format="qcow2" cloud-init="true">
+      <variant id="generic"/>
+      <url>https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-ppc64el.qcow2</url>
+    </image>
+    <image arch="x86_64" format="qcow2" cloud-init="true">
+      <variant id="genericcloud"/>
+      <url>https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2</url>
+    </image>
+    <image arch="aarch64" format="qcow2" cloud-init="true">
+      <variant id="genericcloud"/>
+      <url>https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-arm64.qcow2</url>
+    </image>
+    <image arch="x86_64" format="qcow2">
+      <variant id="nocloud"/>
+      <url>https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-nocloud-amd64.qcow2</url>
+    </image>
+    <image arch="aarch64" format="qcow2">
+      <variant id="nocloud"/>
+      <url>https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-nocloud-arm64.qcow2</url>
+    </image>
+    <image arch="ppc64le" format="qcow2">
+      <variant id="nocloud"/>
+      <url>https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-nocloud-ppc64el.qcow2</url>
+    </image>
+    <installer>
+      <script id="http://debian.org/debian/preseed/jeos"/>
+      <script id="http://debian.org/debian/preseed/desktop"/>
+    </installer>
+  </os>
+</libosinfo>

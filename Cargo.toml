@@ -28,6 +28,7 @@ insta = "1.49"
 virt = "0.5"
 env_logger = "0.11"
 futures = "0.3"
+regex = "1"
 
 # Test binaries link all of GPUI and gpui-component; full debug info makes
 # each one hundreds of MB and filled CI's disk. Keep line tables for our own

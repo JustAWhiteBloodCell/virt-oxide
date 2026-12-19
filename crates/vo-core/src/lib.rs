@@ -6,4 +6,6 @@ pub mod console;
 pub mod firmware;
 pub mod host;
 pub mod library;
+pub mod new_vm;
+pub mod osinfo;
 pub mod summary;

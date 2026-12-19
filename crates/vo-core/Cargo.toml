@@ -19,6 +19,7 @@ thiserror.workspace = true
 vo-vnc.workspace = true
 xmltree.workspace = true
 image.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
