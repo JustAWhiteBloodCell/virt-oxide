@@ -4,6 +4,7 @@
 
 use vo_model::{DiskBus, Domain, Firmware, Interface, NetSource, NewDisk};
 
+use crate::connection::Driver;
 use crate::firmware::FirmwareCaps;
 use crate::host::NewVolume;
 use crate::osinfo::OsProfile;
@@ -55,8 +56,16 @@ pub struct NewVm {
     pub extra_nics: Vec<String>,
     /// Machine type, from the host's capabilities.
     pub machine: String,
-    /// `<domain type>`: `kvm` normally.
+    /// `<domain type>`: `kvm` normally, `bhyve` on FreeBSD.
     pub domain_type: String,
+}
+
+/// bhyve emulates e1000 and virtio-net only.
+fn bhyve_nic_model(model: &str) -> &str {
+    match model {
+        "e1000" | "e1000e" => "e1000",
+        _ => "virtio",
+    }
 }
 
 impl NewVm {
@@ -69,13 +78,15 @@ impl NewVm {
             },
             _ => Firmware::Bios,
         };
+        let bhyve = caps.driver == Driver::Bhyve;
         Self {
             name: unique_name(&os.short_id, existing),
             os: os.clone(),
             memory_mib: os.memory_mib,
             vcpus: os.vcpus,
             firmware,
-            tpm: os.tpm,
+            // libvirt's bhyve driver has no TPM.
+            tpm: os.tpm && !bhyve,
             iso: None,
             disk_gib: os.disk_gib,
             existing_disk: None,
@@ -83,7 +94,11 @@ impl NewVm {
             disk_bus: os.disk_bus.clone(),
             storage: None,
             network: NetSource::Network("default".into()),
-            nic_model: os.nic_model.clone(),
+            nic_model: if bhyve {
+                bhyve_nic_model(&os.nic_model).to_owned()
+            } else {
+                os.nic_model.clone()
+            },
             extra_nics: Vec::new(),
             machine: caps.q35_machine.clone(),
             domain_type: caps.domain_type().into(),
@@ -95,6 +110,22 @@ impl NewVm {
         let mut out = Vec::new();
         if self.domain_type == "qemu" {
             out.push("This host has no KVM, so the VM runs emulated and will be very slow.".into());
+        }
+        if self.is_bhyve() {
+            if self.os.tpm {
+                out.push(format!(
+                    "bhyve has no TPM or Secure Boot; {} setup needs its TPM and Secure Boot checks bypassed.",
+                    self.os.name
+                ));
+            }
+            let not_raw = |p: &String| vo_model::image_format(p) != "raw";
+            if self.existing_disk.iter().chain(&self.imports).any(not_raw) {
+                out.push(
+                    "bhyve reads raw images only: convert the disk first (qemu-img convert -O raw)."
+                        .into(),
+                );
+            }
+            return out;
         }
         match (self.os.firmware, self.firmware) {
             (Firmware::Uefi { .. }, Firmware::Bios) => out.push(format!(
@@ -128,8 +159,21 @@ impl NewVm {
         Ok(())
     }
 
+    fn is_bhyve(&self) -> bool {
+        self.domain_type == "bhyve"
+    }
+
+    /// qcow2 under QEMU; bhyve reads raw images only.
+    fn image_format(&self) -> &'static str {
+        if self.is_bhyve() { "raw" } else { "qcow2" }
+    }
+
+    fn image_ext(&self) -> &'static str {
+        if self.is_bhyve() { "img" } else { "qcow2" }
+    }
+
     fn disk_file_name(&self) -> String {
-        format!("{}.qcow2", self.name.trim())
+        format!("{}.{}", self.name.trim(), self.image_ext())
     }
 
     /// A VMware VM's settings on top of its OS's defaults. Its disks are
@@ -187,10 +231,11 @@ impl NewVm {
     /// File names, in the pool, of the converted copies of `imports`.
     fn import_names(&self) -> Vec<String> {
         let base = self.name.trim();
+        let ext = self.image_ext();
         (0..self.imports.len())
             .map(|i| match i {
-                0 => format!("{base}.qcow2"),
-                n => format!("{base}-{}.qcow2", n + 1),
+                0 => format!("{base}.{ext}"),
+                n => format!("{base}-{}.{ext}", n + 1),
             })
             .collect()
     }
@@ -222,7 +267,7 @@ impl NewVm {
                     pool: s.pool.clone(),
                     name,
                     capacity: 0,
-                    format: "qcow2".into(),
+                    format: self.image_format().into(),
                     source: Some(source.clone()),
                 })
                 .collect();
@@ -232,7 +277,7 @@ impl NewVm {
                 pool: s.pool.clone(),
                 name: self.disk_file_name(),
                 capacity: self.disk_gib * GIB,
-                format: "qcow2".into(),
+                format: self.image_format().into(),
                 source: None,
             }],
             _ => Vec::new(),
@@ -240,19 +285,16 @@ impl NewVm {
     }
 
     pub fn to_xml(&self) -> String {
+        if self.is_bhyve() {
+            return self.finish_xml(self.bhyve_head());
+        }
         let windows = self.os.is_windows();
         let linux = self.os.family == "linux";
         let mut xml = String::new();
         let esc = escape;
         xml += &format!("<domain type=\"{}\">\n", esc(&self.domain_type));
         xml += &format!("  <name>{}</name>\n", esc(self.name.trim()));
-        if self.os.id != "generic" {
-            xml += "  <metadata>\n    <libosinfo:libosinfo xmlns:libosinfo=\"http://libosinfo.org/xmlns/libvirt/domain/1.0\">\n";
-            xml += &format!(
-                "      <libosinfo:os id=\"{}\"/>\n    </libosinfo:libosinfo>\n  </metadata>\n",
-                esc(&self.os.id)
-            );
-        }
+        xml += &self.osinfo_metadata();
         xml += &format!("  <memory unit=\"MiB\">{}</memory>\n", self.memory_mib);
         xml += &format!(
             "  <currentMemory unit=\"MiB\">{}</currentMemory>\n",
@@ -308,7 +350,52 @@ impl NewVm {
             xml += "    <memballoon model=\"virtio\"/>\n";
         }
         xml += "  </devices>\n</domain>\n";
+        self.finish_xml(xml)
+    }
 
+    /// What libvirt's bhyve driver takes: no machine types, CPU models,
+    /// Hyper-V, TPM, sound or guest agent; UEFI's framebuffer over VNC.
+    fn bhyve_head(&self) -> String {
+        let windows = self.os.is_windows();
+        let linux = self.os.family == "linux";
+        let mut xml = String::from("<domain type=\"bhyve\">\n");
+        xml += &format!("  <name>{}</name>\n", escape(self.name.trim()));
+        xml += &self.osinfo_metadata();
+        xml += &format!("  <memory unit=\"MiB\">{}</memory>\n", self.memory_mib);
+        xml += &format!("  <vcpu>{}</vcpu>\n", self.vcpus);
+        xml += "  <os>\n    <type arch=\"x86_64\">hvm</type>\n  </os>\n";
+        xml += "  <features>\n    <acpi/>\n    <apic/>\n  </features>\n";
+        xml += &format!(
+            "  <clock offset=\"{}\"/>\n",
+            if windows { "localtime" } else { "utc" }
+        );
+        xml += "  <on_poweroff>destroy</on_poweroff>\n  <on_reboot>restart</on_reboot>\n  <on_crash>destroy</on_crash>\n";
+        xml += "  <devices>\n";
+        // bhyve allows one input device; the tablet needs its controller.
+        xml += "    <controller type=\"usb\" model=\"nec-xhci\"/>\n";
+        xml += "    <input type=\"tablet\" bus=\"usb\"/>\n";
+        xml += "    <graphics type=\"vnc\" port=\"-1\" autoport=\"yes\">\n      <listen type=\"address\" address=\"127.0.0.1\"/>\n    </graphics>\n";
+        xml += "    <video>\n      <model type=\"gop\"/>\n    </video>\n";
+        if linux {
+            xml += "    <rng model=\"virtio\">\n      <backend model=\"random\">/dev/random</backend>\n    </rng>\n";
+        }
+        xml += "  </devices>\n</domain>\n";
+        xml
+    }
+
+    fn osinfo_metadata(&self) -> String {
+        if self.os.id == "generic" {
+            return String::new();
+        }
+        format!(
+            "  <metadata>\n    <libosinfo:libosinfo xmlns:libosinfo=\"http://libosinfo.org/xmlns/libvirt/domain/1.0\">\n      <libosinfo:os id=\"{}\"/>\n    </libosinfo:libosinfo>\n  </metadata>\n",
+            escape(&self.os.id)
+        )
+    }
+
+    /// Firmware, disks, the CD/DVD drive and network adapters, on top of
+    /// the driver-specific skeleton.
+    fn finish_xml(&self, xml: String) -> String {
         let mut dom = Domain::parse(&xml).expect("generated domain XML parses");
         dom.set_firmware(self.firmware);
         if let Some(s) = self.storage.as_ref().filter(|_| !self.imports.is_empty()) {
@@ -319,11 +406,19 @@ impl NewVm {
         } else if let Some(path) = self.disk_path() {
             dom.add_disk(&NewDisk::file(&path, self.disk_bus.clone()));
         }
-        dom.add_disk(&NewDisk::cdrom(self.iso.as_deref(), DiskBus::Sata));
+        // bhyve can't start with an empty drive.
+        if !self.is_bhyve() || self.iso.is_some() {
+            dom.add_disk(&NewDisk::cdrom(self.iso.as_deref(), DiskBus::Sata));
+        }
         for model in std::iter::once(&self.nic_model).chain(&self.extra_nics) {
+            let model = if self.is_bhyve() {
+                bhyve_nic_model(model)
+            } else {
+                model
+            };
             dom.add_interface(&Interface {
                 source: self.network.clone(),
-                model: Some(model.clone()),
+                model: Some(model.to_owned()),
                 mac: None,
                 link_up: true,
             });

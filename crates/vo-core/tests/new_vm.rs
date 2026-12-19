@@ -234,3 +234,114 @@ fn a_host_without_kvm_gets_emulated_vms() {
 fn caps_with_kvm() -> FirmwareCaps {
     FirmwareCaps::from_domcaps_xml(include_str!("fixtures/domcaps-arch-q35.xml")).unwrap()
 }
+
+fn bhyve_caps() -> FirmwareCaps {
+    FirmwareCaps::from_domcaps_xml(include_str!("fixtures/domcaps-bhyve.xml")).unwrap()
+}
+
+fn bhyve_pool() -> StorageChoice {
+    StorageChoice {
+        pool: "vms".into(),
+        dir: "/vm-images/vms".into(),
+    }
+}
+
+#[test]
+fn bhyve_linux_definition() {
+    let db = OsDb::builtin();
+    let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &bhyve_caps(), &[]);
+    vm.iso = Some("/vm-images/iso/Fedora.iso".into());
+    vm.storage = Some(bhyve_pool());
+    assert!(vm.warnings().is_empty(), "{:?}", vm.warnings());
+    let xml = vm.to_xml();
+    let dom = Domain::parse(&xml).unwrap();
+    assert!(xml.starts_with("<domain type=\"bhyve\">"), "{xml}");
+    assert_eq!(dom.machine(), None, "bhyve has no machine types");
+    assert_eq!(dom.firmware(), Firmware::Uefi { secure_boot: false });
+    // bhyve reads raw images only.
+    assert_eq!(
+        vm.volumes(),
+        vec![NewVolume {
+            pool: "vms".into(),
+            name: "fedora41.img".into(),
+            capacity: 20 * 1024 * 1024 * 1024,
+            format: "raw".into(),
+            source: None,
+        }]
+    );
+    let disks = dom.disks();
+    assert_eq!(
+        disks[0].source.as_deref(),
+        Some("/vm-images/vms/fedora41.img")
+    );
+    assert_eq!(disks[0].bus, DiskBus::Virtio);
+    assert_eq!(disks[1].device, DiskDevice::Cdrom);
+    assert_eq!(disks[1].bus, DiskBus::Sata);
+    assert!(xml.contains("type=\"raw\""), "{xml}");
+    // The USB tablet needs its controller spelled out, and the console is
+    // bhyve's UEFI framebuffer over VNC.
+    assert!(
+        xml.contains("<controller type=\"usb\" model=\"nec-xhci\""),
+        "{xml}"
+    );
+    assert!(xml.contains("<input type=\"tablet\" bus=\"usb\""), "{xml}");
+    assert!(xml.contains("<model type=\"gop\""), "{xml}");
+    assert!(xml.contains("<graphics type=\"vnc\""), "{xml}");
+    assert_eq!(dom.interfaces()[0].model.as_deref(), Some("virtio"));
+    // Nothing the bhyve driver rejects or silently drops.
+    for qemu_only in [
+        "qemu-xhci",
+        "guest_agent",
+        "<cpu",
+        "<sound",
+        "<tpm",
+        "<pm>",
+        "memballoon",
+        "<timer",
+        "machine=",
+    ] {
+        assert!(!xml.contains(qemu_only), "{qemu_only} in {xml}");
+    }
+}
+
+#[test]
+fn bhyve_windows_11_has_no_tpm_and_says_so() {
+    let db = OsDb::builtin();
+    let mut vm = NewVm::new(&db.profile("win11").unwrap(), &bhyve_caps(), &[]);
+    vm.storage = Some(bhyve_pool());
+    assert!(!vm.tpm);
+    let warnings = vm.warnings().join("\n");
+    assert!(warnings.contains("TPM"), "{warnings}");
+    assert!(warnings.contains("Secure Boot"), "{warnings}");
+    let xml = vm.to_xml();
+    assert!(!xml.contains("<tpm"), "{xml}");
+    assert!(!xml.contains("<hyperv"), "{xml}");
+    assert!(
+        !xml.contains("e1000e"),
+        "bhyve emulates e1000, not e1000e: {xml}"
+    );
+    let dom = Domain::parse(&xml).unwrap();
+    assert_eq!(dom.interfaces()[0].model.as_deref(), Some("e1000"));
+    assert!(xml.contains("<clock offset=\"localtime\""), "{xml}");
+}
+
+#[test]
+fn bhyve_refuses_to_boot_qcow2_in_place() {
+    let db = OsDb::builtin();
+    let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &bhyve_caps(), &[]);
+    vm.existing_disk = Some("/vm-images/old.qcow2".into());
+    assert!(
+        vm.warnings().iter().any(|w| w.contains("raw")),
+        "{:?}",
+        vm.warnings()
+    );
+    vm.existing_disk = Some("/dev/zvol/vm-images/old".into());
+    assert!(vm.warnings().is_empty(), "{:?}", vm.warnings());
+    // bhyve can't have an empty CD/DVD drive, so there is none without an ISO.
+    let dom = Domain::parse(&vm.to_xml()).unwrap();
+    assert!(dom.disks().iter().all(|d| d.device == DiskDevice::Disk));
+    assert!(
+        vm.to_xml()
+            .contains("<backend model=\"random\">/dev/random<")
+    );
+}
