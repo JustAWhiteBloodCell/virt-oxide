@@ -67,6 +67,14 @@ running network restarts it, and the editor says so first, because libvirt
 doesn't put running VMs back on a restarted network until they're powered
 off and on. NAT and host-only networks need `dnsmasq` on the host.
 
+The **Virtual Storage Manager** (Home) shows the host's storage pools and
+their disk images, with the VMs that use each one, including the files a
+snapshot keeps. From there: make a new disk (qcow2 or raw), expand one,
+convert it to the other format (as a copy), compact it (rewrite it without
+its unused space, in place), or delete it. A disk that a running VM uses,
+or that a snapshot needs, is left alone, and the reason is shown. Expanding
+grows the disk, not the guest's partition.
+
 ## Build and run
 
 Needs Rust 1.100+ (pinned in `rust-toolchain.toml`) and, on Debian/Ubuntu:

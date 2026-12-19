@@ -13,11 +13,12 @@ use std::thread;
 use std::time::Duration;
 
 use vo_libvirt::{Hypervisor, Result};
-use vo_model::Domain;
+use vo_model::{Domain, PowerState};
 
 use crate::console::GraphicsSocket;
 use crate::firmware::FirmwareCaps;
 use crate::library::VmNode;
+use crate::storage::StorageOp;
 
 /// How often a host that sends events is still polled, just in case.
 const WATCHED_POLL: Duration = Duration::from_secs(15);
@@ -78,6 +79,10 @@ pub enum HostCommand {
     ApplyNetwork(crate::networks::NetworkPlan),
     /// Stop a network if it runs, and remove it.
     DeleteNetwork(String),
+    /// List pools, their volumes and which VMs use each; answered by
+    /// [`HostEvent::Storage`], as is every [`StorageOp`].
+    FetchStorage,
+    Storage(StorageOp),
 }
 
 impl HostCommand {
@@ -104,6 +109,16 @@ pub struct NewVolume {
     pub source: Option<String>,
 }
 
+/// Everything the Virtual Storage Manager shows.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StorageView {
+    pub pools: Vec<vo_libvirt::PoolInfo>,
+    /// Volumes by pool name; inactive pools have none listed.
+    pub volumes: std::collections::BTreeMap<String, Vec<vo_libvirt::VolumeInfo>>,
+    /// Image path → the VMs using it.
+    pub users: std::collections::BTreeMap<String, Vec<crate::storage::DiskUser>>,
+}
+
 /// What a host offers new hardware.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HostResources {
@@ -120,7 +135,9 @@ impl HostCommand {
             | Self::FetchResources
             | Self::FetchNetworks
             | Self::ApplyNetwork(_)
-            | Self::DeleteNetwork(_) => None,
+            | Self::DeleteNetwork(_)
+            | Self::FetchStorage
+            | Self::Storage(_) => None,
             Self::Screenshot(n) | Self::OpenConsole(n) => Some(n.clone()),
             Self::Define { xml, .. } => Domain::parse(xml).ok().map(|d| d.name().to_owned()),
             Self::FetchSnapshots(n)
@@ -142,7 +159,8 @@ impl HostCommand {
         match self {
             Self::ApplyNetwork(p) => Some(p.name.clone()),
             Self::DeleteNetwork(n) => Some(n.clone()),
-            Self::FetchNetworks => Some("this host".into()),
+            Self::FetchNetworks | Self::FetchStorage => Some("this host".into()),
+            Self::Storage(op) => Some(op.name().to_owned()),
             _ => self.domain(),
         }
     }
@@ -169,6 +187,8 @@ impl HostCommand {
             Self::FetchNetworks => "list the networks of",
             Self::ApplyNetwork(_) => "save the network",
             Self::DeleteNetwork(_) => "remove the network",
+            Self::FetchStorage => "list the storage of",
+            Self::Storage(op) => op.verb(),
         }
     }
 }
@@ -206,6 +226,8 @@ pub enum HostEvent {
         list: Vec<vo_libvirt::SnapshotInfo>,
         current: Option<String>,
     },
+    /// The host's storage pools, their volumes and who uses them.
+    Storage(StorageView),
     /// The host's virtual networks and network interfaces.
     Networks {
         list: Vec<vo_libvirt::NetworkDef>,
@@ -461,6 +483,10 @@ where
                 .delete_snapshot(name, snapshot, *children)
                 .and_then(|()| self.snapshots(name)),
             HostCommand::FetchNetworks => self.networks(),
+            HostCommand::FetchStorage => self.storage(),
+            HostCommand::Storage(op) => apply_storage(hv.as_mut(), op)
+                .and_then(|()| self.storage())
+                .map(|()| self.resources()),
             HostCommand::ApplyNetwork(p) => apply_network(hv.as_mut(), p)
                 .and_then(|()| self.networks())
                 .map(|()| self.resources()),
@@ -514,6 +540,9 @@ where
             {
                 self.resources();
             }
+            if matches!(cmd, HostCommand::Storage(_)) && self.storage().is_ok() {
+                self.resources();
+            }
         }
         if !matches!(
             cmd,
@@ -526,6 +555,8 @@ where
                 | HostCommand::FetchNetworks
                 | HostCommand::ApplyNetwork(_)
                 | HostCommand::DeleteNetwork(_)
+                | HostCommand::FetchStorage
+                | HostCommand::Storage(_)
         ) {
             self.refresh();
         }
@@ -538,6 +569,37 @@ where
             networks: hv.networks().unwrap_or_default(),
             pools: hv.storage_pools().unwrap_or_default(),
         }));
+    }
+
+    /// Emits pools, volumes, and which VMs use each image.
+    fn storage(&self) -> Result<()> {
+        let hv = self.hv.as_deref().expect("connected");
+        let pools = hv.storage_pools()?;
+        let mut volumes = std::collections::BTreeMap::new();
+        for p in pools.iter().filter(|p| p.active) {
+            volumes.insert(p.name.clone(), hv.volumes(&p.name).unwrap_or_default());
+        }
+        let mut vms = Vec::new();
+        for d in hv.list_domains()? {
+            if let Ok(xml) = hv.domain_xml(&d.name)
+                && let Ok(dom) = Domain::parse(&xml)
+            {
+                let open = !matches!(d.state, PowerState::ShutOff | PowerState::Crashed);
+                vms.push((d.name, open, dom));
+            }
+        }
+        let mut users = crate::storage::disk_users(vms.iter().map(|(n, r, d)| (n.as_str(), *r, d)));
+        for (vm, running, _) in &vms {
+            for snap in hv.snapshots(vm).unwrap_or_default() {
+                crate::storage::add_snapshot_files(&mut users, vm, *running, &snap.files);
+            }
+        }
+        (self.emit)(HostEvent::Storage(StorageView {
+            pools,
+            volumes,
+            users,
+        }));
+        Ok(())
     }
 
     /// Emits every network's definition, and the host's NICs.
@@ -608,6 +670,45 @@ fn apply_network(hv: &mut dyn Hypervisor, p: &crate::networks::NetworkPlan) -> R
         hv.update_network_dhcp_host(&p.name, h, true)?;
     }
     Ok(())
+}
+
+fn apply_storage(hv: &mut dyn Hypervisor, op: &StorageOp) -> Result<()> {
+    match op {
+        StorageOp::Create {
+            pool,
+            name,
+            capacity,
+            format,
+        } => hv.create_volume(pool, name, *capacity, format).map(drop),
+        StorageOp::Delete { pool, name } => hv.delete_volume(pool, name),
+        StorageOp::Expand {
+            pool,
+            name,
+            capacity,
+        } => hv.resize_volume(pool, name, *capacity),
+        StorageOp::Copy {
+            pool,
+            name,
+            new_name,
+            format,
+        } => hv.copy_volume(pool, name, new_name, format).map(drop),
+        StorageOp::Compact { pool, name } => {
+            // libvirt can't rename, so copy out and back: the VMs keep
+            // their path. If it stops halfway the data is in the temp copy.
+            let format = hv
+                .volumes(pool)?
+                .into_iter()
+                .find(|v| &v.name == name)
+                .map(|v| v.format)
+                .filter(|f| !f.is_empty())
+                .unwrap_or_else(|| "qcow2".into());
+            let tmp = format!("{name}.compacting");
+            hv.copy_volume(pool, name, &tmp, &format)?;
+            hv.delete_volume(pool, name)?;
+            hv.copy_volume(pool, &tmp, name, &format)?;
+            hv.delete_volume(pool, &tmp)
+        }
+    }
 }
 
 /// Takes snapshot `wanted` of `name` (as `wanted-2`, `-3`... if taken).

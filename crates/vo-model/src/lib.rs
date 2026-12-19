@@ -132,6 +132,14 @@ pub struct Disk {
     pub source: Option<String>,
 }
 
+/// An image file a VM reads: a disk's own source, or (`backing`) a file
+/// under it in a snapshot chain, which the VM needs but doesn't write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskFile {
+    pub path: String,
+    pub backing: bool,
+}
+
 /// A disk or drive to add with [`Domain::add_disk`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewDisk {
@@ -408,6 +416,45 @@ impl Domain {
             let smm = child_or_insert(features, "smm");
             smm.attributes.insert("state".into(), "on".into());
         }
+    }
+
+    /// Every image file the VM's disks use, backing files included.
+    pub fn disk_files(&self) -> Vec<DiskFile> {
+        let source = |e: &Element| {
+            let s = e.get_child("source")?;
+            ["file", "dev", "volume"]
+                .iter()
+                .find_map(|k| s.attributes.get(*k))
+                .cloned()
+        };
+        let mut out = Vec::new();
+        let Some(devices) = self.root.get_child("devices") else {
+            return out;
+        };
+        for disk in devices
+            .children
+            .iter()
+            .filter_map(XMLNode::as_element)
+            .filter(|e| e.name == "disk")
+        {
+            if let Some(path) = source(disk) {
+                out.push(DiskFile {
+                    path,
+                    backing: false,
+                });
+            }
+            let mut layer = disk.get_child("backingStore");
+            while let Some(b) = layer {
+                if let Some(path) = source(b) {
+                    out.push(DiskFile {
+                        path,
+                        backing: true,
+                    });
+                }
+                layer = b.get_child("backingStore");
+            }
+        }
+        out
     }
 
     pub fn disks(&self) -> Vec<Disk> {

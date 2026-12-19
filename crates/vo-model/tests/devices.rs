@@ -169,3 +169,31 @@ fn image_formats_come_from_the_file_name() {
     assert_eq!(image_format("/v/disk.img"), "raw");
     assert_eq!(image_format("/dev/sdb"), "raw");
 }
+
+#[test]
+fn disk_files_include_the_images_under_snapshot_overlays() {
+    let xml = "<domain type='kvm'><name>win11</name><devices>\
+        <disk type='file' device='disk'>\
+          <source file='/img/win11.Before-update.qcow2' index='6'/>\
+          <backingStore type='file' index='3'><format type='qcow2'/>\
+            <source file='/img/win11.qcow2'/><backingStore/></backingStore>\
+          <target dev='sda' bus='sata'/></disk>\
+        <disk type='file' device='cdrom'><source file='/isos/install.iso'/>\
+          <target dev='sdb' bus='sata'/></disk>\
+        <disk type='file' device='cdrom'><target dev='sdc' bus='sata'/></disk>\
+        </devices></domain>";
+    let d = vo_model::Domain::parse(xml).unwrap();
+    let files: Vec<(String, bool)> = d
+        .disk_files()
+        .into_iter()
+        .map(|f| (f.path, f.backing))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("/img/win11.Before-update.qcow2".to_owned(), false),
+            ("/img/win11.qcow2".to_owned(), true),
+            ("/isos/install.iso".to_owned(), false),
+        ]
+    );
+}

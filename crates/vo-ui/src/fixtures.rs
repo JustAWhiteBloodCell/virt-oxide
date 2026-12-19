@@ -88,6 +88,7 @@ pub fn local_resources() -> vo_core::host::HostResources {
             active: true,
             path: Some("/var/lib/libvirt/images".into()),
             available: 412 << 30,
+            ..Default::default()
         }],
     }
 }
@@ -106,6 +107,7 @@ pub fn win11_snapshots() -> vo_core::snapshots::SnapshotTree {
             created: 1_796_119_200 + day * 86_400,
             state,
             external: true,
+            files: Vec::new(),
         }
     };
     vo_core::snapshots::SnapshotTree::new(
@@ -182,4 +184,85 @@ pub fn demo_nics() -> Vec<vo_libvirt::HostNic> {
         nic("vnet3", false),
         nic("wlp6s0", true),
     ]
+}
+
+/// The Virtual Storage Manager's demo host: two directory pools, VM disks,
+/// an ISO, a snapshot overlay and a stray backup.
+pub fn demo_storage() -> vo_core::host::StorageView {
+    use vo_core::storage::DiskUser;
+    use vo_libvirt::{PoolInfo, VolumeInfo};
+    const GIB: u64 = 1 << 30;
+    let images = "/var/lib/libvirt/images";
+    let vol = |name: &str, format: &str, capacity: u64, allocation: u64| VolumeInfo {
+        name: name.into(),
+        path: format!("{images}/{name}"),
+        format: format.into(),
+        capacity,
+        allocation,
+    };
+    let user = |vm: &str, running: bool, backing: bool| DiskUser {
+        vm: vm.into(),
+        running,
+        backing,
+    };
+    let volumes = vec![
+        vol("arch-gpu.qcow2", "qcow2", 64 * GIB, 38 * GIB),
+        vol(
+            "archlinux-2026.12.01-x86_64.iso",
+            "iso",
+            1288 << 20,
+            1288 << 20,
+        ),
+        vol("debian-13-build.qcow2", "qcow2", 40 * GIB, 12 * GIB),
+        vol("fedora-41.qcow2", "qcow2", 48 * GIB, 21 * GIB),
+        vol("old-backup.raw", "raw", 20 * GIB, 20 * GIB),
+        vol("win11-dev.Before-update.qcow2", "qcow2", 128 * GIB, 3 * GIB),
+        vol("win11-dev.qcow2", "qcow2", 128 * GIB, 71 * GIB),
+    ];
+    let mut users = std::collections::BTreeMap::new();
+    for (file, list) in [
+        ("arch-gpu.qcow2", vec![user("arch-gpu", false, false)]),
+        (
+            "archlinux-2026.12.01-x86_64.iso",
+            vec![user("arch-gpu", false, false)],
+        ),
+        (
+            "debian-13-build.qcow2",
+            vec![user("debian-13-build", false, false)],
+        ),
+        ("fedora-41.qcow2", vec![user("fedora-41", true, false)]),
+        (
+            "win11-dev.Before-update.qcow2",
+            vec![user("win11-dev", true, false)],
+        ),
+        ("win11-dev.qcow2", vec![user("win11-dev", true, true)]),
+    ] {
+        users.insert(format!("{images}/{file}"), list);
+    }
+    vo_core::host::StorageView {
+        pools: vec![
+            PoolInfo {
+                name: "default".into(),
+                active: true,
+                path: Some(images.into()),
+                available: 412 * GIB,
+                capacity: 931 * GIB,
+                allocation: 519 * GIB,
+                kind: "dir".into(),
+            },
+            PoolInfo {
+                name: "nvme".into(),
+                active: true,
+                path: Some("/mnt/nvme/vms".into()),
+                available: 1650 * GIB,
+                capacity: 1863 * GIB,
+                allocation: 213 * GIB,
+                kind: "dir".into(),
+            },
+        ],
+        volumes: [("default".to_owned(), volumes), ("nvme".to_owned(), vec![])]
+            .into_iter()
+            .collect(),
+        users,
+    }
 }

@@ -11,5 +11,6 @@ pub mod new_vm;
 pub mod osinfo;
 pub mod ova;
 pub mod snapshots;
+pub mod storage;
 pub mod summary;
 pub mod vmx;

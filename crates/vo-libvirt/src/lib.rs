@@ -74,7 +74,7 @@ pub struct HostNic {
 }
 
 /// A storage pool new disks can go in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PoolInfo {
     pub name: String,
     pub active: bool,
@@ -82,6 +82,24 @@ pub struct PoolInfo {
     pub path: Option<String>,
     /// Free bytes.
     pub available: u64,
+    /// Total and used bytes.
+    pub capacity: u64,
+    pub allocation: u64,
+    /// libvirt's pool type: `dir`, `logical`, `netfs`, `rbd`…
+    pub kind: String,
+}
+
+/// A disk image (or other volume) in a storage pool.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VolumeInfo {
+    pub name: String,
+    pub path: String,
+    /// `qcow2`, `raw`, `iso`…; empty when libvirt doesn't say.
+    pub format: String,
+    /// The size the guest sees, in bytes.
+    pub capacity: u64,
+    /// Bytes it takes on the host.
+    pub allocation: u64,
 }
 
 /// One snapshot of a VM, as the snapshot manager shows it.
@@ -98,6 +116,9 @@ pub struct SnapshotInfo {
     /// Kept in overlay files next to the disks (UEFI VMs, whose NVRAM
     /// QEMU can't snapshot internally) rather than inside the qcow2.
     pub external: bool,
+    /// Image files going back to it needs: its memory file, its disk
+    /// overlays and the disks it was taken of (CD/DVD images aside).
+    pub files: Vec<String>,
 }
 
 impl SnapshotInfo {
@@ -136,7 +157,38 @@ impl SnapshotInfo {
                     .is_some_and(|v| v == "external")
             })
         });
+        let mut files = Vec::new();
+        let mut add = |f: Option<&String>| {
+            if let Some(f) = f.filter(|f| !f.is_empty())
+                && !files.contains(f)
+            {
+                files.push(f.clone());
+            }
+        };
+        add(root
+            .get_child("memory")
+            .and_then(|m| m.attributes.get("file")));
+        fn children<'a>(e: Option<&'a xmltree::Element>, tag: &str) -> Vec<&'a xmltree::Element> {
+            e.into_iter()
+                .flat_map(|e| e.children.iter())
+                .filter_map(|c| c.as_element())
+                .filter(|c| c.name == tag)
+                .collect()
+        }
+        for d in children(root.get_child("disks"), "disk") {
+            add(d.get_child("source").and_then(|s| s.attributes.get("file")));
+        }
+        let devices = root
+            .get_child("domain")
+            .and_then(|d| d.get_child("devices"));
+        for d in children(devices, "disk") {
+            let device = d.attributes.get("device").map_or("disk", String::as_str);
+            if device != "cdrom" && device != "floppy" {
+                add(d.get_child("source").and_then(|s| s.attributes.get("file")));
+            }
+        }
         Ok(Self {
+            files,
             name,
             description: text(root.get_child("description")),
             parent,
@@ -352,6 +404,30 @@ pub trait Hypervisor: Send {
             "this host can't import disk images".into(),
         ))
     }
+    /// The volumes in `pool`, sorted by name, after re-reading the pool so
+    /// files made outside libvirt show up.
+    fn volumes(&self, _pool: &str) -> Result<Vec<VolumeInfo>> {
+        Err(unsupported("list storage volumes"))
+    }
+    /// Deletes a volume and its data.
+    fn delete_volume(&mut self, _pool: &str, _name: &str) -> Result<()> {
+        Err(unsupported("delete storage volumes"))
+    }
+    /// Grows a volume to `capacity` bytes. Shrinking is refused.
+    fn resize_volume(&mut self, _pool: &str, _name: &str, _capacity: u64) -> Result<()> {
+        Err(unsupported("resize storage volumes"))
+    }
+    /// Copies a volume within its pool as `new_name` in `format`, which
+    /// also drops unused space from a qcow2. Returns the copy's path.
+    fn copy_volume(
+        &mut self,
+        _pool: &str,
+        _name: &str,
+        _new_name: &str,
+        _format: &str,
+    ) -> Result<String> {
+        Err(unsupported("copy storage volumes"))
+    }
     /// Calls `notify` whenever a domain starts, stops, pauses, is defined…
     /// or the connection drops. Returns false if this host can't, in which
     /// case the caller keeps polling.
@@ -379,8 +455,8 @@ pub struct FakeHypervisor {
     networks: BTreeMap<String, NetworkDef>,
     nics: Vec<HostNic>,
     pools: Vec<PoolInfo>,
-    /// Volumes created so far: (pool, name).
-    volumes: Vec<(String, String)>,
+    /// Volumes by pool, in the order they were made.
+    volumes: Vec<(String, VolumeInfo)>,
     /// (pool, name, source) of each imported volume.
     imports: Vec<(String, String, String)>,
     watchers: Arc<Mutex<Vec<Notify>>>,
@@ -464,8 +540,53 @@ impl FakeHypervisor {
             active: true,
             path: Some(path.to_owned()),
             available,
+            capacity: available,
+            allocation: 0,
+            kind: "dir".into(),
         });
         self
+    }
+
+    /// Builder for fixtures: an existing volume in `pool`.
+    pub fn with_volume(
+        mut self,
+        pool: &str,
+        name: &str,
+        format: &str,
+        capacity: u64,
+        allocation: u64,
+    ) -> Self {
+        let dir = self.pool_dir(pool).expect("fixture pool exists");
+        self.volumes.push((
+            pool.to_owned(),
+            VolumeInfo {
+                name: name.to_owned(),
+                path: format!("{dir}/{name}"),
+                format: format.to_owned(),
+                capacity,
+                allocation,
+            },
+        ));
+        self
+    }
+
+    fn pool_dir(&self, pool: &str) -> Result<String> {
+        let p = self
+            .pools
+            .iter()
+            .find(|p| p.name == pool)
+            .ok_or_else(|| HypervisorError::Libvirt(format!("no storage pool named {pool}")))?;
+        Ok(p.path.clone().unwrap_or_else(|| format!("/{pool}")))
+    }
+
+    fn volume_index(&self, pool: &str, name: &str) -> Result<usize> {
+        self.pool_dir(pool)?;
+        self.volumes
+            .iter()
+            .position(|(p, v)| p == pool && v.name == name)
+            .ok_or_else(|| {
+                HypervisorError::Libvirt(format!("no storage volume named {name} in {pool}"))
+            })
     }
 
     /// Sets a VM's state as if something outside virt-oxide changed it,
@@ -478,9 +599,12 @@ impl FakeHypervisor {
         Ok(())
     }
 
-    /// Volumes created with `create_volume`, as (pool, name).
-    pub fn created_volumes(&self) -> &[(String, String)] {
-        &self.volumes
+    /// Volumes in every pool, as (pool, name).
+    pub fn created_volumes(&self) -> Vec<(String, String)> {
+        self.volumes
+            .iter()
+            .map(|(p, v)| (p.clone(), v.name.clone()))
+            .collect()
     }
 
     /// (pool, name, source) of each volume made with `import_volume`.
@@ -638,6 +762,7 @@ impl Hypervisor for FakeHypervisor {
                 _ => PowerState::ShutOff,
             },
             external: false,
+            files: Vec::new(),
         };
         list.push((info, xml));
         self.current.insert(name.to_owned(), snapshot.to_owned());
@@ -852,22 +977,79 @@ impl Hypervisor for FakeHypervisor {
         &mut self,
         pool: &str,
         name: &str,
-        _capacity: u64,
-        _format: &str,
+        capacity: u64,
+        format: &str,
     ) -> Result<String> {
-        let p = self
-            .pools
+        let dir = self.pool_dir(pool)?;
+        if self
+            .volumes
             .iter()
-            .find(|p| p.name == pool)
-            .ok_or_else(|| HypervisorError::Libvirt(format!("no storage pool named {pool}")))?;
-        let dir = p.path.clone().unwrap_or_else(|| format!("/{pool}"));
-        if self.volumes.iter().any(|(vp, vn)| vp == pool && vn == name) {
+            .any(|(vp, v)| vp == pool && v.name == name)
+        {
             return Err(HypervisorError::Libvirt(format!(
                 "storage volume {name} already exists in {pool}"
             )));
         }
-        self.volumes.push((pool.to_owned(), name.to_owned()));
-        Ok(format!("{dir}/{name}"))
+        let path = format!("{dir}/{name}");
+        self.volumes.push((
+            pool.to_owned(),
+            VolumeInfo {
+                name: name.to_owned(),
+                path: path.clone(),
+                format: format.to_owned(),
+                capacity,
+                allocation: if format == "raw" { capacity } else { 196 << 10 },
+            },
+        ));
+        Ok(path)
+    }
+
+    fn volumes(&self, pool: &str) -> Result<Vec<VolumeInfo>> {
+        self.pool_dir(pool)?;
+        let mut out: Vec<VolumeInfo> = self
+            .volumes
+            .iter()
+            .filter(|(p, _)| p == pool)
+            .map(|(_, v)| v.clone())
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    fn delete_volume(&mut self, pool: &str, name: &str) -> Result<()> {
+        let i = self.volume_index(pool, name)?;
+        self.volumes.remove(i);
+        Ok(())
+    }
+
+    fn resize_volume(&mut self, pool: &str, name: &str, capacity: u64) -> Result<()> {
+        let i = self.volume_index(pool, name)?;
+        let v = &mut self.volumes[i].1;
+        if capacity < v.capacity {
+            return Err(HypervisorError::Libvirt(
+                "can't shrink a storage volume".into(),
+            ));
+        }
+        v.capacity = capacity;
+        Ok(())
+    }
+
+    fn copy_volume(
+        &mut self,
+        pool: &str,
+        name: &str,
+        new_name: &str,
+        format: &str,
+    ) -> Result<String> {
+        let i = self.volume_index(pool, name)?;
+        let src = self.volumes[i].1.clone();
+        let path = self.create_volume(pool, new_name, src.capacity, format)?;
+        if format != "raw" {
+            // A copy keeps only the data in use.
+            self.volumes.last_mut().expect("just made").1.allocation =
+                src.allocation.min(src.capacity) / 2;
+        }
+        Ok(path)
     }
 
     fn import_volume(

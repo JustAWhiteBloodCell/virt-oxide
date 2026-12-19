@@ -12,7 +12,7 @@ use vo_model::PowerState;
 
 use crate::tunnel::{self, SshTarget, TunnelError};
 use crate::{DomainInfo, Hypervisor, HypervisorError, Result, Screenshot, SnapshotInfo};
-use crate::{HostNic, NetworkDef, NetworkInfo, Notify, PoolInfo};
+use crate::{HostNic, NetworkDef, NetworkInfo, Notify, PoolInfo, VolumeInfo};
 
 pub struct LibvirtHypervisor {
     uri: String,
@@ -450,11 +450,19 @@ impl Hypervisor for LibvirtHypervisor {
                     t.get_text().map(|s| s.trim().to_owned())
                 })
                 .filter(|p| !p.is_empty());
+            let kind = xmltree::Element::parse(xml.as_bytes())
+                .ok()
+                .and_then(|root| root.attributes.get("type").cloned())
+                .unwrap_or_default();
+            let info = p.info().ok();
             out.push(PoolInfo {
                 name: p.name().map_err(lv)?,
                 active: p.is_active().map_err(lv)?,
                 path,
-                available: p.info().map(|i| i.available).unwrap_or(0),
+                available: info.as_ref().map_or(0, |i| i.available),
+                capacity: info.as_ref().map_or(0, |i| i.capacity),
+                allocation: info.as_ref().map_or(0, |i| i.allocation),
+                kind,
             });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -476,6 +484,71 @@ impl Hypervisor for LibvirtHypervisor {
             xml_escape(format)
         );
         let vol = virt::storage_vol::StorageVol::create_xml(&p, &xml, 0).map_err(lv)?;
+        vol.path().map_err(lv)
+    }
+
+    fn volumes(&self, pool: &str) -> Result<Vec<VolumeInfo>> {
+        let p = self.conn.lookup_storage_pool_by_name(pool).map_err(lv)?;
+        // Pick up files copied in by hand; the test driver can't refresh.
+        let _ = p.refresh(0);
+        let mut out = Vec::new();
+        for v in p.list_all_volumes(0).map_err(lv)? {
+            let xml = v.xml_desc(0).map_err(lv)?;
+            let root = xmltree::Element::parse(xml.as_bytes())
+                .map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+            let bytes = |tag: &str| {
+                root.get_child(tag)
+                    .and_then(|e| e.get_text())
+                    .and_then(|t| t.trim().parse::<u64>().ok())
+                    .unwrap_or(0)
+            };
+            let format = root
+                .get_child("target")
+                .and_then(|t| t.get_child("format"))
+                .and_then(|f| f.attributes.get("type").cloned())
+                .unwrap_or_default();
+            out.push(VolumeInfo {
+                name: v.name().map_err(lv)?,
+                path: v.path().map_err(lv)?,
+                format,
+                capacity: bytes("capacity"),
+                allocation: bytes("allocation"),
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    fn delete_volume(&mut self, pool: &str, name: &str) -> Result<()> {
+        let p = self.conn.lookup_storage_pool_by_name(pool).map_err(lv)?;
+        let v = p.lookup_storage_vol_by_name(name).map_err(lv)?;
+        v.delete(0).map_err(lv)
+    }
+
+    fn resize_volume(&mut self, pool: &str, name: &str, capacity: u64) -> Result<()> {
+        let p = self.conn.lookup_storage_pool_by_name(pool).map_err(lv)?;
+        let v = p.lookup_storage_vol_by_name(name).map_err(lv)?;
+        v.resize(capacity, 0).map_err(lv)
+    }
+
+    fn copy_volume(
+        &mut self,
+        pool: &str,
+        name: &str,
+        new_name: &str,
+        format: &str,
+    ) -> Result<String> {
+        use virt::storage_vol::StorageVol;
+        let p = self.conn.lookup_storage_pool_by_name(pool).map_err(lv)?;
+        let src = p.lookup_storage_vol_by_name(name).map_err(lv)?;
+        let capacity = src.info().map_err(lv)?.capacity;
+        let xml = format!(
+            "<volume><name>{}</name><capacity unit='bytes'>{capacity}</capacity>\
+             <target><format type='{}'/></target></volume>",
+            xml_escape(new_name),
+            xml_escape(format)
+        );
+        let vol = StorageVol::create_xml_from(&p, &xml, &src, 0).map_err(lv)?;
         vol.path().map_err(lv)
     }
 

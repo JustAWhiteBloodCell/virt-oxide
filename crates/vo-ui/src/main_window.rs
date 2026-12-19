@@ -21,6 +21,7 @@ use crate::console::{ConsoleView, ConsoleViewEvent};
 use crate::networks::{NetworkEditor, NetworkEditorEvent};
 use crate::settings::{SettingsDialog, SettingsEvent};
 use crate::snapshots::{SnapshotEvent, SnapshotManager};
+use crate::storage::{StorageEvent, StorageManager};
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, caps_heading, dot, kv_row, mono};
 use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
@@ -117,6 +118,7 @@ pub struct MainWindow {
     wizard: Option<(Entity<NewVmWizard>, Subscription)>,
     /// The open Virtual Network Editor and its host.
     networks: Option<(usize, Entity<NetworkEditor>, Subscription)>,
+    storage: Option<(usize, Entity<StorageManager>, Subscription)>,
     /// The open Snapshot Manager and the VM it shows.
     snapshots: Option<(VmKey, Entity<SnapshotManager>, Subscription)>,
     /// Folders .ova disks were unpacked to, removed once their VM is
@@ -162,6 +164,7 @@ impl MainWindow {
             wizard: None,
             snapshots: None,
             networks: None,
+            storage: None,
             unpacked: HashMap::new(),
             os_db: Arc::new(OsDb::builtin()),
             connector: None,
@@ -402,17 +405,7 @@ impl MainWindow {
     /// Opens the Virtual Network Editor for the active tab's host, or the
     /// first connected one.
     pub fn open_networks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let host = self
-            .active
-            .map(|i| self.tabs[i].host)
-            .filter(|h| self.links[*h].is_some())
-            .or_else(|| {
-                (0..self.hosts.len()).find(|&h| {
-                    self.links[h].is_some() && self.hosts[h].status == HostStatus::Connected
-                })
-            })
-            .or_else(|| (0..self.hosts.len()).find(|&h| self.links[h].is_some()));
-        let Some(host) = host else {
+        let Some(host) = self.tool_host() else {
             self.notice = Some("Connect to a host to edit its networks.".into());
             cx.notify();
             return;
@@ -443,6 +436,46 @@ impl MainWindow {
         self.send(host, HostCommand::FetchNetworks);
         self.networks = Some((host, editor, sub));
         cx.notify();
+    }
+
+    /// The host a Home tool works on: the active tab's, or the first
+    /// connected one.
+    fn tool_host(&self) -> Option<usize> {
+        self.active
+            .map(|i| self.tabs[i].host)
+            .filter(|h| self.links[*h].is_some())
+            .or_else(|| {
+                (0..self.hosts.len()).find(|&h| {
+                    self.links[h].is_some() && self.hosts[h].status == HostStatus::Connected
+                })
+            })
+            .or_else(|| (0..self.hosts.len()).find(|&h| self.links[h].is_some()))
+    }
+
+    /// Opens the Virtual Storage Manager for the same host the network
+    /// editor would use.
+    pub fn open_storage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.tool_host() else {
+            self.notice = Some("Connect to a host to manage its storage.".into());
+            cx.notify();
+            return;
+        };
+        let label = host_label(&self.hosts[host]);
+        let manager = cx.new(|cx| StorageManager::new(&label, window, cx));
+        let sub = cx.subscribe(&manager, move |this, _, ev: &StorageEvent, cx| {
+            match ev {
+                StorageEvent::Run(op) => this.send(host, HostCommand::Storage(op.clone())),
+                StorageEvent::Close => this.storage = None,
+            }
+            cx.notify();
+        });
+        self.send(host, HostCommand::FetchStorage);
+        self.storage = Some((host, manager, sub));
+        cx.notify();
+    }
+
+    pub fn storage_manager(&self) -> Option<Entity<StorageManager>> {
+        self.storage.as_ref().map(|(_, m, _)| m.clone())
     }
 
     pub fn network_editor(&self) -> Option<Entity<NetworkEditor>> {
@@ -805,6 +838,13 @@ impl MainWindow {
                 self.sync_consoles(cx);
             }
             HostEvent::Console { name, socket } => self.console_opened(host, name, socket, cx),
+            HostEvent::Storage(view) => {
+                if let Some((h, m, _)) = &self.storage
+                    && *h == host
+                {
+                    m.update(cx, |m, cx| m.set_storage(view, cx));
+                }
+            }
             HostEvent::Networks { list, nics } => {
                 if let Some((h, e, _)) = &self.networks
                     && *h == host
@@ -869,6 +909,23 @@ impl MainWindow {
                     "delete a snapshot of",
                 ]
                 .contains(&action);
+                let storage_verbs = [
+                    "list the storage of",
+                    "create the disk",
+                    "delete the disk",
+                    "expand the disk",
+                    "convert the disk",
+                    "compact the disk",
+                ];
+                if storage_verbs.contains(&action)
+                    && let Some((h, m, _)) = &self.storage
+                    && *h == host
+                {
+                    let msg = format!("Could not {action} {name}: {error}");
+                    m.update(cx, |m, cx| m.set_host_error(msg, cx));
+                    cx.notify();
+                    return;
+                }
                 if [
                     "save the network",
                     "remove the network",
@@ -1562,6 +1619,14 @@ impl MainWindow {
                             })),
                     )
                     .child(
+                        button(t, "Virtual Storage Manager")
+                            .id("home-storage")
+                            .debug_selector(|| "home-storage".into())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_storage(window, cx)
+                            })),
+                    )
+                    .child(
                         button(t, "Connect to a Host")
                             .id("home-connect")
                             .debug_selector(|| "home-connect".into())
@@ -1633,6 +1698,8 @@ impl MainWindow {
         } else if let Some((_, d, _)) = &self.settings {
             (d.clone().into_any_element(), 1000., 660.)
         } else if let Some((_, d, _)) = &self.networks {
+            (d.clone().into_any_element(), 980., 660.)
+        } else if let Some((_, d, _)) = &self.storage {
             (d.clone().into_any_element(), 980., 660.)
         } else if let Some((_, d, _)) = &self.snapshots {
             (d.clone().into_any_element(), 920., 600.)

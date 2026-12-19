@@ -14,6 +14,7 @@ fn snap(name: &str, parent: Option<&str>, created: i64) -> SnapshotInfo {
         created,
         state: PowerState::ShutOff,
         external: false,
+        files: Vec::new(),
     }
 }
 

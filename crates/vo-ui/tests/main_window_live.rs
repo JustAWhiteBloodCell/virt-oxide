@@ -375,6 +375,7 @@ fn new_disks_are_created_through_the_host(cx: &mut TestAppContext) {
             active: true,
             path: Some("/var/lib/libvirt/images".into()),
             available: 1 << 40,
+            ..Default::default()
         }],
     };
     view.update(cx, |w, cx| w.apply(0, HostEvent::Resources(resources), cx));

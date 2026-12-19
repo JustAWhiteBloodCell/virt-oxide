@@ -871,3 +871,106 @@ fn network_commands_answer_with_the_networks() {
         "a failure still sends the networks, so the editor shows what's there"
     );
 }
+
+#[test]
+fn storage_commands_answer_with_pools_volumes_and_users() {
+    use vo_core::storage::StorageOp;
+    const GIB: u64 = 1 << 30;
+    let (w, rx) = spawn(
+        fake()
+            .with_pool("default", "/var/lib/libvirt/images", 200 * GIB)
+            .with_volume("default", "arch-gpu.qcow2", "qcow2", 64 * GIB, 20 * GIB)
+            .with_volume("default", "spare.qcow2", "qcow2", 10 * GIB, GIB),
+    );
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::FetchStorage);
+    let HostEvent::Storage(s) = next(&rx) else {
+        panic!("expected storage")
+    };
+    assert_eq!(s.pools[0].name, "default");
+    let names: Vec<_> = s.volumes["default"]
+        .iter()
+        .map(|v| v.name.as_str())
+        .collect();
+    assert_eq!(names, ["arch-gpu.qcow2", "spare.qcow2"]);
+    let users = &s.users["/var/lib/libvirt/images/arch-gpu.qcow2"];
+    assert_eq!(
+        (users[0].vm.as_str(), users[0].running),
+        ("arch-gpu", false)
+    );
+
+    let storage = |rx: &mpsc::Receiver<HostEvent>| loop {
+        match next(rx) {
+            HostEvent::Storage(s) => break s,
+            HostEvent::Resources(_) => {}
+            other => panic!("expected storage, got {other:?}"),
+        }
+    };
+    let vol = |s: &vo_core::host::StorageView, name: &str| {
+        s.volumes["default"]
+            .iter()
+            .find(|v| v.name == name)
+            .cloned()
+    };
+
+    w.send(HostCommand::Storage(StorageOp::Create {
+        pool: "default".into(),
+        name: "data.qcow2".into(),
+        capacity: 20 * GIB,
+        format: "qcow2".into(),
+    }));
+    let s = storage(&rx);
+    assert_eq!(vol(&s, "data.qcow2").unwrap().capacity, 20 * GIB);
+
+    w.send(HostCommand::Storage(StorageOp::Expand {
+        pool: "default".into(),
+        name: "data.qcow2".into(),
+        capacity: 30 * GIB,
+    }));
+    assert_eq!(vol(&storage(&rx), "data.qcow2").unwrap().capacity, 30 * GIB);
+
+    w.send(HostCommand::Storage(StorageOp::Copy {
+        pool: "default".into(),
+        name: "spare.qcow2".into(),
+        new_name: "spare.raw".into(),
+        format: "raw".into(),
+    }));
+    assert_eq!(vol(&storage(&rx), "spare.raw").unwrap().format, "raw");
+
+    // Compacting keeps the name and format, and frees space.
+    w.send(HostCommand::Storage(StorageOp::Compact {
+        pool: "default".into(),
+        name: "spare.qcow2".into(),
+    }));
+    let s = storage(&rx);
+    let spare = vol(&s, "spare.qcow2").unwrap();
+    assert_eq!(spare.format, "qcow2");
+    assert!(spare.allocation < GIB, "{spare:?}");
+    assert!(vol(&s, "spare.qcow2.compacting").is_none(), "no leftovers");
+
+    w.send(HostCommand::Storage(StorageOp::Delete {
+        pool: "default".into(),
+        name: "spare.raw".into(),
+    }));
+    assert!(vol(&storage(&rx), "spare.raw").is_none());
+
+    w.send(HostCommand::Storage(StorageOp::Delete {
+        pool: "default".into(),
+        name: "nope".into(),
+    }));
+    let failed = loop {
+        match next(&rx) {
+            HostEvent::Resources(_) => {}
+            other => break other,
+        }
+    };
+    let HostEvent::Failed { name, action, .. } = failed else {
+        panic!("expected a failure, got {failed:?}")
+    };
+    assert_eq!((name.as_str(), action), ("nope", "delete the disk"));
+    assert!(
+        matches!(next(&rx), HostEvent::Storage(_)),
+        "and the list again"
+    );
+}

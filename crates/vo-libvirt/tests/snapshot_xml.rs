@@ -43,8 +43,12 @@ fn a_stopped_vm_has_no_memory_to_save() {
 fn snapshot_xml_from_libvirt_reads_back() {
     let xml = "<domainsnapshot><name>s2</name><description>after &amp; before</description>\
 <state>running</state><parent><name>s1</name></parent><creationTime>1766102400</creationTime>\
-<memory snapshot='external' file='/x.mem'/><disks><disk name='sda' snapshot='external'/></disks>\
-<domain type='kvm'><name>win11</name></domain></domainsnapshot>";
+<memory snapshot='external' file='/x.mem'/><disks><disk name='sda' snapshot='external'>\
+<source file='/img/win11.s2.qcow2'/></disk><disk name='sdb' snapshot='no'/></disks>\
+<domain type='kvm'><name>win11</name><devices>\
+<disk type='file' device='disk'><source file='/img/win11.qcow2'/></disk>\
+<disk type='file' device='cdrom'><source file='/isos/a.iso'/></disk>\
+</devices></domain></domainsnapshot>";
     let s = SnapshotInfo::from_xml(xml).unwrap();
     assert_eq!(
         s,
@@ -55,6 +59,12 @@ fn snapshot_xml_from_libvirt_reads_back() {
             created: 1_766_102_400,
             state: PowerState::Running,
             external: true,
+            // What going back needs: memory, overlay, and the disk under it.
+            files: vec![
+                "/x.mem".into(),
+                "/img/win11.s2.qcow2".into(),
+                "/img/win11.qcow2".into()
+            ],
         }
     );
     let internal = SnapshotInfo::from_xml(

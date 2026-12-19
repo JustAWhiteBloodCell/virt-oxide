@@ -177,18 +177,21 @@ fn resources() -> vo_core::host::HostResources {
                 active: true,
                 path: Some("/var/lib/libvirt/images".into()),
                 available: 300 << 30,
+                ..Default::default()
             },
             vo_libvirt::PoolInfo {
                 name: "nvme".into(),
                 active: true,
                 path: Some("/mnt/nvme/vms".into()),
                 available: 900 << 30,
+                ..Default::default()
             },
             vo_libvirt::PoolInfo {
                 name: "ceph".into(),
                 active: true,
                 path: None,
                 available: 0,
+                ..Default::default()
             },
         ],
     }

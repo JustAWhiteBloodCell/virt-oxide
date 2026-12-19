@@ -17,7 +17,7 @@ use vo_libvirt::{HostNic, NetworkDef};
 use vo_model::network::{DhcpHost, Ipv4Subnet, Network, NetworkMode};
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
-use crate::widgets::{button, caps_heading, checkbox, dot, mono, primary_button, radio};
+use crate::widgets::{button, caps_heading, checkbox, dot, input_box, mono, primary_button, radio};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetworkEditorEvent {
@@ -1137,23 +1137,6 @@ fn join(names: &[String]) -> String {
         [one] => one.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
-}
-
-fn input_box(t: &Theme, id: &'static str, input: Entity<InputState>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .flex_1()
-        .min_w_0()
-        .h(px(30.))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .rounded(px(6.))
-        .bg(t.bg_sunken)
-        .border_1()
-        .border_color(t.border_strong)
-        .child(input)
 }
 
 impl Render for NetworkEditor {

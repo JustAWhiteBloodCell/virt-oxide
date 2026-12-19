@@ -206,6 +206,67 @@ fn resources(h: &mut dyn Hypervisor) {
         h.import_volume("no-such-pool", "y.qcow2", &path, "qcow2")
             .is_err()
     );
+    volumes(h);
+}
+
+/// The Virtual Storage Manager's calls: list, copy (convert), delete.
+fn volumes(h: &mut dyn Hypervisor) {
+    let pool = h
+        .storage_pools()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.name == "default-pool")
+        .unwrap();
+    assert!(
+        pool.capacity >= pool.available && pool.capacity > 0,
+        "{pool:?}"
+    );
+    assert_eq!(pool.kind, "dir");
+
+    let vols = h.volumes("default-pool").unwrap();
+    let new = vols
+        .iter()
+        .find(|v| v.name == "contract-new.qcow2")
+        .unwrap_or_else(|| panic!("{vols:?}"));
+    assert_eq!(new.path, "/default-pool/contract-new.qcow2");
+    assert_eq!(new.format, "qcow2");
+    assert_eq!(new.capacity, 1 << 30);
+
+    let raw = h
+        .copy_volume(
+            "default-pool",
+            "contract-new.qcow2",
+            "contract-new.raw",
+            "raw",
+        )
+        .unwrap();
+    assert_eq!(raw, "/default-pool/contract-new.raw");
+    let vols = h.volumes("default-pool").unwrap();
+    let r = vols.iter().find(|v| v.name == "contract-new.raw").unwrap();
+    assert_eq!((r.format.as_str(), r.capacity), ("raw", 1 << 30));
+    assert!(
+        h.copy_volume("default-pool", "nope.qcow2", "x.raw", "raw")
+            .is_err()
+    );
+
+    h.delete_volume("default-pool", "contract-new.raw").unwrap();
+    assert!(
+        !h.volumes("default-pool")
+            .unwrap()
+            .iter()
+            .any(|v| v.name == "contract-new.raw")
+    );
+    assert!(h.delete_volume("default-pool", "contract-new.raw").is_err());
+    assert!(h.volumes("no-such-pool").is_err());
+}
+
+#[test]
+fn fake_volumes_grow_but_never_shrink() {
+    let mut h = FakeHypervisor::new("fake:///").with_pool("p", "/p", 100 << 30);
+    h.create_volume("p", "d.qcow2", 1 << 30, "qcow2").unwrap();
+    h.resize_volume("p", "d.qcow2", 4 << 30).unwrap();
+    assert_eq!(h.volumes("p").unwrap()[0].capacity, 4 << 30);
+    assert!(h.resize_volume("p", "d.qcow2", 2 << 30).is_err());
 }
 
 #[cfg(feature = "libvirt")]

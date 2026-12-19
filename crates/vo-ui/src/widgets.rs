@@ -1,8 +1,10 @@
 //! Small building blocks shared by views.
 
 use gpui::{
-    Div, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px,
+    Div, Entity, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Stateful, Styled, div,
+    prelude::*, px,
 };
+use gpui_component::input::InputState;
 
 use crate::theme::{MONO_FONT, Theme, text_caps};
 
@@ -97,4 +99,22 @@ pub fn checkbox(t: &Theme, checked: bool) -> impl IntoElement {
         .border_1()
         .border_color(if checked { t.accent } else { t.border_strong })
         .when(checked, |d| d.bg(t.accent))
+}
+
+/// A text field drawn like the app's other controls.
+pub fn input_box(t: &Theme, id: &'static str, input: Entity<InputState>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .flex_1()
+        .min_w_0()
+        .h(px(30.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .bg(t.bg_sunken)
+        .border_1()
+        .border_color(t.border_strong)
+        .child(input)
 }
