@@ -14,6 +14,7 @@ fn caps() -> FirmwareCaps {
         efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
         efi_vars_template: None,
         kvm: true,
+        driver: vo_core::connection::Driver::Qemu,
     }
 }
 

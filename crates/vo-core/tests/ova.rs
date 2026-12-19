@@ -20,6 +20,7 @@ fn caps() -> FirmwareCaps {
         efi_code: None,
         efi_vars_template: None,
         kvm: true,
+        driver: vo_core::connection::Driver::Qemu,
     }
 }
 

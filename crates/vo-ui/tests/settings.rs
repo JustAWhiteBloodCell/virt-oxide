@@ -69,6 +69,20 @@ fn choosing_uefi_then_secure_boot_updates_the_plan(cx: &mut TestAppContext) {
     });
 }
 
+/// bhyve has no plain BIOS: the option says so and choosing it explains why.
+#[test]
+fn firmware_page_bhyve_explains_no_bios() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        let mut d = SettingsDialog::new(fixtures::bhyve_vm(), fixtures::bhyve_caps(), cx);
+        d.show(SettingsPage::Firmware, cx);
+        d.select(Firmware::Bios, cx);
+        assert_eq!(d.pending_xml(), None, "nothing to save");
+        d
+    });
+    assert_snapshot!("firmware_page_bhyve_no_bios", image);
+}
+
 /// Mockup-style Memory page, with the change from 16 to 8 GiB pending.
 #[test]
 fn settings_memory_page() {

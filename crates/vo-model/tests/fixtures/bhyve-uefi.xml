@@ -1,0 +1,38 @@
+<domain type='bhyve'>
+  <name>t1</name>
+  <uuid>0d4f6c1e-2b1a-4c47-9a3e-6f0b8f1d2c11</uuid>
+  <memory unit='KiB'>524288</memory>
+  <currentMemory unit='KiB'>524288</currentMemory>
+  <vcpu placement='static'>1</vcpu>
+  <os firmware='efi'>
+    <type arch='x86_64'>hvm</type>
+    <loader readonly='yes' type='pflash' format='raw'>/usr/local/share/uefi-firmware/BHYVE_UEFI.fd</loader>
+    <nvram template='/usr/local/share/uefi-firmware/BHYVE_UEFI_VARS.fd' format='raw'>/var/lib/libvirt/bhyve/nvram/t1_VARS.fd</nvram>
+    <boot dev='hd'/>
+  </os>
+  <clock offset='utc'/>
+  <on_poweroff>destroy</on_poweroff>
+  <on_reboot>restart</on_reboot>
+  <on_crash>destroy</on_crash>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='file' type='raw'/>
+      <source file='/vm-images/vms/t1.img'/>
+      <target dev='vda' bus='virtio'/>
+      <address type='pci' domain='0x0000' bus='0x00' slot='0x02' function='0x0'/>
+    </disk>
+    <controller type='pci' index='0' model='pci-root'/>
+    <controller type='isa' index='0'>
+      <address type='pci' domain='0x0000' bus='0x00' slot='0x01' function='0x0'/>
+    </controller>
+    <input type='tablet' bus='usb'/>
+    <graphics type='vnc' port='-1' autoport='yes' listen='127.0.0.1'>
+      <listen type='address' address='127.0.0.1'/>
+    </graphics>
+    <video>
+      <model type='gop' heads='1' primary='yes'/>
+      <address type='pci' domain='0x0000' bus='0x00' slot='0x03' function='0x0'/>
+    </video>
+  </devices>
+</domain>
+

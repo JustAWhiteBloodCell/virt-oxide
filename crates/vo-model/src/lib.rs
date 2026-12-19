@@ -414,6 +414,12 @@ impl Domain {
                 os.children.insert(at, XMLNode::Element(fw));
             }
         }
+        if matches!(firmware, Firmware::Uefi { .. }) {
+            // A host-side loader (bhyve's bhyveload or grub-bhyve) would
+            // run instead of the UEFI firmware.
+            remove_children(&mut self.root, "bootloader");
+            remove_children(&mut self.root, "bootloader_args");
+        }
         let wants_smm = matches!(firmware, Firmware::Uefi { secure_boot: true });
         if wants_smm {
             let features = child_or_insert(&mut self.root, "features");

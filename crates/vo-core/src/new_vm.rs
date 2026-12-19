@@ -86,7 +86,7 @@ impl NewVm {
             nic_model: os.nic_model.clone(),
             extra_nics: Vec::new(),
             machine: caps.q35_machine.clone(),
-            domain_type: if caps.kvm { "kvm" } else { "qemu" }.into(),
+            domain_type: caps.domain_type().into(),
         }
     }
 

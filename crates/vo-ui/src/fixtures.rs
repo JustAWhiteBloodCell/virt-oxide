@@ -9,6 +9,8 @@ use vo_model::{Domain, PowerState};
 pub const ARCH_GPU_XML: &str = include_str!("../../vo-model/tests/fixtures/arch-gpu-bios.xml");
 pub const DOMCAPS_XML: &str = include_str!("../../vo-core/tests/fixtures/domcaps-arch-q35.xml");
 pub const WIN11_XML: &str = include_str!("../../vo-model/tests/fixtures/win11-uefi.xml");
+pub const BHYVE_DOMCAPS_XML: &str = include_str!("../../vo-core/tests/fixtures/domcaps-bhyve.xml");
+pub const BHYVE_UEFI_XML: &str = include_str!("../../vo-model/tests/fixtures/bhyve-uefi.xml");
 
 /// A small but valid domain, for library rows we never open.
 pub fn minimal_domain(name: &str) -> String {
@@ -67,7 +69,18 @@ pub fn modern_caps() -> FirmwareCaps {
         efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
         efi_vars_template: Some("/usr/share/edk2/x64/OVMF_VARS.4m.fd".into()),
         kvm: true,
+        driver: vo_core::connection::Driver::Qemu,
     }
+}
+
+/// What FreeBSD 15 with libvirt and edk2-bhyve reports.
+pub fn bhyve_caps() -> FirmwareCaps {
+    FirmwareCaps::from_domcaps_xml(BHYVE_DOMCAPS_XML).expect("bhyve domcaps parse")
+}
+
+/// A UEFI VM as libvirt's bhyve driver stores it.
+pub fn bhyve_vm() -> Domain {
+    Domain::parse(BHYVE_UEFI_XML).unwrap()
 }
 
 /// What [`local_system`] reports for VM Settings and the New VM wizard.

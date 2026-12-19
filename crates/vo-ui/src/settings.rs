@@ -7,6 +7,7 @@ use gpui::{
     prelude::*, px,
 };
 use gpui_component::input::{InputEvent, InputState};
+use vo_core::connection::Driver;
 use vo_core::firmware::{FirmwareCaps, FirmwarePlan, PlanError, plan_firmware_switch};
 use vo_core::host::{HostResources, NewVolume};
 use vo_core::summary::{device_rows, format_kib};
@@ -1291,7 +1292,10 @@ impl Render for SettingsDialog {
             .child(self.option(
                 "firmware-option-bios",
                 "BIOS",
-                "SeaBIOS, for old guests",
+                match self.caps.driver {
+                    Driver::Qemu => "SeaBIOS, for old guests",
+                    Driver::Bhyve => "not on bhyve: no console without UEFI",
+                },
                 !uefi,
                 Firmware::Bios,
                 cx,

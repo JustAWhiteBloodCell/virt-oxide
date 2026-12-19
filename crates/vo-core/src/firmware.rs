@@ -4,6 +4,8 @@
 
 use vo_model::{DiskBus, DiskDevice, Domain, Firmware, ModelError};
 
+use crate::connection::Driver;
+
 /// What the host can boot, from `virConnectGetDomainCapabilities`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FirmwareCaps {
@@ -16,8 +18,10 @@ pub struct FirmwareCaps {
     /// NVRAM template that will be copied for the guest.
     pub efi_vars_template: Option<String>,
     /// Hardware acceleration (`<domain>kvm</domain>`). Without it new VMs
-    /// are `type='qemu'` (emulated, slow).
+    /// are `type='qemu'` (emulated, slow). Always true on bhyve.
     pub kvm: bool,
+    /// The libvirt driver the capabilities came from.
+    pub driver: Driver,
 }
 
 impl FirmwareCaps {
@@ -30,6 +34,16 @@ impl FirmwareCaps {
             efi_code: None,
             efi_vars_template: None,
             kvm: true,
+            driver: Driver::Qemu,
+        }
+    }
+
+    /// `<domain type>` for new VMs: `kvm`, `qemu` (emulated) or `bhyve`.
+    pub fn domain_type(&self) -> &'static str {
+        match (self.driver, self.kvm) {
+            (Driver::Bhyve, _) => "bhyve",
+            (Driver::Qemu, true) => "kvm",
+            (Driver::Qemu, false) => "qemu",
         }
     }
 
@@ -60,19 +74,40 @@ impl FirmwareCaps {
                 .map(values)
                 .unwrap_or_default()
         };
+        let domain = root.get_child("domain").and_then(text);
+        let driver = if domain.as_deref() == Some("bhyve") {
+            Driver::Bhyve
+        } else {
+            Driver::Qemu
+        };
         let os = root.get_child("os");
         let loader = os.and_then(|o| o.get_child("loader"));
         let loaders = loader.map(values).unwrap_or_default();
-        let efi_code = loaders
-            .iter()
-            .find(|p| !p.contains("secboot") && !p.contains(".ms."))
-            .or_else(|| loaders.first())
-            .cloned();
+        let (efi_code, efi_vars_template) = match driver {
+            // bhyve lists BHYVE_UEFI.fd (code and vars in one, what
+            // autoselection picks), BHYVE_UEFI_CODE.fd and BHYVE_UEFI_VARS.fd.
+            Driver::Bhyve => {
+                let file = |p: &&String| file_name(p).to_owned();
+                let code = loaders
+                    .iter()
+                    .find(|p| !file(p).contains("_CODE") && !file(p).contains("_VARS"))
+                    .or_else(|| loaders.iter().find(|p| file(p).contains("_CODE")))
+                    .cloned();
+                let vars = loaders.iter().find(|p| file(p).contains("_VARS")).cloned();
+                (code, vars)
+            }
+            Driver::Qemu => {
+                let code = loaders
+                    .iter()
+                    .find(|p| !p.contains("secboot") && !p.contains(".ms."))
+                    .or_else(|| loaders.first())
+                    .cloned();
+                let vars = code.as_ref().map(|c| c.replace("OVMF_CODE", "OVMF_VARS"));
+                (code, vars)
+            }
+        };
         let uefi = enum_values(os, "firmware").iter().any(|v| v == "efi") || efi_code.is_some();
         let secure_boot = uefi && enum_values(loader, "secure").iter().any(|v| v == "yes");
-        let efi_vars_template = efi_code
-            .as_ref()
-            .map(|c| c.replace("OVMF_CODE", "OVMF_VARS"));
         Ok(Self {
             uefi,
             secure_boot,
@@ -82,10 +117,8 @@ impl FirmwareCaps {
                 .unwrap_or_else(|| "q35".into()),
             efi_code,
             efi_vars_template,
-            kvm: root
-                .get_child("domain")
-                .and_then(text)
-                .is_none_or(|d| d == "kvm"),
+            kvm: domain.is_none_or(|d| d == "kvm" || d == "bhyve"),
+            driver,
         })
     }
 }
@@ -144,6 +177,10 @@ pub enum PlanError {
     UefiUnavailable,
     #[error("this host's UEFI firmware has no Secure Boot build")]
     SecureBootUnavailable,
+    #[error(
+        "bhyve VMs boot with UEFI: without it there is no console, only bhyveload or grub-bhyve"
+    )]
+    NoBiosOnBhyve,
 }
 
 /// The full set of changes for one firmware switch.
@@ -156,6 +193,7 @@ pub struct FirmwarePlan {
 }
 
 const NVRAM_DIR: &str = "/var/lib/libvirt/qemu/nvram";
+const BHYVE_NVRAM_DIR: &str = "/var/lib/libvirt/bhyve/nvram";
 
 pub fn plan_firmware_switch(
     domain: &Domain,
@@ -165,6 +203,10 @@ pub fn plan_firmware_switch(
     let current = domain.firmware();
     if current == target {
         return Ok(FirmwarePlan::default());
+    }
+    let bhyve = caps.driver == Driver::Bhyve;
+    if bhyve && target == Firmware::Bios {
+        return Err(PlanError::NoBiosOnBhyve);
     }
     if let Firmware::Uefi { secure_boot } = target {
         if !caps.uefi {
@@ -189,12 +231,14 @@ pub fn plan_firmware_switch(
                 plan.changes.push(Change::Loader { path: path.clone() });
             }
             if let Some(template) = &caps.efi_vars_template {
+                let dir = if bhyve { BHYVE_NVRAM_DIR } else { NVRAM_DIR };
                 plan.changes.push(Change::Nvram {
-                    vars: format!("{NVRAM_DIR}/{}_VARS.fd", domain.name()),
+                    vars: format!("{dir}/{}_VARS.fd", domain.name()),
                     template: template.clone(),
                 });
             }
-            if !domain.is_q35() {
+            // bhyve has one machine type and no IDE.
+            if !bhyve && !domain.is_q35() {
                 if let Some(from) = domain.machine() {
                     plan.changes.push(Change::MachineType {
                         from: from.to_owned(),
@@ -214,7 +258,10 @@ pub fn plan_firmware_switch(
             if has_installed_disk {
                 plan.warnings.push(Warning::GuestMayNeedGpt);
             }
-            plan.snapshot_first = Some("before-uefi-switch".into());
+            // libvirt's bhyve driver has no snapshots.
+            if !bhyve {
+                plan.snapshot_first = Some("before-uefi-switch".into());
+            }
         }
         (Firmware::Uefi { .. }, Firmware::Bios) => {
             plan.warnings.push(Warning::GuestMayNotBootWithBios);

@@ -1,3 +1,4 @@
+use vo_core::connection::Driver;
 use vo_core::firmware::{Change, FirmwareCaps, PlanError, Warning, plan_firmware_switch};
 use vo_model::{DiskBus, Domain, Firmware};
 
@@ -12,6 +13,7 @@ fn caps() -> FirmwareCaps {
         efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
         efi_vars_template: Some("/usr/share/edk2/x64/OVMF_VARS.4m.fd".into()),
         kvm: true,
+        driver: vo_core::connection::Driver::Qemu,
     }
 }
 
@@ -158,6 +160,7 @@ fn caps_from_a_modern_hosts_domain_capabilities() {
             efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
             efi_vars_template: Some("/usr/share/edk2/x64/OVMF_VARS.4m.fd".into()),
             kvm: true,
+            driver: vo_core::connection::Driver::Qemu,
         }
     );
 }
@@ -172,4 +175,80 @@ fn caps_from_a_host_without_ovmf() {
     assert!(!caps.secure_boot);
     assert_eq!(caps.q35_machine, "pc-q35-8.2");
     assert_eq!(caps.efi_code, None);
+}
+
+const BHYVE_UEFI: &str = include_str!("../../vo-model/tests/fixtures/bhyve-uefi.xml");
+const BHYVE_BHYVELOAD: &str = include_str!("../../vo-model/tests/fixtures/bhyve-bhyveload.xml");
+
+fn bhyve_caps() -> FirmwareCaps {
+    FirmwareCaps::from_domcaps_xml(include_str!("fixtures/domcaps-bhyve.xml")).unwrap()
+}
+
+#[test]
+fn bhyve_domcaps_are_recognised() {
+    let bhyve = bhyve_caps();
+    assert_eq!(bhyve.driver, Driver::Bhyve);
+    assert!(bhyve.uefi);
+    assert!(!bhyve.secure_boot, "bhyve's UEFI has no Secure Boot build");
+    // What libvirt's autoselection picks, and the template it copies.
+    assert_eq!(
+        bhyve.efi_code.as_deref(),
+        Some("/usr/local/share/uefi-firmware/BHYVE_UEFI.fd")
+    );
+    assert_eq!(
+        bhyve.efi_vars_template.as_deref(),
+        Some("/usr/local/share/uefi-firmware/BHYVE_UEFI_VARS.fd")
+    );
+    assert_eq!(bhyve.domain_type(), "bhyve");
+    assert_eq!(caps().driver, Driver::Qemu);
+    assert_eq!(caps().domain_type(), "kvm");
+}
+
+#[test]
+fn bhyveload_to_uefi_on_bhyve() {
+    let mut d = Domain::parse(BHYVE_BHYVELOAD).unwrap();
+    assert_eq!(d.firmware(), Firmware::Bios);
+    let plan =
+        plan_firmware_switch(&d, Firmware::Uefi { secure_boot: false }, &bhyve_caps()).unwrap();
+    assert_eq!(
+        plan.changes,
+        vec![
+            Change::Firmware {
+                from: Firmware::Bios,
+                to: Firmware::Uefi { secure_boot: false }
+            },
+            Change::Loader {
+                path: "/usr/local/share/uefi-firmware/BHYVE_UEFI.fd".into()
+            },
+            Change::Nvram {
+                vars: "/var/lib/libvirt/bhyve/nvram/fbsd_VARS.fd".into(),
+                template: "/usr/local/share/uefi-firmware/BHYVE_UEFI_VARS.fd".into(),
+            },
+        ],
+        "bhyve has no machine types or IDE to change"
+    );
+    // libvirt's bhyve driver has no snapshots to take first.
+    assert_eq!(plan.snapshot_first, None);
+    plan.apply(&mut d).unwrap();
+    assert_eq!(d.firmware(), Firmware::Uefi { secure_boot: false });
+    let xml = d.to_xml();
+    assert!(
+        !xml.contains("bhyveload"),
+        "the bhyveload loader goes: {xml}"
+    );
+    assert!(!xml.contains("bootloader_args"));
+}
+
+#[test]
+fn bhyve_refuses_secure_boot_and_bios() {
+    let d = Domain::parse(BHYVE_UEFI).unwrap();
+    assert_eq!(
+        plan_firmware_switch(&d, Firmware::Uefi { secure_boot: true }, &bhyve_caps()),
+        Err(PlanError::SecureBootUnavailable)
+    );
+    // Without UEFI bhyve has no graphics and needs a per-OS loader
+    // (bhyveload, grub-bhyve), so there is no plain "BIOS" to switch to.
+    let err = plan_firmware_switch(&d, Firmware::Bios, &bhyve_caps()).unwrap_err();
+    assert_eq!(err, PlanError::NoBiosOnBhyve);
+    assert!(err.to_string().contains("bhyve"));
 }
