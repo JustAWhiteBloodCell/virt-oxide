@@ -63,12 +63,18 @@ pub struct FakeHypervisor {
 
 impl FakeHypervisor {
     pub fn new(uri: impl Into<String>) -> Self {
-        Self { uri: uri.into(), domains: BTreeMap::new() }
+        Self {
+            uri: uri.into(),
+            domains: BTreeMap::new(),
+        }
     }
 
     /// Builder for fixtures: adds a domain in the given state.
     pub fn with_domain(mut self, xml: &str, state: PowerState) -> Self {
-        let name = Domain::parse(xml).expect("fixture XML must parse").name().to_owned();
+        let name = Domain::parse(xml)
+            .expect("fixture XML must parse")
+            .name()
+            .to_owned();
         self.domains.insert(name, (xml.to_owned(), state));
         self
     }
@@ -100,7 +106,9 @@ impl Hypervisor for FakeHypervisor {
             .iter()
             .map(|(name, (xml, state))| DomainInfo {
                 name: name.clone(),
-                uuid: Domain::parse(xml).ok().and_then(|d| d.uuid().map(str::to_owned)),
+                uuid: Domain::parse(xml)
+                    .ok()
+                    .and_then(|d| d.uuid().map(str::to_owned)),
                 state: *state,
             })
             .collect())
@@ -116,8 +124,12 @@ impl Hypervisor for FakeHypervisor {
 
     fn define_xml(&mut self, xml: &str) -> Result<()> {
         let domain = Domain::parse(xml).map_err(|e| HypervisorError::InvalidXml(e.to_string()))?;
-        let state = self.domains.get(domain.name()).map_or(PowerState::ShutOff, |(_, s)| *s);
-        self.domains.insert(domain.name().to_owned(), (xml.to_owned(), state));
+        let state = self
+            .domains
+            .get(domain.name())
+            .map_or(PowerState::ShutOff, |(_, s)| *s);
+        self.domains
+            .insert(domain.name().to_owned(), (xml.to_owned(), state));
         Ok(())
     }
 

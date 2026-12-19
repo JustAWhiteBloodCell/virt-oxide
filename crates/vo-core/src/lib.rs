@@ -2,4 +2,5 @@
 //! No GUI dependency: everything here is tested with plain `cargo test`.
 
 pub mod firmware;
+pub mod library;
 pub mod summary;

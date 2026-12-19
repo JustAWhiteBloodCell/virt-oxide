@@ -1,4 +1,4 @@
-use vo_core::summary::{device_rows, VmSummary};
+use vo_core::summary::{VmSummary, device_rows};
 use vo_model::{Domain, PowerState};
 
 const ARCH_BIOS: &str = include_str!("../../vo-model/tests/fixtures/arch-gpu-bios.xml");
@@ -6,7 +6,10 @@ const ARCH_BIOS: &str = include_str!("../../vo-model/tests/fixtures/arch-gpu-bio
 #[test]
 fn device_rows_read_like_vmware_summary() {
     let d = Domain::parse(ARCH_BIOS).unwrap();
-    let rows: Vec<String> = device_rows(&d).into_iter().map(|(k, v)| format!("{k}: {v}")).collect();
+    let rows: Vec<String> = device_rows(&d)
+        .into_iter()
+        .map(|(k, v)| format!("{k}: {v}"))
+        .collect();
     insta::assert_snapshot!(rows.join("\n"));
 }
 

@@ -4,9 +4,12 @@ description = "View models, defaults and change planning for virt-oxide"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [dependencies]
 vo-model.workspace = true
+vo-libvirt = { workspace = true, default-features = false }
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -9,7 +9,10 @@ fn reads_identity_and_resources() {
     let d = Domain::parse(ARCH_BIOS).unwrap();
     assert_eq!(d.name(), "arch-gpu");
     assert_eq!(d.uuid(), Some("4b1e0c52-7d1a-4f0e-9a51-2c6f0d9b9c2a"));
-    assert_eq!(d.description(), Some("Arch with a passed-through RX 7800 XT"));
+    assert_eq!(
+        d.description(),
+        Some("Arch with a passed-through RX 7800 XT")
+    );
     assert_eq!(d.memory_kib(), 16 * 1024 * 1024);
     assert_eq!(d.vcpus(), 8);
 }
@@ -25,8 +28,14 @@ fn memory_units_are_normalised_to_kib() {
 
 #[test]
 fn reads_machine_type() {
-    assert_eq!(Domain::parse(ARCH_BIOS).unwrap().machine(), Some("pc-i440fx-10.1"));
-    assert_eq!(Domain::parse(WIN11_UEFI).unwrap().machine(), Some("pc-q35-10.1"));
+    assert_eq!(
+        Domain::parse(ARCH_BIOS).unwrap().machine(),
+        Some("pc-i440fx-10.1")
+    );
+    assert_eq!(
+        Domain::parse(WIN11_UEFI).unwrap().machine(),
+        Some("pc-q35-10.1")
+    );
 }
 
 #[test]
@@ -51,7 +60,10 @@ fn lists_disks_with_device_and_bus() {
     assert_eq!(disks[0].device, DiskDevice::Disk);
     assert_eq!(disks[0].bus, DiskBus::Virtio);
     assert_eq!(disks[0].target, "vda");
-    assert_eq!(disks[0].source.as_deref(), Some("/var/lib/libvirt/images/arch-gpu.qcow2"));
+    assert_eq!(
+        disks[0].source.as_deref(),
+        Some("/var/lib/libvirt/images/arch-gpu.qcow2")
+    );
     assert_eq!(disks[1].device, DiskDevice::Cdrom);
     assert_eq!(disks[1].bus, DiskBus::Ide);
     assert_eq!(disks[1].target, "hdc");
@@ -65,7 +77,10 @@ fn round_trip_keeps_everything_we_do_not_model() {
     let xml = again.to_xml();
     assert!(xml.contains("name=opt/custom,string=keep-me"), "{xml}");
     assert!(xml.contains("host-passthrough"), "{xml}");
-    assert!(xml.contains("http://libvirt.org/schemas/domain/qemu/1.0"), "{xml}");
+    assert!(
+        xml.contains("http://libvirt.org/schemas/domain/qemu/1.0"),
+        "{xml}"
+    );
 }
 
 #[test]
@@ -76,7 +91,10 @@ fn setters_change_only_their_target() {
     assert_eq!(d.machine(), Some("pc-q35-10.1"));
     let disks = d.disks();
     assert_eq!(disks[1].bus, DiskBus::Sata);
-    assert_eq!(disks[1].target, "sdc", "target renamed to the new bus prefix");
+    assert_eq!(
+        disks[1].target, "sdc",
+        "target renamed to the new bus prefix"
+    );
     assert_eq!(disks[0].bus, DiskBus::Virtio);
     assert!(d.to_xml().contains("keep-me"));
 }
@@ -88,7 +106,10 @@ fn set_firmware_uses_libvirt_autoselection() {
     assert_eq!(d.firmware(), Firmware::Uefi { secure_boot: true });
     let xml = d.to_xml();
     assert!(xml.contains("firmware=\"efi\""), "{xml}");
-    assert!(!xml.contains("OVMF_CODE.fd"), "hard-coded loader removed: {xml}");
+    assert!(
+        !xml.contains("OVMF_CODE.fd"),
+        "hard-coded loader removed: {xml}"
+    );
     assert!(!xml.contains("<nvram"), "stale nvram path removed: {xml}");
 
     d.set_firmware(Firmware::Bios);
@@ -98,7 +119,23 @@ fn set_firmware_uses_libvirt_autoselection() {
 
 #[test]
 fn rejects_non_domain_xml() {
-    assert!(matches!(Domain::parse("<network/>"), Err(ModelError::NotADomain(_))));
+    assert!(matches!(
+        Domain::parse("<network/>"),
+        Err(ModelError::NotADomain(_))
+    ));
     assert!(matches!(Domain::parse("<domain"), Err(ModelError::Xml(_))));
-    assert!(matches!(Domain::parse("<domain/>"), Err(ModelError::Missing("name"))));
+    assert!(matches!(
+        Domain::parse("<domain/>"),
+        Err(ModelError::Missing("name"))
+    ));
+}
+
+#[test]
+fn lists_pci_passthrough_devices() {
+    let d = Domain::parse(ARCH_BIOS).unwrap();
+    assert_eq!(
+        d.pci_hostdevs(),
+        vec!["0000:03:00.0".to_owned(), "0000:03:00.1".to_owned()]
+    );
+    assert!(Domain::parse(WIN11_UEFI).unwrap().pci_hostdevs().is_empty());
 }

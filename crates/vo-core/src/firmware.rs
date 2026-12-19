@@ -20,11 +20,26 @@ pub struct FirmwareCaps {
 /// One concrete change, in the order it is shown and applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    Firmware { from: Firmware, to: Firmware },
-    Loader { path: String },
-    Nvram { vars: String, template: String },
-    MachineType { from: String, to: String },
-    DiskBus { target: String, from: DiskBus, to: DiskBus },
+    Firmware {
+        from: Firmware,
+        to: Firmware,
+    },
+    Loader {
+        path: String,
+    },
+    Nvram {
+        vars: String,
+        template: String,
+    },
+    MachineType {
+        from: String,
+        to: String,
+    },
+    DiskBus {
+        target: String,
+        from: DiskBus,
+        to: DiskBus,
+    },
 }
 
 /// Something the user should know before clicking OK.
@@ -88,7 +103,10 @@ pub fn plan_firmware_switch(
     }
 
     let mut plan = FirmwarePlan {
-        changes: vec![Change::Firmware { from: current, to: target }],
+        changes: vec![Change::Firmware {
+            from: current,
+            to: target,
+        }],
         ..Default::default()
     };
 
@@ -162,9 +180,10 @@ impl FirmwarePlan {
             .map(|c| match c {
                 Change::Firmware { from, to } => ("Firmware", format!("{from} → {to}")),
                 Change::Loader { path } => ("Loader", format!("{path} (read-only, pflash)")),
-                Change::Nvram { vars, template } => {
-                    ("NVRAM", format!("create {vars} from {}", file_name(template)))
-                }
+                Change::Nvram { vars, template } => (
+                    "NVRAM",
+                    format!("create {vars} from {}", file_name(template)),
+                ),
                 Change::MachineType { from, to } => {
                     ("Machine type", format!("{from} → {to} (UEFI needs q35)"))
                 }
@@ -174,7 +193,10 @@ impl FirmwarePlan {
             })
             .collect();
         if let Some(name) = &self.snapshot_first {
-            rows.push(("Snapshot", format!("\"{name}\" taken first, so you can roll back")));
+            rows.push((
+                "Snapshot",
+                format!("\"{name}\" taken first, so you can roll back"),
+            ));
         }
         rows
     }

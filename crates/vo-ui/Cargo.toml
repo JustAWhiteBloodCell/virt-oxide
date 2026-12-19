@@ -1,0 +1,18 @@
+[package]
+name = "vo-ui"
+description = "GPUI views for virt-oxide"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+gpui.workspace = true
+vo-model.workspace = true
+vo-core.workspace = true
+vo-libvirt = { workspace = true, default-features = false }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+vo-snap.workspace = true

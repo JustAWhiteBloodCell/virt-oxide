@@ -46,6 +46,10 @@ pub fn device_rows(domain: &Domain) -> Vec<(String, String)> {
         };
         rows.push((label, source));
     }
+    let pci = domain.pci_hostdevs();
+    if !pci.is_empty() {
+        rows.push(("PCI passthrough".to_owned(), pci.join(", ")));
+    }
     rows.push(("Firmware".to_owned(), domain.firmware().to_string()));
     if let Some(machine) = domain.machine() {
         rows.push(("Machine".to_owned(), machine.to_owned()));
@@ -55,7 +59,7 @@ pub fn device_rows(domain: &Domain) -> Vec<(String, String)> {
 
 fn format_kib(kib: u64) -> String {
     const GIB: u64 = 1024 * 1024;
-    if kib >= GIB && kib % GIB == 0 {
+    if kib >= GIB && kib.is_multiple_of(GIB) {
         format!("{} GiB", kib / GIB)
     } else if kib >= GIB {
         format!("{:.1} GiB", kib as f64 / GIB as f64)

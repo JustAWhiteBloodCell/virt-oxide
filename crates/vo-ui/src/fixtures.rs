@@ -1,0 +1,63 @@
+//! Demo data matching the mockups. Used by screenshot tests, the gallery,
+//! and `virt-oxide --demo`.
+
+use vo_core::firmware::FirmwareCaps;
+use vo_core::library::{HostKind, HostNode};
+use vo_libvirt::FakeHypervisor;
+use vo_model::{Domain, PowerState};
+
+pub const ARCH_GPU_XML: &str = include_str!("../../vo-model/tests/fixtures/arch-gpu-bios.xml");
+pub const WIN11_XML: &str = include_str!("../../vo-model/tests/fixtures/win11-uefi.xml");
+
+/// A small but valid domain, for library rows we never open.
+pub fn minimal_domain(name: &str) -> String {
+    format!(
+        "<domain type='kvm'><name>{name}</name><memory unit='GiB'>2</memory><vcpu>2</vcpu>\
+         <os><type arch='x86_64' machine='pc-q35-10.1'>hvm</type></os></domain>"
+    )
+}
+
+pub fn local_system() -> FakeHypervisor {
+    FakeHypervisor::new("qemu:///system")
+        .with_domain(WIN11_XML, PowerState::Running)
+        .with_domain(ARCH_GPU_XML, PowerState::ShutOff)
+        .with_domain(&minimal_domain("fedora-41"), PowerState::Paused)
+        .with_domain(&minimal_domain("debian-13-build"), PowerState::ShutOff)
+}
+
+pub fn local_session() -> FakeHypervisor {
+    FakeHypervisor::new("qemu:///session")
+        .with_domain(&minimal_domain("scratch-alpine"), PowerState::ShutOff)
+}
+
+pub fn homelab() -> FakeHypervisor {
+    FakeHypervisor::new("qemu+ssh://will@homelab.lan/system")
+        .with_domain(&minimal_domain("truenas"), PowerState::Running)
+        .with_domain(&minimal_domain("k3s-node-1"), PowerState::Running)
+        .with_domain(&minimal_domain("k3s-node-2"), PowerState::Running)
+}
+
+/// The four hosts shown in the main-window mockup.
+pub fn demo_hosts() -> Vec<HostNode> {
+    vec![
+        HostNode::from_hypervisor("This computer", HostKind::System, &local_system()).unwrap(),
+        HostNode::from_hypervisor("This computer", HostKind::Session, &local_session()).unwrap(),
+        HostNode::from_hypervisor("homelab", HostKind::Ssh, &homelab()).unwrap(),
+        HostNode::offline("nas-box", HostKind::Ssh),
+    ]
+}
+
+pub fn arch_gpu() -> Domain {
+    Domain::parse(ARCH_GPU_XML).unwrap()
+}
+
+/// What a current Arch or Fedora host with edk2-ovmf reports.
+pub fn modern_caps() -> FirmwareCaps {
+    FirmwareCaps {
+        uefi: true,
+        secure_boot: true,
+        q35_machine: "pc-q35-10.1".into(),
+        efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
+        efi_vars_template: Some("/usr/share/edk2/x64/OVMF_VARS.4m.fd".into()),
+    }
+}

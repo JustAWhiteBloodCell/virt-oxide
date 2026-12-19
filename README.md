@@ -1,0 +1,63 @@
+# virt-oxide
+
+A libvirt manager in Rust that feels like VMware Workstation: library of hosts
+and VMs on the left, a tab per VM, and settings that do the plumbing for you
+(BIOS to UEFI, GPU passthrough, render nodes) instead of sending you to XML.
+
+Status: **GPUI spike.** The main window and the Firmware settings page render
+from demo data, and the firmware planner, XML model and libvirt layer are real
+and tested.
+
+## Build and run
+
+Needs Rust 1.100+ (pinned in `rust-toolchain.toml`) and, on Debian/Ubuntu:
+
+```sh
+sudo apt install libvirt-dev pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev \
+  libwayland-dev libvulkan-dev mesa-vulkan-drivers libfontconfig-dev
+```
+
+```sh
+cargo run -p virt-oxide                         # demo hosts from the mockups
+cargo run -p virt-oxide -- --uri qemu:///system # list your real VMs
+```
+
+## Crates
+
+| Crate | Purpose |
+| --- | --- |
+| `vo-model` | Typed, lossless view over domain XML. Unknown settings survive a round trip. |
+| `vo-core` | View models and change planners (BIOS to UEFI, Summary rows, Library). No GUI. |
+| `vo-libvirt` | `Hypervisor` trait, libvirt backend (`virt` crate) and an in-memory fake. |
+| `vo-snap` | Screenshot tests for GPUI views. |
+| `vo-ui` | GPUI views. |
+| `virt-oxide` | The binary. |
+
+## Tests: TDD and mockup-driven development
+
+```sh
+cargo test --workspace
+```
+
+- Logic is tested with plain unit tests and [insta](https://insta.rs) snapshots.
+- `vo-libvirt`'s contract test runs against both the fake and libvirt's
+  built-in `test:///default` driver (no daemon, no root).
+- Every view has screenshot tests in `crates/vo-ui/tests/`. They render with
+  GPUI's headless renderer on Mesa's lavapipe (software Vulkan), so they need no
+  display or GPU and give the same pixels on every machine.
+
+Adding a screen:
+
+1. Pick an artboard from the mockups and write its state as a fixture.
+2. Write a screenshot test with `vo_snap::assert_snapshot!`. It fails with
+   "no approved snapshot" and writes `<name>.new.png`.
+3. Build the view until the `.new.png` matches the mockup.
+4. Accept it with `UPDATE_SNAPSHOTS=1 cargo test -p vo-ui` and commit the PNG.
+
+When a view changes by accident, the test fails and writes `<name>.new.png`
+and `<name>.diff.png` (changed pixels in red) next to the baseline.
+
+## Licence
+
+GPL-3.0-or-later. Bundled fonts (Inter, JetBrains Mono) are under the SIL Open
+Font License; see `assets/fonts/`.

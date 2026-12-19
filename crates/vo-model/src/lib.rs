@@ -192,8 +192,14 @@ impl Domain {
         let Some(mem) = self.root.get_child("memory") else {
             return 0;
         };
-        let value: u64 = text_of(mem).and_then(|t| t.trim().parse().ok()).unwrap_or(0);
-        let unit = mem.attributes.get("unit").map(String::as_str).unwrap_or("KiB");
+        let value: u64 = text_of(mem)
+            .and_then(|t| t.trim().parse().ok())
+            .unwrap_or(0);
+        let unit = mem
+            .attributes
+            .get("unit")
+            .map(String::as_str)
+            .unwrap_or("KiB");
         to_kib(value, unit)
     }
 
@@ -227,7 +233,8 @@ impl Domain {
         };
         let autoselect_efi = os.attributes.get("firmware").is_some_and(|f| f == "efi");
         let loader = os.get_child("loader");
-        let pflash = loader.is_some_and(|l| l.attributes.get("type").is_some_and(|t| t == "pflash"));
+        let pflash =
+            loader.is_some_and(|l| l.attributes.get("type").is_some_and(|t| t == "pflash"));
         if !autoselect_efi && !pflash {
             return Firmware::Bios;
         }
@@ -238,8 +245,11 @@ impl Domain {
                     && f.attributes.get("enabled").is_some_and(|e| e == "yes")
             })
         });
-        let loader_secure = loader.is_some_and(|l| l.attributes.get("secure").is_some_and(|s| s == "yes"));
-        Firmware::Uefi { secure_boot: feature_secure_boot || loader_secure }
+        let loader_secure =
+            loader.is_some_and(|l| l.attributes.get("secure").is_some_and(|s| s == "yes"));
+        Firmware::Uefi {
+            secure_boot: feature_secure_boot || loader_secure,
+        }
     }
 
     /// Switches firmware using libvirt's firmware autoselection.
@@ -292,7 +302,12 @@ impl Domain {
             .filter_map(XMLNode::as_element)
             .filter(|e| e.name == "disk")
             .map(|e| {
-                let device = match e.attributes.get("device").map(String::as_str).unwrap_or("disk") {
+                let device = match e
+                    .attributes
+                    .get("device")
+                    .map(String::as_str)
+                    .unwrap_or("disk")
+                {
                     "disk" => DiskDevice::Disk,
                     "cdrom" => DiskDevice::Cdrom,
                     "floppy" => DiskDevice::Floppy,
@@ -300,9 +315,8 @@ impl Domain {
                     other => DiskDevice::Other(other.to_owned()),
                 };
                 let target = e.get_child("target");
-                let attr = |el: Option<&Element>, k: &str| {
-                    el.and_then(|t| t.attributes.get(k)).cloned()
-                };
+                let attr =
+                    |el: Option<&Element>, k: &str| el.and_then(|t| t.attributes.get(k)).cloned();
                 let source = e.get_child("source").and_then(|s| {
                     ["file", "dev", "name", "volume"]
                         .iter()
@@ -318,6 +332,35 @@ impl Domain {
             .collect()
     }
 
+    /// PCI devices passed through to the guest, as `dddd:bb:ss.f` addresses.
+    pub fn pci_hostdevs(&self) -> Vec<String> {
+        let Some(devices) = self.root.get_child("devices") else {
+            return Vec::new();
+        };
+        devices
+            .children
+            .iter()
+            .filter_map(XMLNode::as_element)
+            .filter(|e| e.name == "hostdev" && e.attributes.get("type").is_some_and(|t| t == "pci"))
+            .filter_map(|e| e.get_child("source")?.get_child("address"))
+            .map(|a| {
+                let hex = |k: &str| {
+                    a.attributes
+                        .get(k)
+                        .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+                        .unwrap_or(0)
+                };
+                format!(
+                    "{:04x}:{:02x}:{:02x}.{:x}",
+                    hex("domain"),
+                    hex("bus"),
+                    hex("slot"),
+                    hex("function")
+                )
+            })
+            .collect()
+    }
+
     /// Moves a disk to another bus and renames its target to match
     /// (`hdc` on IDE becomes `sdc` on SATA). Any `<address>` is dropped so
     /// libvirt assigns one on the new controller.
@@ -326,16 +369,21 @@ impl Domain {
             .root
             .get_mut_child("devices")
             .and_then(|d| {
-                d.children.iter_mut().filter_map(XMLNode::as_mut_element).find(|e| {
-                    e.name == "disk"
-                        && e.get_child("target")
-                            .and_then(|t| t.attributes.get("dev"))
-                            .is_some_and(|d| d == target)
-                })
+                d.children
+                    .iter_mut()
+                    .filter_map(XMLNode::as_mut_element)
+                    .find(|e| {
+                        e.name == "disk"
+                            && e.get_child("target")
+                                .and_then(|t| t.attributes.get("dev"))
+                                .is_some_and(|d| d == target)
+                    })
             })
             .ok_or_else(|| ModelError::NoSuchDisk(target.to_owned()))?;
         remove_children(disk, "address");
-        let t = disk.get_mut_child("target").expect("matched on target above");
+        let t = disk
+            .get_mut_child("target")
+            .expect("matched on target above");
         let new_dev = match (bus.target_prefix(), target.get(2..)) {
             (Some(prefix), Some(suffix)) if target.len() > 2 => format!("{prefix}{suffix}"),
             _ => target.to_owned(),
@@ -346,7 +394,8 @@ impl Domain {
     }
 
     fn path(&self, path: &[&str]) -> Option<&Element> {
-        path.iter().try_fold(&self.root, |el, name| el.get_child(*name))
+        path.iter()
+            .try_fold(&self.root, |el, name| el.get_child(*name))
     }
 
     fn child_text(&self, path: &[&str]) -> Option<&str> {

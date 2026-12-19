@@ -1,0 +1,15 @@
+[package]
+name = "vo-snap"
+description = "Screenshot tests for GPUI views: render headless, compare with approved PNGs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+gpui_renderer_wgpu = { workspace = true, features = ["test-support"] }
+image.workspace = true
+anyhow.workspace = true

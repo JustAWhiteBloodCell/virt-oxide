@@ -1,0 +1,16 @@
+[package]
+name = "virt-oxide"
+description = "A libvirt manager that feels like VMware Workstation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+gpui.workspace = true
+gpui_platform = { workspace = true, features = ["x11", "wayland"] }
+vo-core.workspace = true
+vo-libvirt.workspace = true
+vo-ui.workspace = true
+env_logger.workspace = true

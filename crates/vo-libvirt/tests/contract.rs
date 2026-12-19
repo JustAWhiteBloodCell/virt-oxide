@@ -15,7 +15,10 @@ fn contract(h: &mut dyn Hypervisor, prefix: &str) {
     h.define_xml(&minimal(&name)).unwrap();
 
     let listed = h.list_domains().unwrap();
-    let info = listed.iter().find(|d| d.name == name).expect("defined domain is listed");
+    let info = listed
+        .iter()
+        .find(|d| d.name == name)
+        .expect("defined domain is listed");
     assert_eq!(info.state, PowerState::ShutOff);
 
     let xml = h.domain_xml(&name).unwrap();
@@ -28,7 +31,10 @@ fn contract(h: &mut dyn Hypervisor, prefix: &str) {
     h.destroy(&name).unwrap();
     assert_eq!(h.state(&name).unwrap(), PowerState::ShutOff);
 
-    assert!(matches!(h.domain_xml("does-not-exist"), Err(HypervisorError::NoSuchDomain(_))));
+    assert!(matches!(
+        h.domain_xml("does-not-exist"),
+        Err(HypervisorError::NoSuchDomain(_))
+    ));
     h.undefine(&name).unwrap();
     assert!(h.list_domains().unwrap().iter().all(|d| d.name != name));
 }
@@ -45,6 +51,10 @@ fn libvirt_test_driver_meets_the_contract() {
     assert_eq!(h.uri(), "test:///default");
     // The test driver ships with one running domain called "test".
     let builtin = h.list_domains().unwrap();
-    assert!(builtin.iter().any(|d| d.name == "test" && d.state == PowerState::Running));
+    assert!(
+        builtin
+            .iter()
+            .any(|d| d.name == "test" && d.state == PowerState::Running)
+    );
     contract(&mut h, "real");
 }

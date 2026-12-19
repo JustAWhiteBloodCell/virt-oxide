@@ -20,7 +20,10 @@ unsafe impl Send for LibvirtHypervisor {}
 impl LibvirtHypervisor {
     pub fn open(uri: &str) -> Result<Self> {
         let conn = Connect::open(Some(uri)).map_err(lv)?;
-        Ok(Self { uri: uri.to_owned(), conn })
+        Ok(Self {
+            uri: uri.to_owned(),
+            conn,
+        })
     }
 
     fn lookup(&self, name: &str) -> Result<VirtDomain> {
