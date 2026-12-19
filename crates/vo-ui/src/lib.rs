@@ -20,9 +20,12 @@ actions!(
 /// it never reaches for system fonts that may not be installed.
 pub fn init_components(cx: &mut App) {
     gpui_component::init(cx);
-    let theme = cx.global_mut::<gpui_component::Theme>();
-    theme.font_family = theme::UI_FONT.into();
-    theme.mono_font_family = theme::MONO_FONT.into();
+    // `Theme::update` (not a direct write) also syncs gpui-base's typography,
+    // which is what the text input actually reads.
+    gpui_component::Theme::update(cx, |t| {
+        t.font_family = theme::UI_FONT.into();
+        t.mono_font_family = theme::MONO_FONT.into();
+    });
 }
 
 /// VMware Workstation's shortcuts where they exist.

@@ -100,6 +100,16 @@ impl SnapContext {
         cx.text_system()
             .add_fonts(fonts)
             .expect("bundled fonts load");
+        // gpui-component probes for system fonts at init by resolving family
+        // names, and GPUI panics when a name matches nothing and none of its
+        // hard-coded fallbacks are installed either. A headless text system
+        // has no fonts, so supply one of those fallbacks ("DejaVu Sans").
+        // Views never draw with it: they use the caller's bundled fonts.
+        cx.text_system()
+            .add_fonts(vec![Cow::Borrowed(
+                include_bytes!("../fonts/DejaVuSans.ttf").as_slice(),
+            )])
+            .expect("DejaVu Sans loads");
         Self { cx }
     }
 
