@@ -203,6 +203,21 @@ impl Domain {
         to_kib(value, unit)
     }
 
+    /// Sets both `<memory>` and `<currentMemory>` (no ballooning below max),
+    /// written in KiB like libvirt does.
+    pub fn set_memory_kib(&mut self, kib: u64) {
+        for name in ["memory", "currentMemory"] {
+            let el = child_or_insert(&mut self.root, name);
+            el.attributes.insert("unit".into(), "KiB".into());
+            set_text(el, &kib.to_string());
+        }
+    }
+
+    /// Sets the number of virtual CPUs, keeping `placement` and `cpuset`.
+    pub fn set_vcpus(&mut self, n: u32) {
+        set_text(child_or_insert(&mut self.root, "vcpu"), &n.to_string());
+    }
+
     pub fn vcpus(&self) -> u32 {
         self.child_text(&["vcpu"])
             .and_then(|t| t.trim().parse().ok())
@@ -405,6 +420,11 @@ impl Domain {
 
 fn text_of(el: &Element) -> Option<&str> {
     el.children.iter().find_map(XMLNode::as_text)
+}
+
+fn set_text(el: &mut Element, text: &str) {
+    el.children.retain(|n| n.as_text().is_none());
+    el.children.insert(0, XMLNode::Text(text.to_owned()));
 }
 
 fn child_or_insert<'a>(parent: &'a mut Element, name: &str) -> &'a mut Element {

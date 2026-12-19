@@ -7,6 +7,7 @@ use vo_libvirt::FakeHypervisor;
 use vo_model::{Domain, PowerState};
 
 pub const ARCH_GPU_XML: &str = include_str!("../../vo-model/tests/fixtures/arch-gpu-bios.xml");
+pub const DOMCAPS_XML: &str = include_str!("../../vo-core/tests/fixtures/domcaps-arch-q35.xml");
 pub const WIN11_XML: &str = include_str!("../../vo-model/tests/fixtures/win11-uefi.xml");
 
 /// A small but valid domain, for library rows we never open.
@@ -19,6 +20,7 @@ pub fn minimal_domain(name: &str) -> String {
 
 pub fn local_system() -> FakeHypervisor {
     FakeHypervisor::new("qemu:///system")
+        .with_domcaps(DOMCAPS_XML)
         .with_domain(WIN11_XML, PowerState::Running)
         .with_domain(ARCH_GPU_XML, PowerState::ShutOff)
         .with_domain(&minimal_domain("fedora-41"), PowerState::Paused)
@@ -27,11 +29,13 @@ pub fn local_system() -> FakeHypervisor {
 
 pub fn local_session() -> FakeHypervisor {
     FakeHypervisor::new("qemu:///session")
+        .with_domcaps(DOMCAPS_XML)
         .with_domain(&minimal_domain("scratch-alpine"), PowerState::ShutOff)
 }
 
 pub fn homelab() -> FakeHypervisor {
     FakeHypervisor::new("qemu+ssh://will@homelab.lan/system")
+        .with_domcaps(DOMCAPS_XML)
         .with_domain(&minimal_domain("truenas"), PowerState::Running)
         .with_domain(&minimal_domain("k3s-node-1"), PowerState::Running)
         .with_domain(&minimal_domain("k3s-node-2"), PowerState::Running)

@@ -4,9 +4,14 @@ A libvirt manager in Rust that feels like VMware Workstation: library of hosts
 and VMs on the left, a tab per VM, and settings that do the plumbing for you
 (BIOS to UEFI, GPU passthrough, render nodes) instead of sending you to XML.
 
-Status: **GPUI spike.** The main window and the Firmware settings page render
-from demo data, and the firmware planner, XML model and libvirt layer are real
-and tested.
+Status: **Daily driver, in progress.** Each host has its own worker thread
+that owns the libvirt connection, so the UI never blocks on libvirt. Opening a
+VM tab reads its real definition, the library follows power state (polled
+every 2 s, so `virsh` changes show up), and power on, pause/resume, shut down
+and power off work from the toolbar, the Summary page and VMware's shortcuts.
+VM Settings (Ctrl+D) edits memory, processors and firmware against the host's
+real capabilities, takes a snapshot before a firmware switch, and saves
+through the host's worker.
 
 ## Build and run
 
@@ -18,9 +23,19 @@ sudo apt install libvirt-dev pkg-config clang libxkbcommon-dev libxkbcommon-x11-
 ```
 
 ```sh
-cargo run -p virt-oxide                         # demo hosts from the mockups
-cargo run -p virt-oxide -- --uri qemu:///system # list your real VMs
+cargo run -p virt-oxide                         # demo hosts from the mockups (in memory)
+cargo run -p virt-oxide -- --uri qemu:///system # your real VMs
+cargo run -p virt-oxide -- --uri qemu:///system --uri qemu+ssh://you@homelab/system
 ```
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+B | Power on |
+| Ctrl+D | VM Settings |
+| Ctrl+E | Shut down (ACPI) |
+| Ctrl+Alt+E | Power off (pull the plug) |
+| Ctrl+Shift+P | Pause / resume |
+| Ctrl+W | Close tab |
 
 ## Crates
 

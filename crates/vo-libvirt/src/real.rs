@@ -74,7 +74,9 @@ impl Hypervisor for LibvirtHypervisor {
     }
 
     fn domain_xml(&self, name: &str) -> Result<String> {
-        self.lookup(name)?.xml_desc(0).map_err(lv)
+        self.lookup(name)?
+            .xml_desc(virt::sys::VIR_DOMAIN_XML_INACTIVE)
+            .map_err(lv)
     }
 
     fn state(&self, name: &str) -> Result<PowerState> {
@@ -86,7 +88,16 @@ impl Hypervisor for LibvirtHypervisor {
     }
 
     fn undefine(&mut self, name: &str) -> Result<()> {
-        self.lookup(name)?.undefine().map_err(lv)
+        // Drop snapshot and managed-save metadata (libvirt refuses otherwise)
+        // but keep the NVRAM file, so nothing on disk is deleted.
+        // Drivers without NVRAM support (bhyve, the test driver) reject
+        // KEEP_NVRAM, so retry without it; that never deletes NVRAM either.
+        let flags = virt::sys::VIR_DOMAIN_UNDEFINE_SNAPSHOTS_METADATA
+            | virt::sys::VIR_DOMAIN_UNDEFINE_MANAGED_SAVE;
+        let dom = self.lookup(name)?;
+        dom.undefine_flags(flags | virt::sys::VIR_DOMAIN_UNDEFINE_KEEP_NVRAM)
+            .or_else(|_| dom.undefine_flags(flags))
+            .map_err(lv)
     }
 
     fn start(&mut self, name: &str) -> Result<()> {
@@ -108,4 +119,46 @@ impl Hypervisor for LibvirtHypervisor {
     fn resume(&mut self, name: &str) -> Result<()> {
         self.lookup(name)?.resume().map(|_| ()).map_err(lv)
     }
+
+    fn domain_capabilities(&self) -> Result<String> {
+        self.conn
+            .domain_capabilities(None, Some("x86_64"), Some("q35"), Some("kvm"), 0)
+            .map_err(lv)
+    }
+
+    fn create_snapshot(&mut self, name: &str, snapshot: &str, description: &str) -> Result<()> {
+        let xml = format!(
+            "<domainsnapshot><name>{}</name><description>{}</description></domainsnapshot>",
+            xml_escape(snapshot),
+            xml_escape(description)
+        );
+        self.lookup(name)?
+            .create_snapshot_xml(&xml, 0)
+            .map(|_| ())
+            .map_err(lv)
+    }
+
+    fn snapshot_names(&self, name: &str) -> Result<Vec<String>> {
+        let dom = self.lookup(name)?;
+        let snaps = dom.list_all_snapshots(0).map_err(lv)?;
+        let mut out = Vec::new();
+        for s in snaps {
+            let xml = s.xml_desc(0).map_err(lv)?;
+            let created = xml
+                .split("<creationTime>")
+                .nth(1)
+                .and_then(|r| r.split('<').next())
+                .and_then(|t| t.trim().parse::<i64>().ok())
+                .unwrap_or(0);
+            out.push((created, s.name().map_err(lv)?));
+        }
+        out.sort();
+        Ok(out.into_iter().map(|(_, n)| n).collect())
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }

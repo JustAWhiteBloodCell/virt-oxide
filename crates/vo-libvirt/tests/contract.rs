@@ -40,6 +40,16 @@ fn contract(h: &mut dyn Hypervisor, prefix: &str) {
         h.domain_xml("does-not-exist"),
         Err(HypervisorError::NoSuchDomain(_))
     ));
+    assert_eq!(h.snapshot_names(&name).unwrap(), Vec::<String>::new());
+    h.create_snapshot(&name, "before-uefi-switch", "taken by virt-oxide")
+        .unwrap();
+    h.create_snapshot(&name, "second", "").unwrap();
+    assert_eq!(
+        h.snapshot_names(&name).unwrap(),
+        ["before-uefi-switch", "second"]
+    );
+    assert!(h.create_snapshot(&name, "second", "").is_err());
+
     h.undefine(&name).unwrap();
     assert!(h.list_domains().unwrap().iter().all(|d| d.name != name));
 }

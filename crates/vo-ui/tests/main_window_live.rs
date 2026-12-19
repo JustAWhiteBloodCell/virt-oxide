@@ -293,3 +293,76 @@ fn main_window_win11_running() {
     });
     assert_snapshot!("main_window_win11_running", image);
 }
+
+#[gpui::test]
+fn ctrl_d_opens_settings_and_ok_saves_through_the_host(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx);
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Caps(Some(fixtures::modern_caps())), cx)
+    });
+    sent.take();
+    cx.simulate_keystrokes("ctrl-d");
+    let dialog = view
+        .read_with(cx, |w, _| w.settings_dialog())
+        .expect("settings open");
+    dialog.update(cx, |d, cx| {
+        d.set_vcpus(4, cx);
+        d.select(vo_model::Firmware::Uefi { secure_boot: false }, cx);
+    });
+    cx.run_until_parked();
+    let ok = cx.debug_bounds("settings-ok").expect("OK drawn");
+    cx.simulate_click(ok.center(), Modifiers::none());
+    let cmds = sent.take();
+    let [
+        HostCommand::Define {
+            xml,
+            snapshot_first,
+        },
+    ] = cmds.as_slice()
+    else {
+        panic!("expected one Define, got {cmds:?}")
+    };
+    assert_eq!(vo_model::Domain::parse(xml).unwrap().vcpus(), 4);
+    assert_eq!(snapshot_first.as_deref(), Some("before-uefi-switch"));
+    assert!(
+        view.read_with(cx, |w, _| w.settings_dialog().is_none()),
+        "closed after OK"
+    );
+}
+
+#[gpui::test]
+fn summary_link_opens_settings_and_cancel_closes_it(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx);
+    sent.take();
+    cx.run_until_parked();
+    let link = cx
+        .debug_bounds("summary-edit-settings")
+        .expect("link drawn");
+    cx.simulate_click(link.center(), Modifiers::none());
+    assert!(view.read_with(cx, |w, _| w.settings_dialog().is_some()));
+    let cancel = cx.debug_bounds("settings-cancel").expect("Cancel drawn");
+    cx.simulate_click(cancel.center(), Modifiers::none());
+    assert!(view.read_with(cx, |w, _| w.settings_dialog().is_none()));
+    assert_eq!(sent.take(), vec![]);
+}
+
+#[gpui::test]
+fn connecting_asks_the_host_for_its_capabilities(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| w.apply(0, HostEvent::Connected, cx));
+    assert_eq!(sent.take(), vec![HostCommand::FetchCaps]);
+}
+
+#[test]
+fn main_window_settings_open() {
+    let mut s = snap();
+    let image = s.render_view(size(px(1280.), px(800.)), |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("arch-gpu", fixtures::ARCH_GPU_XML, cx);
+        w.open_settings(cx);
+        w
+    });
+    assert_snapshot!("main_window_settings_open", image);
+}

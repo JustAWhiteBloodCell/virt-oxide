@@ -17,6 +17,71 @@ pub struct FirmwareCaps {
     pub efi_vars_template: Option<String>,
 }
 
+impl FirmwareCaps {
+    /// For a host that couldn't report its capabilities: BIOS only.
+    pub fn unknown() -> Self {
+        Self {
+            uefi: false,
+            secure_boot: false,
+            q35_machine: "q35".into(),
+            efi_code: None,
+            efi_vars_template: None,
+        }
+    }
+
+    /// Reads `virConnectGetDomainCapabilities` output (asked for machine
+    /// `q35`, so `<machine>` is the host's newest q35 type).
+    pub fn from_domcaps_xml(xml: &str) -> Result<Self, ModelError> {
+        use xmltree::{Element, XMLNode};
+        let root = Element::parse(xml.as_bytes()).map_err(|e| ModelError::Xml(e.to_string()))?;
+        let text = |e: &Element| {
+            e.children
+                .iter()
+                .find_map(XMLNode::as_text)
+                .map(|t| t.trim().to_owned())
+        };
+        let values = |e: &Element| -> Vec<String> {
+            e.children
+                .iter()
+                .filter_map(XMLNode::as_element)
+                .filter(|c| c.name == "value")
+                .filter_map(text)
+                .collect()
+        };
+        let enum_values = |parent: Option<&Element>, name: &str| -> Vec<String> {
+            parent
+                .into_iter()
+                .flat_map(|p| p.children.iter().filter_map(XMLNode::as_element))
+                .find(|c| c.name == "enum" && c.attributes.get("name").is_some_and(|n| n == name))
+                .map(values)
+                .unwrap_or_default()
+        };
+        let os = root.get_child("os");
+        let loader = os.and_then(|o| o.get_child("loader"));
+        let loaders = loader.map(values).unwrap_or_default();
+        let efi_code = loaders
+            .iter()
+            .find(|p| !p.contains("secboot") && !p.contains(".ms."))
+            .or_else(|| loaders.first())
+            .cloned();
+        let uefi = enum_values(os, "firmware").iter().any(|v| v == "efi") || efi_code.is_some();
+        let secure_boot = uefi && enum_values(loader, "secure").iter().any(|v| v == "yes");
+        let efi_vars_template = efi_code
+            .as_ref()
+            .map(|c| c.replace("OVMF_CODE", "OVMF_VARS"));
+        Ok(Self {
+            uefi,
+            secure_boot,
+            q35_machine: root
+                .get_child("machine")
+                .and_then(text)
+                .unwrap_or_else(|| "q35".into()),
+            efi_code,
+            efi_vars_template,
+        })
+    }
+}
+
 /// One concrete change, in the order it is shown and applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {

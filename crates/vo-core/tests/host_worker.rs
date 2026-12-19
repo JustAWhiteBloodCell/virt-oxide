@@ -167,6 +167,15 @@ fn polling_picks_up_changes_made_outside_virt_oxide() {
         fn resume(&mut self, n: &str) -> vo_libvirt::Result<()> {
             self.0.lock().unwrap().resume(n)
         }
+        fn domain_capabilities(&self) -> vo_libvirt::Result<String> {
+            self.0.lock().unwrap().domain_capabilities()
+        }
+        fn create_snapshot(&mut self, n: &str, s: &str, d: &str) -> vo_libvirt::Result<()> {
+            self.0.lock().unwrap().create_snapshot(n, s, d)
+        }
+        fn snapshot_names(&self, n: &str) -> vo_libvirt::Result<Vec<String>> {
+            self.0.lock().unwrap().snapshot_names(n)
+        }
     }
     let shared = Arc::new(Mutex::new(fake()));
     let outside = shared.clone();
@@ -246,4 +255,151 @@ fn works_against_libvirt_test_driver() {
         next(&rx),
         HostEvent::Domains(vec![vm("test", PowerState::ShutOff, false)])
     );
+}
+
+#[test]
+fn define_saves_the_new_xml_and_sends_back_what_the_host_stored() {
+    let (w, rx) = spawn(fake());
+    next(&rx);
+    next(&rx);
+    let mut d = vo_model::Domain::parse(ARCH_BIOS).unwrap();
+    d.set_vcpus(4);
+    w.send(HostCommand::define(d.to_xml()));
+    let HostEvent::Xml { name, xml } = next(&rx) else {
+        panic!("expected the stored XML")
+    };
+    assert_eq!(name, "arch-gpu");
+    assert_eq!(vo_model::Domain::parse(&xml).unwrap().vcpus(), 4);
+    w.send(HostCommand::define("<domain><oops/></domain>".into()));
+    assert!(matches!(
+        next(&rx),
+        HostEvent::Failed {
+            action: "save the settings of",
+            ..
+        }
+    ));
+}
+
+#[cfg(feature = "libvirt")]
+#[test]
+fn define_round_trips_through_libvirt_test_driver() {
+    let (tx, rx) = mpsc::channel();
+    let w = HostWorker::spawn(
+        || {
+            vo_libvirt::LibvirtHypervisor::open("test:///default")
+                .map(|h| Box::new(h) as Box<dyn Hypervisor>)
+        },
+        None,
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::FetchXml("test".into()));
+    let HostEvent::Xml { xml, .. } = next(&rx) else {
+        panic!("expected xml")
+    };
+    let mut d = vo_model::Domain::parse(&xml).unwrap();
+    d.set_memory_kib(2 * 1024 * 1024);
+    d.set_vcpus(1);
+    w.send(HostCommand::define(d.to_xml()));
+    let HostEvent::Xml { xml, .. } = next(&rx) else {
+        panic!("expected xml")
+    };
+    let stored = vo_model::Domain::parse(&xml).unwrap();
+    assert_eq!(stored.vcpus(), 1);
+}
+
+#[test]
+fn define_takes_the_requested_snapshot_first_with_a_unique_name() {
+    use std::sync::{Arc, Mutex};
+    let shared = Arc::new(Mutex::new(fake()));
+    let probe = shared.clone();
+    struct S(Arc<Mutex<FakeHypervisor>>);
+    impl Hypervisor for S {
+        fn uri(&self) -> &str {
+            "x"
+        }
+        fn list_domains(&self) -> vo_libvirt::Result<Vec<vo_libvirt::DomainInfo>> {
+            self.0.lock().unwrap().list_domains()
+        }
+        fn domain_xml(&self, n: &str) -> vo_libvirt::Result<String> {
+            self.0.lock().unwrap().domain_xml(n)
+        }
+        fn state(&self, n: &str) -> vo_libvirt::Result<PowerState> {
+            self.0.lock().unwrap().state(n)
+        }
+        fn define_xml(&mut self, x: &str) -> vo_libvirt::Result<()> {
+            self.0.lock().unwrap().define_xml(x)
+        }
+        fn undefine(&mut self, n: &str) -> vo_libvirt::Result<()> {
+            self.0.lock().unwrap().undefine(n)
+        }
+        fn start(&mut self, n: &str) -> vo_libvirt::Result<()> {
+            self.0.lock().unwrap().start(n)
+        }
+        fn shutdown(&mut self, n: &str) -> vo_libvirt::Result<()> {
+            self.0.lock().unwrap().shutdown(n)
+        }
+        fn destroy(&mut self, n: &str) -> vo_libvirt::Result<()> {
+            self.0.lock().unwrap().destroy(n)
+        }
+        fn pause(&mut self, n: &str) -> vo_libvirt::Result<()> {
+            self.0.lock().unwrap().pause(n)
+        }
+        fn resume(&mut self, n: &str) -> vo_libvirt::Result<()> {
+            self.0.lock().unwrap().resume(n)
+        }
+        fn domain_capabilities(&self) -> vo_libvirt::Result<String> {
+            self.0.lock().unwrap().domain_capabilities()
+        }
+        fn create_snapshot(&mut self, n: &str, s: &str, d: &str) -> vo_libvirt::Result<()> {
+            self.0.lock().unwrap().create_snapshot(n, s, d)
+        }
+        fn snapshot_names(&self, n: &str) -> vo_libvirt::Result<Vec<String>> {
+            self.0.lock().unwrap().snapshot_names(n)
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let w = HostWorker::spawn(
+        move || Ok(Box::new(S(shared.clone())) as Box<dyn Hypervisor>),
+        None,
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    next(&rx);
+    next(&rx);
+    for _ in 0..2 {
+        w.send(HostCommand::Define {
+            xml: ARCH_BIOS.into(),
+            snapshot_first: Some("before-uefi-switch".into()),
+        });
+        assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    }
+    assert_eq!(
+        probe.lock().unwrap().snapshot_names("arch-gpu").unwrap(),
+        ["before-uefi-switch", "before-uefi-switch-2"]
+    );
+}
+
+#[test]
+fn caps_come_from_the_host() {
+    let h = fake().with_domcaps(include_str!("fixtures/domcaps-arch-q35.xml"));
+    let (w, rx) = spawn(h);
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::FetchCaps);
+    let HostEvent::Caps(Some(caps)) = next(&rx) else {
+        panic!("expected caps")
+    };
+    assert!(caps.uefi && caps.secure_boot);
+
+    // A host that can't answer gives None, and the Firmware page says so.
+    let (w, rx) = spawn(fake());
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::FetchCaps);
+    assert_eq!(next(&rx), HostEvent::Caps(None));
 }

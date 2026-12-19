@@ -5830,6 +5830,7 @@ dependencies = [
  "thiserror 2.0.21",
  "vo-libvirt",
  "vo-model",
+ "xmltree",
 ]
 
 [[package]]

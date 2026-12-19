@@ -14,6 +14,7 @@ use std::time::Duration;
 use vo_libvirt::{Hypervisor, Result};
 use vo_model::Domain;
 
+use crate::firmware::FirmwareCaps;
 use crate::library::VmNode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,19 +30,38 @@ pub enum HostCommand {
     PowerOff(String),
     Pause(String),
     Resume(String),
+    /// Save a new definition (from the Settings dialog), after taking a
+    /// snapshot if asked. The worker answers with [`HostEvent::Xml`] holding
+    /// what libvirt stored.
+    Define {
+        xml: String,
+        snapshot_first: Option<String>,
+    },
+    /// Read the host's firmware and machine capabilities.
+    FetchCaps,
+}
+
+impl HostCommand {
+    pub fn define(xml: String) -> Self {
+        Self::Define {
+            xml,
+            snapshot_first: None,
+        }
+    }
 }
 
 impl HostCommand {
     /// The domain this command acts on, if any.
-    pub fn domain(&self) -> Option<&str> {
+    pub fn domain(&self) -> Option<String> {
         match self {
-            Self::Refresh => None,
+            Self::Refresh | Self::FetchCaps => None,
+            Self::Define { xml, .. } => Domain::parse(xml).ok().map(|d| d.name().to_owned()),
             Self::FetchXml(n)
             | Self::Start(n)
             | Self::Shutdown(n)
             | Self::PowerOff(n)
             | Self::Pause(n)
-            | Self::Resume(n) => Some(n),
+            | Self::Resume(n) => Some(n.clone()),
         }
     }
 
@@ -49,12 +69,14 @@ impl HostCommand {
     pub fn verb(&self) -> &'static str {
         match self {
             Self::Refresh => "refresh",
+            Self::FetchCaps => "read the capabilities of",
             Self::FetchXml(_) => "read the configuration of",
             Self::Start(_) => "power on",
             Self::Shutdown(_) => "shut down",
             Self::PowerOff(_) => "power off",
             Self::Pause(_) => "pause",
             Self::Resume(_) => "resume",
+            Self::Define { .. } => "save the settings of",
         }
     }
 }
@@ -75,6 +97,8 @@ pub enum HostEvent {
         action: &'static str,
         error: String,
     },
+    /// Firmware capabilities, or `None` if the host could not say.
+    Caps(Option<FirmwareCaps>),
 }
 
 /// Handle to a host's worker thread. Dropping it stops the thread once its
@@ -186,15 +210,38 @@ where
             HostCommand::PowerOff(n) => hv.destroy(n),
             HostCommand::Pause(n) => hv.pause(n),
             HostCommand::Resume(n) => hv.resume(n),
+            HostCommand::FetchCaps => {
+                let caps = hv
+                    .domain_capabilities()
+                    .ok()
+                    .and_then(|x| FirmwareCaps::from_domcaps_xml(&x).ok());
+                (self.emit)(HostEvent::Caps(caps));
+                Ok(())
+            }
+            HostCommand::Define {
+                xml,
+                snapshot_first,
+            } => {
+                let name = cmd.domain().unwrap_or_default();
+                snapshot_before(hv.as_mut(), &name, snapshot_first.as_deref())
+                    .and_then(|()| hv.define_xml(xml))
+                    .and_then(|()| {
+                        self.gpu.remove(&name);
+                        self.gpu.remove(&name);
+                        let stored = hv.domain_xml(&name)?;
+                        (self.emit)(HostEvent::Xml { name, xml: stored });
+                        Ok(())
+                    })
+            }
         };
         if let Err(e) = result {
             (self.emit)(HostEvent::Failed {
-                name: cmd.domain().unwrap_or_default().to_owned(),
+                name: cmd.domain().unwrap_or_else(|| "a VM".into()),
                 action: cmd.verb(),
                 error: e.to_string(),
             });
         }
-        if !matches!(cmd, HostCommand::FetchXml(_)) {
+        if !matches!(cmd, HostCommand::FetchXml(_) | HostCommand::FetchCaps) {
             self.refresh();
         }
     }
@@ -216,6 +263,23 @@ where
             }
         }
     }
+}
+
+/// Takes snapshot `wanted` of `name` (as `wanted-2`, `-3`... if taken).
+fn snapshot_before(hv: &mut dyn Hypervisor, name: &str, wanted: Option<&str>) -> Result<()> {
+    let Some(wanted) = wanted else {
+        return Ok(());
+    };
+    let existing = hv.snapshot_names(name)?;
+    let unique = std::iter::once(wanted.to_owned())
+        .chain((2..).map(|i| format!("{wanted}-{i}")))
+        .find(|n| !existing.contains(n))
+        .expect("an unused name exists");
+    hv.create_snapshot(
+        name,
+        &unique,
+        "Taken by virt-oxide before changing settings",
+    )
 }
 
 /// Lists a host's VMs, fetching XML only for domains not already in `gpu`.

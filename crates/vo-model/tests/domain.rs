@@ -139,3 +139,50 @@ fn lists_pci_passthrough_devices() {
     );
     assert!(Domain::parse(WIN11_UEFI).unwrap().pci_hostdevs().is_empty());
 }
+
+#[test]
+fn set_memory_updates_memory_and_current_memory_in_kib() {
+    let mut d = Domain::parse(ARCH_BIOS).unwrap();
+    d.set_memory_kib(8 * 1024 * 1024);
+    assert_eq!(d.memory_kib(), 8 * 1024 * 1024);
+    let xml = d.to_xml();
+    assert!(
+        xml.contains("<memory unit=\"KiB\">8388608</memory>"),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<currentMemory unit=\"KiB\">8388608</currentMemory>"),
+        "{xml}"
+    );
+}
+
+#[test]
+fn set_memory_replaces_other_units_and_adds_missing_elements() {
+    let mut d = Domain::parse(
+        "<domain type='kvm'><name>x</name><memory unit='GiB'>2</memory><vcpu>1</vcpu></domain>",
+    )
+    .unwrap();
+    d.set_memory_kib(4 * 1024 * 1024);
+    assert_eq!(d.memory_kib(), 4 * 1024 * 1024);
+    assert!(!d.to_xml().contains("GiB"));
+}
+
+#[test]
+fn set_vcpus_keeps_placement_and_everything_else() {
+    let mut d = Domain::parse(ARCH_BIOS).unwrap();
+    let before = d.to_xml();
+    d.set_vcpus(4);
+    assert_eq!(d.vcpus(), 4);
+    let after = d.to_xml();
+    assert!(
+        after.contains("<vcpu placement=\"static\">4</vcpu>"),
+        "{after}"
+    );
+    // Only that one line changed.
+    let changed: Vec<_> = before
+        .lines()
+        .zip(after.lines())
+        .filter(|(a, b)| a != b)
+        .collect();
+    assert_eq!(changed.len(), 1);
+}

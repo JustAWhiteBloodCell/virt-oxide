@@ -141,3 +141,33 @@ fn every_change_has_a_one_line_description_for_the_preview() {
         .collect();
     insta::assert_snapshot!(lines.join("\n"));
 }
+
+#[test]
+fn caps_from_a_modern_hosts_domain_capabilities() {
+    let caps = vo_core::firmware::FirmwareCaps::from_domcaps_xml(include_str!(
+        "fixtures/domcaps-arch-q35.xml"
+    ))
+    .unwrap();
+    assert_eq!(
+        caps,
+        vo_core::firmware::FirmwareCaps {
+            uefi: true,
+            secure_boot: true,
+            q35_machine: "pc-q35-10.1".into(),
+            efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
+            efi_vars_template: Some("/usr/share/edk2/x64/OVMF_VARS.4m.fd".into()),
+        }
+    );
+}
+
+#[test]
+fn caps_from_a_host_without_ovmf() {
+    let caps = vo_core::firmware::FirmwareCaps::from_domcaps_xml(include_str!(
+        "fixtures/domcaps-no-ovmf.xml"
+    ))
+    .unwrap();
+    assert!(!caps.uefi);
+    assert!(!caps.secure_boot);
+    assert_eq!(caps.q35_machine, "pc-q35-8.2");
+    assert_eq!(caps.efi_code, None);
+}

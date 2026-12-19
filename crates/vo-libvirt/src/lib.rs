@@ -42,10 +42,14 @@ pub struct DomainInfo {
 pub trait Hypervisor: Send {
     fn uri(&self) -> &str;
     fn list_domains(&self) -> Result<Vec<DomainInfo>>;
+    /// The persistent definition: what the VM boots with next time, which is
+    /// what the Summary page and the Settings dialog show and edit.
     fn domain_xml(&self, name: &str) -> Result<String>;
     fn state(&self, name: &str) -> Result<PowerState>;
     /// Defines a new domain or replaces an existing definition.
     fn define_xml(&mut self, xml: &str) -> Result<()>;
+    /// Removes the definition and its snapshot metadata. Disk images and the
+    /// NVRAM file stay on disk.
     fn undefine(&mut self, name: &str) -> Result<()>;
     fn start(&mut self, name: &str) -> Result<()>;
     /// Asks the guest to shut down (ACPI).
@@ -56,6 +60,12 @@ pub trait Hypervisor: Send {
     fn pause(&mut self, name: &str) -> Result<()>;
     /// Unfreezes a paused guest.
     fn resume(&mut self, name: &str) -> Result<()>;
+    /// `virConnectGetDomainCapabilities` XML for KVM on x86_64 q35.
+    fn domain_capabilities(&self) -> Result<String>;
+    /// Takes a snapshot named `snapshot` of domain `name`.
+    fn create_snapshot(&mut self, name: &str, snapshot: &str, description: &str) -> Result<()>;
+    /// Names of the domain's snapshots, oldest first.
+    fn snapshot_names(&self, name: &str) -> Result<Vec<String>>;
 }
 
 /// In-memory hypervisor. Domains keep their XML exactly as defined.
@@ -63,14 +73,22 @@ pub trait Hypervisor: Send {
 pub struct FakeHypervisor {
     uri: String,
     domains: BTreeMap<String, (String, PowerState)>,
+    snapshots: BTreeMap<String, Vec<String>>,
+    domcaps: Option<String>,
 }
 
 impl FakeHypervisor {
     pub fn new(uri: impl Into<String>) -> Self {
         Self {
             uri: uri.into(),
-            domains: BTreeMap::new(),
+            ..Default::default()
         }
+    }
+
+    /// Builder for fixtures: what `domain_capabilities` returns.
+    pub fn with_domcaps(mut self, xml: &str) -> Self {
+        self.domcaps = Some(xml.to_owned());
+        self
     }
 
     /// Builder for fixtures: adds a domain in the given state.
@@ -138,6 +156,7 @@ impl Hypervisor for FakeHypervisor {
     }
 
     fn undefine(&mut self, name: &str) -> Result<()> {
+        self.snapshots.remove(name);
         self.domains
             .remove(name)
             .map(|_| ())
@@ -175,5 +194,28 @@ impl Hypervisor for FakeHypervisor {
             PowerState::Running => Err(HypervisorError::AlreadyRunning(name.to_owned())),
             _ => Err(HypervisorError::NotRunning(name.to_owned())),
         }
+    }
+
+    fn domain_capabilities(&self) -> Result<String> {
+        self.domcaps.clone().ok_or_else(|| {
+            HypervisorError::Libvirt("this fake host has no domain capabilities".into())
+        })
+    }
+
+    fn create_snapshot(&mut self, name: &str, snapshot: &str, _description: &str) -> Result<()> {
+        self.get(name)?;
+        let list = self.snapshots.entry(name.to_owned()).or_default();
+        if list.iter().any(|s| s == snapshot) {
+            return Err(HypervisorError::Libvirt(format!(
+                "snapshot {snapshot} already exists"
+            )));
+        }
+        list.push(snapshot.to_owned());
+        Ok(())
+    }
+
+    fn snapshot_names(&self, name: &str) -> Result<Vec<String>> {
+        self.get(name)?;
+        Ok(self.snapshots.get(name).cloned().unwrap_or_default())
     }
 }

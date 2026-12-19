@@ -3,16 +3,19 @@
 use std::rc::Rc;
 
 use gpui::{
-    ClickEvent, Context, FocusHandle, FontWeight, Hsla, SharedString, Window, div, prelude::*, px,
+    ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, SharedString, Subscription, Window,
+    div, prelude::*, px,
 };
+use vo_core::firmware::FirmwareCaps;
 use vo_core::host::{HostCommand, HostEvent};
 use vo_core::library::{HostKind, HostNode, HostStatus};
 use vo_core::summary::VmSummary;
 use vo_model::{Domain, PowerState};
 
+use crate::settings::{SettingsDialog, SettingsEvent};
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, caps_heading, dot, kv_row, mono};
-use crate::{CloseTab, Pause, PowerOff, PowerOn, ShutDown};
+use crate::{CloseTab, OpenSettings, Pause, PowerOff, PowerOn, ShutDown};
 
 /// Where the main window sends commands for one host. In the app this is the
 /// host's worker thread; tests pass a recorder.
@@ -78,6 +81,10 @@ pub struct MainWindow {
     theme: Theme,
     hosts: Vec<HostNode>,
     links: Vec<Option<Rc<dyn HostLink>>>,
+    /// Each host's firmware capabilities, once it has told us.
+    caps: Vec<Option<FirmwareCaps>>,
+    /// The open Settings dialog and the host of the VM it edits.
+    settings: Option<(usize, Entity<SettingsDialog>, Subscription)>,
     /// Open VM tabs. Index 0 in the tab strip is always Home.
     tabs: Vec<VmTab>,
     /// `None` means Home.
@@ -92,6 +99,8 @@ impl MainWindow {
         Self {
             theme: Theme::dark(),
             links: hosts.iter().map(|_| None).collect(),
+            caps: hosts.iter().map(|_| None).collect(),
+            settings: None,
             hosts,
             tabs: Vec::new(),
             active: None,
@@ -135,6 +144,43 @@ impl MainWindow {
         .detach();
     }
 
+    /// Opens VM Settings for the active tab (VMware's Ctrl+D).
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        let TabConfig::Loaded(domain) = &self.tabs[i].config else {
+            return;
+        };
+        let host = self.tabs[i].host;
+        let caps = self.caps[host]
+            .clone()
+            .unwrap_or_else(FirmwareCaps::unknown);
+        let domain = (**domain).clone();
+        let dialog = cx.new(|cx| SettingsDialog::new(domain, caps, cx).modal());
+        let sub = cx.subscribe(&dialog, move |this, _, ev: &SettingsEvent, cx| {
+            if let SettingsEvent::Save {
+                xml,
+                snapshot_first,
+            } = ev
+            {
+                this.send(
+                    host,
+                    HostCommand::Define {
+                        xml: xml.clone(),
+                        snapshot_first: snapshot_first.clone(),
+                    },
+                );
+            }
+            this.settings = None;
+            cx.notify();
+        });
+        self.settings = Some((host, dialog, sub));
+        cx.notify();
+    }
+
+    pub fn settings_dialog(&self) -> Option<Entity<SettingsDialog>> {
+        self.settings.as_ref().map(|(_, d, _)| d.clone())
+    }
+
     pub fn hosts(&self) -> &[HostNode] {
         &self.hosts
     }
@@ -172,7 +218,11 @@ impl MainWindow {
     pub fn apply(&mut self, host: usize, event: HostEvent, cx: &mut Context<Self>) {
         let node = &mut self.hosts[host];
         match event {
-            HostEvent::Connected => node.status = HostStatus::Connected,
+            HostEvent::Connected => {
+                node.status = HostStatus::Connected;
+                self.send(host, HostCommand::FetchCaps);
+            }
+            HostEvent::Caps(caps) => self.caps[host] = caps,
             HostEvent::Disconnected(err) => {
                 node.status = HostStatus::Offline;
                 node.vms.clear();
@@ -707,7 +757,15 @@ impl MainWindow {
                                         }
                                     })),
                             )
-                            .child(action("Edit virtual machine settings")),
+                            .child(
+                                action("Edit virtual machine settings")
+                                    .id("summary-edit-settings")
+                                    .debug_selector(|| "summary-edit-settings".into())
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.open_settings(cx)
+                                    })),
+                            ),
                     )
                     .child(body),
             )
@@ -836,6 +894,7 @@ impl Render for MainWindow {
             .key_context("MainWindow")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::close_active))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .on_action(cx.listener(|this, _: &PowerOn, _, cx| this.power(Power::On, cx)))
             .on_action(cx.listener(|this, _: &ShutDown, _, cx| this.power(Power::ShutDown, cx)))
             .on_action(cx.listener(|this, _: &PowerOff, _, cx| this.power(Power::Off, cx)))
@@ -847,6 +906,7 @@ impl Render for MainWindow {
                 };
                 this.power(action, cx)
             }))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -872,5 +932,27 @@ impl Render for MainWindow {
                             .child(self.status_bar()),
                     ),
             )
+            .children(self.settings.as_ref().map(|(_, dialog, _)| {
+                // VMware's Settings is a modal dialog; here it is a modal layer
+                // over the window, so it works the same on X11 and Wayland.
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::hsla(0., 0., 0., 0.6))
+                    .occlude()
+                    .child(
+                        div()
+                            .w(px(1000.))
+                            .h(px(660.))
+                            .shadow_lg()
+                            .rounded(px(12.))
+                            .child(dialog.clone()),
+                    )
+            }))
     }
 }

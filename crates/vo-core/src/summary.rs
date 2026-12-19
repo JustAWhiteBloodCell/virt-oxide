@@ -61,7 +61,7 @@ pub fn device_rows(domain: &Domain) -> Vec<(String, String)> {
     rows
 }
 
-fn format_kib(kib: u64) -> String {
+pub fn format_kib(kib: u64) -> String {
     const GIB: u64 = 1024 * 1024;
     if kib >= GIB && kib.is_multiple_of(GIB) {
         format!("{} GiB", kib / GIB)
