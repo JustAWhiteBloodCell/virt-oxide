@@ -178,3 +178,32 @@ fn libvirt_accepts_edited_devices() {
         "libvirt assigned MACs"
     );
 }
+
+/// libvirt tells us about changes as they happen.
+#[cfg(feature = "libvirt")]
+#[test]
+fn libvirt_events_reach_the_watcher() {
+    let mut h = vo_libvirt::LibvirtHypervisor::open("test:///default").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    assert!(h.watch(Box::new(move || {
+        let _ = tx.lock().unwrap().send(());
+    })));
+    h.define_xml(&minimal("evented")).unwrap();
+    h.start("evented").unwrap();
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .expect("a lifecycle event arrives");
+}
+
+#[test]
+fn fake_watchers_hear_changes_made_elsewhere() {
+    let mut h = FakeHypervisor::new("fake:///").with_domain(&minimal("w"), PowerState::ShutOff);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    assert!(h.watch(Box::new(move || {
+        let _ = tx.lock().unwrap().send(());
+    })));
+    h.change_state_elsewhere("w", PowerState::Running).unwrap();
+    rx.try_recv().expect("notified");
+    assert_eq!(h.state("w").unwrap(), PowerState::Running);
+}

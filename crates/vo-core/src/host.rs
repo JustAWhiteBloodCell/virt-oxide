@@ -19,6 +19,9 @@ use crate::console::GraphicsSocket;
 use crate::firmware::FirmwareCaps;
 use crate::library::VmNode;
 
+/// How often a host that sends events is still polled, just in case.
+const WATCHED_POLL: Duration = Duration::from_secs(15);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostCommand {
     /// Re-list domains, or reconnect if the host is offline.
@@ -188,7 +191,21 @@ impl Thumbnail {
 /// current libvirt call returns; it is never joined, so a hung remote host
 /// can't freeze the UI.
 pub struct HostWorker {
-    tx: mpsc::Sender<HostCommand>,
+    tx: mpsc::Sender<Msg>,
+}
+
+/// What the worker's queue carries. The worker and libvirt's event
+/// callback hold senders too, so the queue never closes by itself: the
+/// handle says Stop when dropped.
+enum Msg {
+    Cmd(HostCommand),
+    Stop,
+}
+
+impl Drop for HostWorker {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::Stop);
+    }
 }
 
 impl HostWorker {
@@ -204,20 +221,28 @@ impl HostWorker {
         let (tx, rx) = mpsc::channel();
         thread::Builder::new()
             .name("vo-host".into())
-            .spawn(move || Worker::new(connect, emit).run(rx, poll))
+            .spawn({
+                let tx = tx.clone();
+                move || Worker::new(connect, emit, tx).run(rx, poll)
+            })
             .expect("spawn host worker thread");
         Self { tx }
     }
 
     /// Queues a command. Returns false if the worker thread has gone.
     pub fn send(&self, cmd: HostCommand) -> bool {
-        self.tx.send(cmd).is_ok()
+        self.tx.send(Msg::Cmd(cmd)).is_ok()
     }
 }
 
 struct Worker<C, E> {
     connect: C,
     emit: E,
+    /// Our own queue, for libvirt events to ask for a refresh.
+    tx: mpsc::Sender<Msg>,
+    /// Whether the host reports changes itself; polling then only backs
+    /// it up.
+    watching: bool,
     hv: Option<Box<dyn Hypervisor>>,
     last: Option<Vec<VmNode>>,
     /// Whether each domain has PCI passthrough, so listing only fetches XML
@@ -230,37 +255,54 @@ where
     C: FnMut() -> Result<Box<dyn Hypervisor>>,
     E: Fn(HostEvent),
 {
-    fn new(connect: C, emit: E) -> Self {
+    fn new(connect: C, emit: E, tx: mpsc::Sender<Msg>) -> Self {
         Self {
             connect,
             emit,
+            tx,
+            watching: false,
             hv: None,
             last: None,
             gpu: HashMap::new(),
         }
     }
 
-    fn run(mut self, rx: mpsc::Receiver<HostCommand>, poll: Option<Duration>) {
+    fn run(mut self, rx: mpsc::Receiver<Msg>, poll: Option<Duration>) {
         self.connect();
         loop {
-            let cmd = match poll {
+            // With events, polling is only a safety net.
+            let poll = poll.map(|p| {
+                if self.watching {
+                    p.max(WATCHED_POLL)
+                } else {
+                    p
+                }
+            });
+            let msg = match poll {
                 Some(p) => match rx.recv_timeout(p) {
-                    Ok(c) => c,
-                    Err(RecvTimeoutError::Timeout) => HostCommand::Refresh,
+                    Ok(m) => m,
+                    Err(RecvTimeoutError::Timeout) => Msg::Cmd(HostCommand::Refresh),
                     Err(RecvTimeoutError::Disconnected) => return,
                 },
                 None => match rx.recv() {
-                    Ok(c) => c,
+                    Ok(m) => m,
                     Err(_) => return,
                 },
             };
-            self.handle(cmd);
+            match msg {
+                Msg::Cmd(cmd) => self.handle(cmd),
+                Msg::Stop => return,
+            }
         }
     }
 
     fn connect(&mut self) {
         match (self.connect)() {
-            Ok(hv) => {
+            Ok(mut hv) => {
+                let tx = std::sync::Mutex::new(self.tx.clone());
+                self.watching = hv.watch(Box::new(move || {
+                    let _ = tx.lock().map(|t| t.send(Msg::Cmd(HostCommand::Refresh)));
+                }));
                 self.hv = Some(hv);
                 self.last = None;
                 (self.emit)(HostEvent::Connected);

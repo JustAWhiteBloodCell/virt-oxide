@@ -6,8 +6,10 @@ and VMs on the left, a tab per VM, and settings that do the plumbing for you
 
 Status: **Daily driver, in progress.** Each host has its own worker thread
 that owns the libvirt connection, so the UI never blocks on libvirt. Opening a
-VM tab reads its real definition, the library follows power state (polled
-every 2 s, so `virsh` changes show up), and power on, pause/resume, shut down
+VM tab reads its real definition, the library follows power state live
+(libvirt lifecycle events, so `virsh` changes show up at once, with a slow
+poll as a backstop; SSH hosts use keepalives to notice when they drop), and
+power on, pause/resume, shut down
 and power off work from the toolbar, the Summary page and VMware's shortcuts.
 A running VM's tab opens on its live console (VNC). Click in it or press
 Ctrl+G to send keyboard and mouse to the VM; Ctrl+Alt gives them back. The

@@ -12,11 +12,73 @@ use vo_model::PowerState;
 
 use crate::tunnel::{self, SshTarget, TunnelError};
 use crate::{DomainInfo, Hypervisor, HypervisorError, Result, Screenshot};
-use crate::{NetworkInfo, PoolInfo};
+use crate::{NetworkInfo, Notify, PoolInfo};
 
 pub struct LibvirtHypervisor {
     uri: String,
     conn: Connect,
+    /// Domain event callbacks to deregister before the connection closes.
+    callbacks: Vec<i32>,
+}
+
+impl Drop for LibvirtHypervisor {
+    fn drop(&mut self) {
+        // SAFETY: the connection is still open; the ids came from it.
+        unsafe {
+            for id in self.callbacks.drain(..) {
+                virt::sys::virConnectDomainEventDeregisterAny(self.conn.as_ptr(), id);
+            }
+            virt::sys::virConnectUnregisterCloseCallback(self.conn.as_ptr(), Some(on_close));
+        }
+    }
+}
+
+/// Runs libvirt's default event loop on its own thread, once per process.
+pub fn start_event_loop() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: called once, before any connection is opened by us.
+        if unsafe { virt::sys::virEventRegisterDefaultImpl() } != 0 {
+            return;
+        }
+        std::thread::Builder::new()
+            .name("vo-libvirt-events".into())
+            .spawn(|| {
+                // SAFETY: the default implementation is registered above.
+                while unsafe { virt::sys::virEventRunDefaultImpl() } == 0 {}
+            })
+            .expect("spawn libvirt event thread");
+    });
+}
+
+unsafe extern "C" fn on_lifecycle(
+    _conn: virt::sys::virConnectPtr,
+    _dom: virt::sys::virDomainPtr,
+    _event: std::os::raw::c_int,
+    _detail: std::os::raw::c_int,
+    opaque: *mut std::os::raw::c_void,
+) -> std::os::raw::c_int {
+    // SAFETY: opaque is a Box<Notify> made by `watch`, alive until
+    // free_notify runs.
+    let notify = unsafe { &*(opaque as *const Notify) };
+    // Never unwind into C.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(notify));
+    0
+}
+
+unsafe extern "C" fn on_close(
+    _conn: virt::sys::virConnectPtr,
+    _reason: std::os::raw::c_int,
+    opaque: *mut std::os::raw::c_void,
+) {
+    // SAFETY: as in on_lifecycle.
+    let notify = unsafe { &*(opaque as *const Notify) };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(notify));
+}
+
+unsafe extern "C" fn free_notify(opaque: *mut std::os::raw::c_void) {
+    // SAFETY: libvirt calls this once, when the callback is gone.
+    drop(unsafe { Box::from_raw(opaque as *mut Notify) });
 }
 
 // `Connect` closes itself on drop. A virConnect may be used from any one thread at a time; we move it to the
@@ -25,10 +87,17 @@ unsafe impl Send for LibvirtHypervisor {}
 
 impl LibvirtHypervisor {
     pub fn open(uri: &str) -> Result<Self> {
+        // Events and keepalives need the loop running before the
+        // connection opens.
+        start_event_loop();
         let conn = Connect::open(Some(uri)).map_err(lv)?;
+        // Notice a dead ssh host within ~30 s instead of at the next call.
+        // Local drivers don't support keepalive; that's fine.
+        let _ = conn.set_keep_alive(10, 3);
         Ok(Self {
             uri: uri.to_owned(),
             conn,
+            callbacks: Vec::new(),
         })
     }
 
@@ -239,6 +308,63 @@ impl Hypervisor for LibvirtHypervisor {
         );
         let vol = virt::storage_vol::StorageVol::create_xml(&p, &xml, 0).map_err(lv)?;
         vol.path().map_err(lv)
+    }
+
+    fn watch(&mut self, notify: Notify) -> bool {
+        let notify = std::sync::Arc::new(notify);
+        let boxed = |n: &std::sync::Arc<Notify>| {
+            let n = n.clone();
+            let f: Notify = Box::new(move || n());
+            Box::into_raw(Box::new(f)) as *mut std::os::raw::c_void
+        };
+        type Lifecycle = unsafe extern "C" fn(
+            virt::sys::virConnectPtr,
+            virt::sys::virDomainPtr,
+            std::os::raw::c_int,
+            std::os::raw::c_int,
+            *mut std::os::raw::c_void,
+        ) -> std::os::raw::c_int;
+        type Generic = unsafe extern "C" fn(
+            virt::sys::virConnectPtr,
+            virt::sys::virDomainPtr,
+            *mut std::os::raw::c_void,
+        );
+        let opaque = boxed(&notify);
+        // SAFETY: libvirt calls a LIFECYCLE callback with the lifecycle
+        // signature; the generic type is only how the API passes it.
+        // opaque is freed by free_notify.
+        let id = unsafe {
+            let cb = std::mem::transmute::<Lifecycle, Generic>(on_lifecycle);
+            virt::sys::virConnectDomainEventRegisterAny(
+                self.conn.as_ptr(),
+                std::ptr::null_mut(),
+                virt::sys::VIR_DOMAIN_EVENT_ID_LIFECYCLE as i32,
+                Some(cb),
+                opaque,
+                Some(free_notify),
+            )
+        };
+        if id < 0 {
+            // SAFETY: not registered, so still ours.
+            unsafe { free_notify(opaque) };
+            return false;
+        }
+        self.callbacks.push(id);
+        // A failure here (some drivers) just means no early disconnect notice.
+        let opaque = boxed(&notify);
+        // SAFETY: as above.
+        unsafe {
+            if virt::sys::virConnectRegisterCloseCallback(
+                self.conn.as_ptr(),
+                Some(on_close),
+                opaque,
+                Some(free_notify),
+            ) != 0
+            {
+                free_notify(opaque);
+            }
+        }
+        true
     }
 
     fn snapshot_names(&self, name: &str) -> Result<Vec<String>> {

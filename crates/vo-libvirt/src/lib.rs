@@ -67,6 +67,9 @@ pub struct PoolInfo {
     pub available: u64,
 }
 
+/// Called from libvirt's event thread when something on the host changed.
+pub type Notify = Box<dyn Fn() + Send + Sync>;
+
 /// A connection to one host.
 pub trait Hypervisor: Send {
     fn uri(&self) -> &str;
@@ -111,10 +114,16 @@ pub trait Hypervisor: Send {
         capacity: u64,
         format: &str,
     ) -> Result<String>;
+    /// Calls `notify` whenever a domain starts, stops, pauses, is defined…
+    /// or the connection drops. Returns false if this host can't, in which
+    /// case the caller keeps polling.
+    fn watch(&mut self, _notify: Notify) -> bool {
+        false
+    }
 }
 
 /// In-memory hypervisor. Domains keep their XML exactly as defined.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct FakeHypervisor {
     uri: String,
     domains: BTreeMap<String, (String, PowerState)>,
@@ -129,6 +138,16 @@ pub struct FakeHypervisor {
     pools: Vec<PoolInfo>,
     /// Volumes created so far: (pool, name).
     volumes: Vec<(String, String)>,
+    watchers: Arc<Mutex<Vec<Notify>>>,
+}
+
+impl std::fmt::Debug for FakeHypervisor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeHypervisor")
+            .field("uri", &self.uri)
+            .field("domains", &self.domains)
+            .finish_non_exhaustive()
+    }
 }
 
 impl FakeHypervisor {
@@ -164,6 +183,16 @@ impl FakeHypervisor {
             available,
         });
         self
+    }
+
+    /// Sets a VM's state as if something outside virt-oxide changed it,
+    /// and tells watchers, like a libvirt lifecycle event.
+    pub fn change_state_elsewhere(&mut self, name: &str, state: PowerState) -> Result<()> {
+        self.set_state(name, state)?;
+        for w in self.watchers.lock().expect("watchers").iter() {
+            w();
+        }
+        Ok(())
     }
 
     /// Volumes created with `create_volume`, as (pool, name).
@@ -379,5 +408,10 @@ impl Hypervisor for FakeHypervisor {
         }
         self.volumes.push((pool.to_owned(), name.to_owned()));
         Ok(format!("{dir}/{name}"))
+    }
+
+    fn watch(&mut self, notify: Notify) -> bool {
+        self.watchers.lock().expect("watchers").push(notify);
+        true
     }
 }

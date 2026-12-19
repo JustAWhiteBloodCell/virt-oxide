@@ -616,4 +616,64 @@ impl Hypervisor for Proxy {
     fn create_volume(&mut self, p: &str, n: &str, c: u64, f: &str) -> vo_libvirt::Result<String> {
         self.0.lock().unwrap().create_volume(p, n, c, f)
     }
+    fn watch(&mut self, notify: vo_libvirt::Notify) -> bool {
+        self.0.lock().unwrap().watch(notify)
+    }
+}
+
+#[test]
+fn host_events_update_the_library_without_polling() {
+    use std::sync::{Arc, Mutex};
+    let shared = Arc::new(Mutex::new(fake()));
+    let probe = shared.clone();
+    let (tx, rx) = mpsc::channel();
+    let _w = HostWorker::spawn(
+        move || Ok(Box::new(Proxy(shared.clone())) as Box<dyn Hypervisor>),
+        None,
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    next(&rx);
+    next(&rx);
+    // virsh start, elsewhere:
+    probe
+        .lock()
+        .unwrap()
+        .change_state_elsewhere("arch-gpu", PowerState::Running)
+        .unwrap();
+    let HostEvent::Domains(vms) = next(&rx) else {
+        panic!("expected domains")
+    };
+    assert!(
+        vms.iter()
+            .any(|v| v.name == "arch-gpu" && v.state == PowerState::Running)
+    );
+}
+
+#[test]
+fn dropping_the_handle_stops_a_watching_worker() {
+    // The fake keeps the watcher (and with it a sender to the worker's
+    // queue) alive after the worker is gone; the thread must still end.
+    let h = fake();
+    let (tx, rx) = mpsc::channel::<HostEvent>();
+    let w = HostWorker::spawn(
+        move || Ok(Box::new(h.clone()) as Box<dyn Hypervisor>),
+        None,
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    next(&rx);
+    next(&rx);
+    drop(w);
+    // The worker owns the only other copy of the emit closure: once its
+    // thread ends, the channel disconnects.
+    loop {
+        match rx.recv_timeout(WAIT) {
+            Ok(_) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("worker thread kept running"),
+        }
+    }
 }
