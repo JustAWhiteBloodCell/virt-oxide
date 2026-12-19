@@ -143,7 +143,11 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
-                let view = cx.new(|cx| build(mode, cx));
+                let view = cx.new(|cx| {
+                    let mut w = build(mode, cx);
+                    w.start_screenshot_refresh(cx);
+                    w
+                });
                 let focus = view.read(cx).focus_handle();
                 window.focus(&focus, cx);
                 view

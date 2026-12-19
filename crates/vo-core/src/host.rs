@@ -7,6 +7,7 @@
 //! the UI wakes up; this module knows nothing about GPUI.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
@@ -39,6 +40,8 @@ pub enum HostCommand {
     },
     /// Read the host's firmware and machine capabilities.
     FetchCaps,
+    /// Grab the VM's screen for the Summary page.
+    Screenshot(String),
 }
 
 impl HostCommand {
@@ -55,6 +58,7 @@ impl HostCommand {
     pub fn domain(&self) -> Option<String> {
         match self {
             Self::Refresh | Self::FetchCaps => None,
+            Self::Screenshot(n) => Some(n.clone()),
             Self::Define { xml, .. } => Domain::parse(xml).ok().map(|d| d.name().to_owned()),
             Self::FetchXml(n)
             | Self::Start(n)
@@ -70,6 +74,7 @@ impl HostCommand {
         match self {
             Self::Refresh => "refresh",
             Self::FetchCaps => "read the capabilities of",
+            Self::Screenshot(_) => "take a screenshot of",
             Self::FetchXml(_) => "read the configuration of",
             Self::Start(_) => "power on",
             Self::Shutdown(_) => "shut down",
@@ -99,6 +104,49 @@ pub enum HostEvent {
     },
     /// Firmware capabilities, or `None` if the host could not say.
     Caps(Option<FirmwareCaps>),
+    /// The VM's screen, or `None` when it has none to show (powered off,
+    /// headless, or the host refused).
+    Screenshot {
+        name: String,
+        image: Option<Arc<Thumbnail>>,
+    },
+}
+
+/// A decoded, downscaled screenshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Thumbnail {
+    pub width: u32,
+    pub height: u32,
+    /// 8-bit RGBA, row by row.
+    pub rgba: Vec<u8>,
+}
+
+/// Widest thumbnail kept; the Summary page shows it at 360 logical px.
+pub const THUMBNAIL_MAX_WIDTH: u32 = 960;
+
+impl Thumbnail {
+    /// Decodes PNG or PPM and scales it down to at most
+    /// [`THUMBNAIL_MAX_WIDTH`], keeping the aspect ratio.
+    pub fn decode(shot: &vo_libvirt::Screenshot) -> Option<Self> {
+        let format = match shot.mime.as_str() {
+            "image/png" => image::ImageFormat::Png,
+            "image/x-portable-pixmap" | "image/x-portable-anymap" => image::ImageFormat::Pnm,
+            _ => image::guess_format(&shot.data).ok()?,
+        };
+        let img = image::load_from_memory_with_format(&shot.data, format).ok()?;
+        let img = if img.width() > THUMBNAIL_MAX_WIDTH {
+            let h = (img.height() as u64 * THUMBNAIL_MAX_WIDTH as u64 / img.width() as u64) as u32;
+            img.thumbnail_exact(THUMBNAIL_MAX_WIDTH, h.max(1))
+        } else {
+            img
+        };
+        let rgba = img.to_rgba8();
+        Some(Self {
+            width: rgba.width(),
+            height: rgba.height(),
+            rgba: rgba.into_raw(),
+        })
+    }
 }
 
 /// Handle to a host's worker thread. Dropping it stops the thread once its
@@ -218,6 +266,18 @@ where
                 (self.emit)(HostEvent::Caps(caps));
                 Ok(())
             }
+            HostCommand::Screenshot(name) => {
+                let image = hv
+                    .screenshot(name)
+                    .ok()
+                    .and_then(|s| Thumbnail::decode(&s))
+                    .map(Arc::new);
+                (self.emit)(HostEvent::Screenshot {
+                    name: name.clone(),
+                    image,
+                });
+                Ok(())
+            }
             HostCommand::Define {
                 xml,
                 snapshot_first,
@@ -241,7 +301,10 @@ where
                 error: e.to_string(),
             });
         }
-        if !matches!(cmd, HostCommand::FetchXml(_) | HostCommand::FetchCaps) {
+        if !matches!(
+            cmd,
+            HostCommand::FetchXml(_) | HostCommand::FetchCaps | HostCommand::Screenshot(_)
+        ) {
             self.refresh();
         }
     }

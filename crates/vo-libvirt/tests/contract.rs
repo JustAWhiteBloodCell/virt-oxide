@@ -26,8 +26,12 @@ fn contract(h: &mut dyn Hypervisor, prefix: &str) {
     assert_eq!(parsed.name(), name);
     assert_eq!(parsed.memory_kib(), 1024 * 1024);
 
+    assert!(h.screenshot(&name).is_err(), "no screen while powered off");
     h.start(&name).unwrap();
     assert_eq!(h.state(&name).unwrap(), PowerState::Running);
+    let shot = h.screenshot(&name).unwrap();
+    assert!(shot.mime.starts_with("image/"), "{}", shot.mime);
+    assert!(!shot.data.is_empty());
     h.pause(&name).unwrap();
     assert_eq!(h.state(&name).unwrap(), PowerState::Paused);
     h.resume(&name).unwrap();

@@ -176,6 +176,9 @@ fn polling_picks_up_changes_made_outside_virt_oxide() {
         fn snapshot_names(&self, n: &str) -> vo_libvirt::Result<Vec<String>> {
             self.0.lock().unwrap().snapshot_names(n)
         }
+        fn screenshot(&self, n: &str) -> vo_libvirt::Result<vo_libvirt::Screenshot> {
+            self.0.lock().unwrap().screenshot(n)
+        }
     }
     let shared = Arc::new(Mutex::new(fake()));
     let outside = shared.clone();
@@ -360,6 +363,9 @@ fn define_takes_the_requested_snapshot_first_with_a_unique_name() {
         fn snapshot_names(&self, n: &str) -> vo_libvirt::Result<Vec<String>> {
             self.0.lock().unwrap().snapshot_names(n)
         }
+        fn screenshot(&self, n: &str) -> vo_libvirt::Result<vo_libvirt::Screenshot> {
+            self.0.lock().unwrap().screenshot(n)
+        }
     }
     let (tx, rx) = mpsc::channel();
     let w = HostWorker::spawn(
@@ -402,4 +408,42 @@ fn caps_come_from_the_host() {
     next(&rx);
     w.send(HostCommand::FetchCaps);
     assert_eq!(next(&rx), HostEvent::Caps(None));
+}
+
+#[test]
+fn screenshots_are_decoded_and_scaled_for_the_summary_page() {
+    // A 1920x1080 PPM, as QEMU sends.
+    let mut ppm = b"P6\n1920 1080\n255\n".to_vec();
+    ppm.extend(std::iter::repeat_n([10u8, 20, 30], 1920 * 1080).flatten());
+    let h = fake().with_screenshot(
+        "win11-dev",
+        vo_libvirt::Screenshot {
+            mime: "image/x-portable-pixmap".into(),
+            data: ppm,
+        },
+    );
+    let (w, rx) = spawn(h);
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::Screenshot("win11-dev".into()));
+    let HostEvent::Screenshot {
+        name,
+        image: Some(img),
+    } = next(&rx)
+    else {
+        panic!("expected a screenshot")
+    };
+    assert_eq!(name, "win11-dev");
+    assert_eq!((img.width, img.height), (960, 540));
+    assert_eq!(&img.rgba[..4], &[10, 20, 30, 255]);
+
+    // A powered-off VM has no screen: no image, and no error in the status bar.
+    w.send(HostCommand::Screenshot("arch-gpu".into()));
+    assert_eq!(
+        next(&rx),
+        HostEvent::Screenshot {
+            name: "arch-gpu".into(),
+            image: None
+        }
+    );
 }

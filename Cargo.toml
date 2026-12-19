@@ -22,7 +22,7 @@ gpui-component = "1.0"
 anyhow = "1"
 thiserror = "2"
 xmltree = { version = "0.12", features = ["attribute-order"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "pnm"] }
 insta = "1.49"
 virt = "0.5"
 env_logger = "0.11"

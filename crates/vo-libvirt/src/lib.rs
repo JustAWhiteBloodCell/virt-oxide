@@ -38,6 +38,14 @@ pub struct DomainInfo {
     pub state: PowerState,
 }
 
+/// An image of a VM's screen, as the host encoded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screenshot {
+    /// `image/png` or `image/x-portable-pixmap` (QEMU's PPM).
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
 /// A connection to one host.
 pub trait Hypervisor: Send {
     fn uri(&self) -> &str;
@@ -66,6 +74,8 @@ pub trait Hypervisor: Send {
     fn create_snapshot(&mut self, name: &str, snapshot: &str, description: &str) -> Result<()>;
     /// Names of the domain's snapshots, oldest first.
     fn snapshot_names(&self, name: &str) -> Result<Vec<String>>;
+    /// The running VM's first screen.
+    fn screenshot(&self, name: &str) -> Result<Screenshot>;
 }
 
 /// In-memory hypervisor. Domains keep their XML exactly as defined.
@@ -75,6 +85,7 @@ pub struct FakeHypervisor {
     domains: BTreeMap<String, (String, PowerState)>,
     snapshots: BTreeMap<String, Vec<String>>,
     domcaps: Option<String>,
+    screens: BTreeMap<String, Screenshot>,
 }
 
 impl FakeHypervisor {
@@ -83,6 +94,13 @@ impl FakeHypervisor {
             uri: uri.into(),
             ..Default::default()
         }
+    }
+
+    /// Builder for fixtures: what `screenshot` returns for `name` while it
+    /// runs. Without one, a running fake VM shows a 4x3 black PPM.
+    pub fn with_screenshot(mut self, name: &str, shot: Screenshot) -> Self {
+        self.screens.insert(name.to_owned(), shot);
+        self
     }
 
     /// Builder for fixtures: what `domain_capabilities` returns.
@@ -217,5 +235,19 @@ impl Hypervisor for FakeHypervisor {
     fn snapshot_names(&self, name: &str) -> Result<Vec<String>> {
         self.get(name)?;
         Ok(self.snapshots.get(name).cloned().unwrap_or_default())
+    }
+
+    fn screenshot(&self, name: &str) -> Result<Screenshot> {
+        if self.state(name)? != PowerState::Running && self.state(name)? != PowerState::Paused {
+            return Err(HypervisorError::NotRunning(name.to_owned()));
+        }
+        Ok(self
+            .screens
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| Screenshot {
+                mime: "image/x-portable-pixmap".into(),
+                data: [b"P6\n4 3\n255\n".as_slice(), &[0u8; 36]].concat(),
+            }))
     }
 }

@@ -6523,6 +6523,7 @@ dependencies = [
 name = "vo-core"
 version = "0.1.0"
 dependencies = [
+ "image",
  "insta",
  "thiserror 2.0.21",
  "vo-libvirt",
@@ -6566,6 +6567,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui-component",
+ "image",
  "vo-core",
  "vo-libvirt",
  "vo-model",

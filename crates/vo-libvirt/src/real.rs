@@ -4,9 +4,10 @@ use virt::connect::Connect;
 use virt::domain::{Domain as VirtDomain, DomainState};
 use virt::enumutil::Enum;
 use virt::error::ErrorNumber;
+use virt::stream::Stream;
 use vo_model::PowerState;
 
-use crate::{DomainInfo, Hypervisor, HypervisorError, Result};
+use crate::{DomainInfo, Hypervisor, HypervisorError, Result, Screenshot};
 
 pub struct LibvirtHypervisor {
     uri: String,
@@ -138,6 +139,30 @@ impl Hypervisor for LibvirtHypervisor {
             .map_err(lv)
     }
 
+    fn screenshot(&self, name: &str) -> Result<Screenshot> {
+        let dom = self.lookup(name)?;
+        // QEMU refuses for a stopped VM; some drivers don't, so check first.
+        if !matches!(power_state(&dom)?, PowerState::Running | PowerState::Paused) {
+            return Err(HypervisorError::NotRunning(name.to_owned()));
+        }
+        let stream = Stream::new(&self.conn, 0).map_err(lv)?;
+        let mime = dom.screenshot(&stream, 0, 0).map_err(lv)?;
+        let mut data = Vec::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = stream.recv(&mut buf).map_err(lv)?;
+            if n <= 0 {
+                break;
+            }
+            data.extend_from_slice(&buf[..n as usize]);
+            if data.len() > MAX_SCREENSHOT {
+                return Err(HypervisorError::Libvirt("screenshot is too large".into()));
+            }
+        }
+        stream.finish().map_err(lv)?;
+        Ok(Screenshot { mime, data })
+    }
+
     fn snapshot_names(&self, name: &str) -> Result<Vec<String>> {
         let dom = self.lookup(name)?;
         let snaps = dom.list_all_snapshots(0).map_err(lv)?;
@@ -156,6 +181,9 @@ impl Hypervisor for LibvirtHypervisor {
         Ok(out.into_iter().map(|(_, n)| n).collect())
     }
 }
+
+/// Largest screenshot we accept (a 4K PPM is about 25 MB).
+const MAX_SCREENSHOT: usize = 64 * 1024 * 1024;
 
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")

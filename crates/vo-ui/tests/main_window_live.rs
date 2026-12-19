@@ -500,3 +500,60 @@ fn home_button_opens_connect(cx: &mut TestAppContext) {
     cx.simulate_click(b.center(), Modifiers::none());
     assert!(view.read_with(cx, |w, _| w.connect_dialog().is_some()));
 }
+
+/// A fake guest desktop: a blue gradient with a light "window" in it.
+fn fake_screen() -> std::sync::Arc<vo_core::host::Thumbnail> {
+    let (w, h) = (640u32, 360u32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let in_window = (160..480).contains(&x) && (90..270).contains(&y);
+            let px = if in_window {
+                [232, 236, 242, 255]
+            } else {
+                [20, (60 + y * 80 / h) as u8, (120 + x * 100 / w) as u8, 255]
+            };
+            rgba.extend_from_slice(&px);
+        }
+    }
+    std::sync::Arc::new(vo_core::host::Thumbnail {
+        width: w,
+        height: h,
+        rgba,
+    })
+}
+
+#[gpui::test]
+fn opening_a_running_vm_asks_for_its_screen(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
+    assert_eq!(
+        sent.take(),
+        vec![
+            HostCommand::FetchXml("win11-dev".into()),
+            HostCommand::Screenshot("win11-dev".into())
+        ]
+    );
+    // A powered-off VM has no screen to ask for.
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    assert_eq!(sent.take(), vec![HostCommand::FetchXml("arch-gpu".into())]);
+}
+
+#[test]
+fn main_window_running_vm_with_screenshot() {
+    let mut s = snap();
+    let image = s.render_view(size(px(1280.), px(800.)), |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("win11-dev", fixtures::WIN11_XML, cx);
+        w.apply(
+            0,
+            HostEvent::Screenshot {
+                name: "win11-dev".into(),
+                image: Some(fake_screen()),
+            },
+            cx,
+        );
+        w
+    });
+    assert_snapshot!("main_window_running_vm_with_screenshot", image);
+}

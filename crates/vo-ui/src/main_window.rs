@@ -1,10 +1,12 @@
 //! The main window: menu bar, toolbar, Library, VM tabs, Summary, status bar.
 
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, SharedString, Subscription, Window,
-    div, prelude::*, px,
+    ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, ImageSource, ObjectFit,
+    RenderImage, SharedString, StyledImage, Subscription, Window, div, img, prelude::*, px,
 };
 use vo_core::connection::HostsFile;
 use vo_core::firmware::FirmwareCaps;
@@ -101,6 +103,8 @@ pub struct MainWindow {
     uris: Vec<Option<String>>,
     connector: Option<Connector>,
     hosts_file: Option<HostsFile>,
+    /// Last screenshot of each VM, by (host, name).
+    screens: HashMap<(usize, String), Arc<RenderImage>>,
     /// Open VM tabs. Index 0 in the tab strip is always Home.
     tabs: Vec<VmTab>,
     /// `None` means Home.
@@ -121,6 +125,7 @@ impl MainWindow {
             connect: None,
             connector: None,
             hosts_file: None,
+            screens: HashMap::new(),
             hosts,
             tabs: Vec::new(),
             active: None,
@@ -326,6 +331,39 @@ impl MainWindow {
         }
         self.push_tab(host, name, TabConfig::Loading, cx);
         self.send(host, HostCommand::FetchXml(name.into()));
+        self.refresh_screenshot(host, name);
+    }
+
+    /// Asks for a fresh screenshot if the VM has a screen to show.
+    fn refresh_screenshot(&mut self, host: usize, name: &str) {
+        if matches!(
+            self.vm_state(host, name),
+            Some(PowerState::Running | PowerState::Paused)
+        ) {
+            self.send(host, HostCommand::Screenshot(name.into()));
+        }
+    }
+
+    /// Keeps the active tab's screenshot fresh, like VMware's live
+    /// thumbnail. Every few seconds while the window is open.
+    pub fn start_screenshot_refresh(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let alive = this.update(cx, |w, _| {
+                    if let Some(i) = w.active {
+                        let (host, name) = (w.tabs[i].host, w.tabs[i].name.clone());
+                        w.refresh_screenshot(host, &name);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Applies an event from host `host`'s worker.
@@ -337,6 +375,15 @@ impl MainWindow {
                 self.send(host, HostCommand::FetchCaps);
             }
             HostEvent::Caps(caps) => self.caps[host] = caps,
+            HostEvent::Screenshot { name, image } => match image {
+                Some(t) => {
+                    self.screens
+                        .insert((host, name), Arc::new(render_image(&t)));
+                }
+                None => {
+                    self.screens.remove(&(host, name));
+                }
+            },
             HostEvent::Disconnected(err) => {
                 node.status = HostStatus::Offline;
                 node.vms.clear();
@@ -898,19 +945,28 @@ impl MainWindow {
                     .flex()
                     .flex_col()
                     .gap(px(16.))
-                    .child(
+                    .child({
+                        let shot = self.screens.get(&(vm.host, vm.name.clone())).cloned();
                         div()
                             .h(px(220.))
                             .rounded(px(10.))
                             .bg(t.bg_sunken)
                             .border_1()
                             .border_color(t.border)
+                            .overflow_hidden()
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_color(t.off)
-                            .child("No screenshot yet"),
-                    )
+                            .map(|d| match shot {
+                                Some(image) => d.child(
+                                    img(ImageSource::Render(image))
+                                        .size_full()
+                                        .object_fit(ObjectFit::Contain),
+                                ),
+                                None => d.child("No screenshot yet"),
+                            })
+                    })
                     .when(has_pci, |d| {
                         d.child(
                             div()
@@ -1036,6 +1092,17 @@ impl MainWindow {
                 ),
         )
     }
+}
+
+/// GPUI draws images from BGRA frames.
+fn render_image(t: &vo_core::host::Thumbnail) -> RenderImage {
+    let mut bgra = t.rgba.clone();
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    let buf = image::RgbaImage::from_raw(t.width, t.height, bgra)
+        .expect("thumbnail size matches its pixels");
+    RenderImage::new(vec![image::Frame::new(buf)])
 }
 
 fn host_label(host: &HostNode) -> String {

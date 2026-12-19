@@ -9,7 +9,8 @@ that owns the libvirt connection, so the UI never blocks on libvirt. Opening a
 VM tab reads its real definition, the library follows power state (polled
 every 2 s, so `virsh` changes show up), and power on, pause/resume, shut down
 and power off work from the toolbar, the Summary page and VMware's shortcuts.
-VM Settings (Ctrl+D) edits memory, processors and firmware against the host's
+Running VMs show a live screenshot on their Summary page, refreshed every few
+seconds, over local and SSH connections alike. VM Settings (Ctrl+D) edits memory, processors and firmware against the host's
 real capabilities, takes a snapshot before a firmware switch, and saves
 through the host's worker.
 

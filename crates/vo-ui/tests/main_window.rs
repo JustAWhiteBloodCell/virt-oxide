@@ -51,8 +51,15 @@ fn clicking_a_vm_in_the_library_opens_its_tab(cx: &mut TestAppContext) {
         assert_eq!(w.active_tab_title(), "fedora-41");
         assert_eq!(w.selected_vm(), Some("fedora-41"));
     });
-    // The tab asks the host's worker for the live XML.
-    assert_eq!(sent.take(), vec![HostCommand::FetchXml("fedora-41".into())]);
+    // The tab asks the host's worker for the VM's XML, and (it is paused,
+    // so it has a screen) for a screenshot.
+    assert_eq!(
+        sent.take(),
+        vec![
+            HostCommand::FetchXml("fedora-41".into()),
+            HostCommand::Screenshot("fedora-41".into())
+        ]
+    );
 
     // Clicking it again focuses the existing tab instead of opening another.
     cx.simulate_click(row.center(), Modifiers::none());
