@@ -1,0 +1,10 @@
+---
+source: crates/vo-core/tests/firmware_plan.rs
+expression: "lines.join(\"\\n\")"
+---
+Firmware: BIOS → UEFI
+Loader: /usr/share/edk2/x64/OVMF_CODE.4m.fd (read-only, pflash)
+NVRAM: create /var/lib/libvirt/qemu/nvram/arch-gpu_VARS.fd from OVMF_VARS.4m.fd
+Machine type: pc-i440fx-10.1 → pc-q35-10.1 (UEFI needs q35)
+Disk bus: hdc: IDE → SATA
+Snapshot: "before-uefi-switch" taken first, so you can roll back

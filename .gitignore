@@ -1,0 +1,5 @@
+/target
+*.new.png
+*.diff.png
+*.pending-snap
+*.snap.new

@@ -1,0 +1,13 @@
+[package]
+name = "vo-model"
+description = "Typed, lossless view over libvirt domain XML"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+xmltree.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+insta.workspace = true

@@ -1,0 +1,65 @@
+//! The VM tab's Summary page, as data.
+
+use vo_model::{DiskDevice, Domain, PowerState};
+
+/// What the Summary page shows for one VM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VmSummary {
+    pub title: String,
+    pub subtitle: String,
+    pub primary_action: &'static str,
+    pub devices: Vec<(String, String)>,
+}
+
+impl VmSummary {
+    pub fn new(domain: &Domain, state: PowerState, host_label: &str) -> Self {
+        let primary_action = match state {
+            PowerState::Running | PowerState::Paused => "Open console",
+            PowerState::Suspended => "Resume this virtual machine",
+            PowerState::ShutOff | PowerState::Crashed => "Power on this virtual machine",
+        };
+        Self {
+            title: domain.name().to_owned(),
+            subtitle: format!("{} · {host_label}", state.label()),
+            primary_action,
+            devices: device_rows(domain),
+        }
+    }
+}
+
+/// Device list rows, labelled the way VMware's Summary page labels them.
+pub fn device_rows(domain: &Domain) -> Vec<(String, String)> {
+    let mut rows = vec![
+        ("Memory".to_owned(), format_kib(domain.memory_kib())),
+        ("Processors".to_owned(), domain.vcpus().to_string()),
+    ];
+    for disk in domain.disks() {
+        let source = disk
+            .source
+            .as_deref()
+            .map(|s| s.rsplit('/').next().unwrap_or(s).to_owned())
+            .unwrap_or_else(|| "empty".to_owned());
+        let label = match disk.device {
+            DiskDevice::Cdrom => format!("CD/DVD ({})", disk.bus),
+            DiskDevice::Floppy => "Floppy".to_owned(),
+            _ => format!("Hard disk ({})", disk.bus),
+        };
+        rows.push((label, source));
+    }
+    rows.push(("Firmware".to_owned(), domain.firmware().to_string()));
+    if let Some(machine) = domain.machine() {
+        rows.push(("Machine".to_owned(), machine.to_owned()));
+    }
+    rows
+}
+
+fn format_kib(kib: u64) -> String {
+    const GIB: u64 = 1024 * 1024;
+    if kib >= GIB && kib % GIB == 0 {
+        format!("{} GiB", kib / GIB)
+    } else if kib >= GIB {
+        format!("{:.1} GiB", kib as f64 / GIB as f64)
+    } else {
+        format!("{} MiB", kib / 1024)
+    }
+}

@@ -1,0 +1,10 @@
+---
+source: crates/vo-core/tests/summary.rs
+expression: "rows.join(\"\\n\")"
+---
+Memory: 16 GiB
+Processors: 8
+Hard disk (virtio): arch-gpu.qcow2
+CD/DVD (IDE): archlinux-2026.12.01-x86_64.iso
+Firmware: BIOS
+Machine: pc-i440fx-10.1
