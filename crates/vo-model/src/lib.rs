@@ -6,7 +6,9 @@
 //! round trip untouched. That is a hard rule: saving a VM must never drop
 //! settings that virt-oxide does not know about.
 
+mod display;
 pub mod network;
+pub use display::{Accel, Display3d};
 mod power;
 pub use power::PowerState;
 
@@ -29,6 +31,8 @@ pub enum ModelError {
     NotANetwork(String),
     #[error("no network adapter number {0}")]
     NoSuchInterface(usize),
+    #[error("{0:?} is not a PCI address like 0000:03:00.0")]
+    BadPciAddress(String),
 }
 
 /// Boot firmware of a guest.

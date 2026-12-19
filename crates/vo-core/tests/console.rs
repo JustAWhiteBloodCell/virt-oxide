@@ -34,7 +34,10 @@ fn open(h: &FakeHypervisor, name: &str) -> HostEvent {
     w.send(HostCommand::OpenConsole(name.into()));
     loop {
         let ev = rx.recv_timeout(WAIT).expect("worker answers");
-        if matches!(ev, HostEvent::Console { .. } | HostEvent::Failed { .. }) {
+        if matches!(
+            ev,
+            HostEvent::Console { .. } | HostEvent::Failed { .. } | HostEvent::NoVncDisplay { .. }
+        ) {
             return ev;
         }
     }
@@ -190,5 +193,36 @@ fn powering_off_closes_the_console() {
             ConsoleEvent::Frame => {}
             other => panic!("unexpected {other:?}"),
         }
+    }
+}
+
+#[test]
+fn a_spice_only_vm_says_so_instead_of_hanging() {
+    let h = fake().with_domain(
+        &ARCH_BIOS.replace("<name>arch-gpu</name>", "<name>fedora</name>"),
+        PowerState::Running,
+    );
+    assert_eq!(
+        open(&h, "fedora"),
+        HostEvent::NoVncDisplay {
+            name: "fedora".into(),
+            kind: "spice".into(),
+        }
+    );
+}
+
+#[test]
+fn a_display_that_never_speaks_vnc_times_out() {
+    // SPICE waits for the client to speak first; so would we, forever.
+    let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let _console = Console::start_with_timeout(ours, Duration::from_millis(200), move |ev| {
+        let _ = tx.send(ev);
+    });
+    match next(&rx) {
+        ConsoleEvent::Closed(Some(reason)) => {
+            assert!(reason.contains("didn't answer"), "{reason}");
+        }
+        other => panic!("expected a timeout, got {other:?}"),
     }
 }

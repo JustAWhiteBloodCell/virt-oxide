@@ -22,6 +22,9 @@ pub enum VncError {
     /// The other end hung up (the VM powered off, or we closed it).
     #[error("the VM's display closed the connection")]
     Closed,
+    /// A read timeout set on the socket ran out.
+    #[error("the VM's display stopped answering")]
+    TimedOut,
     #[error("not a VNC server (got {0:?})")]
     NotVnc(String),
     #[error("the VM's display asks for a password, which virt-oxide can't send yet")]
@@ -40,6 +43,7 @@ impl From<io::Error> for VncError {
             io::ErrorKind::UnexpectedEof
             | io::ErrorKind::BrokenPipe
             | io::ErrorKind::ConnectionReset => Self::Closed,
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => Self::TimedOut,
             _ => Self::Io(e.to_string()),
         }
     }

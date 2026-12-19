@@ -1,0 +1,20 @@
+<device>
+  <name>pci_0000_03_00_1</name>
+  <parent>pci_0000_02_00_0</parent>
+  <driver>
+    <name>snd_hda_intel</name>
+  </driver>
+  <capability type='pci'>
+    <class>0x040300</class>
+    <domain>0</domain>
+    <bus>3</bus>
+    <slot>0</slot>
+    <function>1</function>
+    <product id='0xab30'>Navi 31 HDMI/DP Audio</product>
+    <vendor id='0x1002'>Advanced Micro Devices, Inc. [AMD/ATI]</vendor>
+    <iommuGroup number='14'>
+      <address domain='0x0000' bus='0x03' slot='0x00' function='0x0'/>
+      <address domain='0x0000' bus='0x03' slot='0x00' function='0x1'/>
+    </iommuGroup>
+  </capability>
+</device>

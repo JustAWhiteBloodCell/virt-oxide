@@ -29,6 +29,10 @@ pub enum HypervisorError {
     InvalidXml(String),
     #[error("libvirt: {0}")]
     Libvirt(String),
+    /// The console speaks VNC, and the VM only has another kind of display
+    /// (`spice`), or none (`kind` is empty).
+    #[error("{name} has no VNC display (it has {})", if kind.is_empty() { "none" } else { kind })]
+    NoVncDisplay { name: String, kind: String },
 }
 
 pub type Result<T> = std::result::Result<T, HypervisorError>;
@@ -100,6 +104,124 @@ pub struct VolumeInfo {
     pub capacity: u64,
     /// Bytes it takes on the host.
     pub allocation: u64,
+}
+
+/// A PCI device on the host, from libvirt's node devices.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PciDevice {
+    /// `0000:03:00.0`.
+    pub address: String,
+    /// PCI class code: `0x0300xx` display, `0x0403xx` audio, `0x0604xx`
+    /// bridge.
+    pub class: u32,
+    pub vendor: String,
+    pub product: String,
+    /// The kernel driver bound now (`amdgpu`, `vfio-pci`), if any.
+    pub driver: Option<String>,
+    /// `None` when the IOMMU is off.
+    pub iommu_group: Option<u32>,
+    /// Every device in the IOMMU group, itself included.
+    pub group: Vec<String>,
+    /// Its DRM render node (`/dev/dri/renderD128`), for GPUs.
+    pub render_node: Option<String>,
+}
+
+/// Reads libvirt node-device XML (PCI and DRM devices) into PCI devices,
+/// each with its render node, sorted by address. Others are skipped.
+pub fn parse_node_devices(xmls: &[String]) -> Vec<PciDevice> {
+    use xmltree::Element;
+    let parsed: Vec<Element> = xmls
+        .iter()
+        .filter_map(|x| Element::parse(x.as_bytes()).ok())
+        .collect();
+    let text = |e: Option<&Element>| {
+        e.and_then(|e| e.get_text())
+            .map(|t| t.trim().to_owned())
+            .unwrap_or_default()
+    };
+    let num = |t: &str| {
+        let t = t.trim();
+        t.strip_prefix("0x")
+            .map_or_else(|| t.parse().ok(), |h| u32::from_str_radix(h, 16).ok())
+            .unwrap_or(0)
+    };
+    let attr_num = |e: &Element, k: &str| e.attributes.get(k).map_or(0, |v| num(v));
+    let mut out = Vec::new();
+    let mut names = std::collections::HashMap::new();
+    for dev in &parsed {
+        let Some(cap) = dev
+            .children
+            .iter()
+            .filter_map(|c| c.as_element())
+            .find(|c| {
+                c.name == "capability" && c.attributes.get("type").is_some_and(|t| t == "pci")
+            })
+        else {
+            continue;
+        };
+        let field = |k: &str| num(&text(cap.get_child(k)));
+        let address = format!(
+            "{:04x}:{:02x}:{:02x}.{:x}",
+            field("domain"),
+            field("bus"),
+            field("slot"),
+            field("function")
+        );
+        let group_el = cap.get_child("iommuGroup");
+        let group = group_el
+            .map(|g| {
+                g.children
+                    .iter()
+                    .filter_map(|c| c.as_element())
+                    .filter(|a| a.name == "address")
+                    .map(|a| {
+                        format!(
+                            "{:04x}:{:02x}:{:02x}.{:x}",
+                            attr_num(a, "domain"),
+                            attr_num(a, "bus"),
+                            attr_num(a, "slot"),
+                            attr_num(a, "function")
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.insert(text(dev.get_child("name")), out.len());
+        out.push(PciDevice {
+            address,
+            class: field("class"),
+            vendor: text(cap.get_child("vendor")),
+            product: text(cap.get_child("product")),
+            driver: Some(text(
+                dev.get_child("driver").and_then(|d| d.get_child("name")),
+            ))
+            .filter(|d| !d.is_empty()),
+            iommu_group: group_el.map(|g| attr_num(g, "number")),
+            group,
+            render_node: None,
+        });
+    }
+    for dev in &parsed {
+        let is_render = dev.children.iter().filter_map(|c| c.as_element()).any(|c| {
+            c.name == "capability"
+                && c.attributes.get("type").is_some_and(|t| t == "drm")
+                && text(c.get_child("type")) == "render"
+        });
+        if !is_render {
+            continue;
+        }
+        let node = dev
+            .children
+            .iter()
+            .filter_map(|c| c.as_element())
+            .find(|c| c.name == "devnode" && c.attributes.get("type").is_some_and(|t| t == "dev"))
+            .map(|c| text(Some(c)));
+        if let (Some(&i), Some(node)) = (names.get(&text(dev.get_child("parent"))), node) {
+            out[i].render_node = Some(node);
+        }
+    }
+    out.sort_by(|a, b| a.address.cmp(&b.address));
+    out
 }
 
 /// One snapshot of a VM, as the snapshot manager shows it.
@@ -381,6 +503,10 @@ pub trait Hypervisor: Send {
     fn host_nics(&self) -> Result<Vec<HostNic>> {
         Ok(Vec::new())
     }
+    /// The host's PCI devices with IOMMU groups and render nodes.
+    fn host_pci_devices(&self) -> Result<Vec<PciDevice>> {
+        Ok(Vec::new())
+    }
     /// Creates an empty volume of `capacity` bytes in `format` (`qcow2`,
     /// `raw`) and returns its path.
     fn create_volume(
@@ -454,6 +580,7 @@ pub struct FakeHypervisor {
     /// Networks by name: definition, running, autostart.
     networks: BTreeMap<String, NetworkDef>,
     nics: Vec<HostNic>,
+    pci: Vec<PciDevice>,
     pools: Vec<PoolInfo>,
     /// Volumes by pool, in the order they were made.
     volumes: Vec<(String, VolumeInfo)>,
@@ -530,6 +657,13 @@ impl FakeHypervisor {
             mac: None,
             physical,
         });
+        self
+    }
+
+    /// Builder for fixtures: a PCI device on the host.
+    pub fn with_pci_device(mut self, dev: PciDevice) -> Self {
+        self.pci.push(dev);
+        self.pci.sort_by(|a, b| a.address.cmp(&b.address));
         self
     }
 
@@ -851,6 +985,16 @@ impl Hypervisor for FakeHypervisor {
         if !matches!(self.state(name)?, PowerState::Running | PowerState::Paused) {
             return Err(HypervisorError::NotRunning(name.to_owned()));
         }
+        // Fixtures without any <graphics> still get the fake desktop.
+        let displays = Domain::parse(&self.domain_xml(name)?)
+            .map(|d| d.displays())
+            .unwrap_or_default();
+        if !displays.is_empty() && !displays.iter().any(|k| k == "vnc") {
+            return Err(HypervisorError::NoVncDisplay {
+                name: name.to_owned(),
+                kind: displays[0].clone(),
+            });
+        }
         let (server, client) =
             UnixStream::pair().map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
         let desktop = vo_vnc::fake::FakeDesktop::new(name, 1024, 768);
@@ -967,6 +1111,10 @@ impl Hypervisor for FakeHypervisor {
 
     fn host_nics(&self) -> Result<Vec<HostNic>> {
         Ok(self.nics.clone())
+    }
+
+    fn host_pci_devices(&self) -> Result<Vec<PciDevice>> {
+        Ok(self.pci.clone())
     }
 
     fn storage_pools(&self) -> Result<Vec<PoolInfo>> {

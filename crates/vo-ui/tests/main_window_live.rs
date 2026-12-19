@@ -599,3 +599,79 @@ fn main_window_running_vm_with_screenshot() {
     });
     assert_snapshot!("main_window_running_vm_with_screenshot", image);
 }
+
+/// A SPICE-only VM (virt-manager's default on Fedora): the console can't
+/// show it, so the Summary says why and offers to add a VNC display.
+#[gpui::test]
+fn a_spice_vm_offers_to_add_a_vnc_display(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    let spice = fixtures::WIN11_XML.replace(
+        "</devices>",
+        "<graphics type='spice' autoport='yes'/></devices>",
+    );
+    view.update(cx, |w, cx| w.open_vm("win11-dev", &spice, cx));
+    assert_eq!(
+        sent.take(),
+        vec![HostCommand::OpenConsole("win11-dev".into())]
+    );
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::NoVncDisplay {
+                name: "win11-dev".into(),
+                kind: "spice".into(),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    // It doesn't keep retrying while the VM runs.
+    assert_eq!(sent.take(), vec![]);
+    let button = cx
+        .debug_bounds("summary-add-vnc")
+        .expect("the Add a VNC display button is drawn");
+    cx.simulate_click(button.center(), Modifiers::none());
+    let cmds = sent.take();
+    let [HostCommand::Define { xml, .. }] = &cmds[..] else {
+        panic!("expected one Define, got {cmds:?}");
+    };
+    let d = vo_model::Domain::parse(xml).unwrap();
+    assert_eq!(d.displays(), vec!["spice", "vnc"]);
+    // The host stores it; the button gives way to "power off and on".
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Xml {
+                name: "win11-dev".into(),
+                xml: xml.clone(),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("summary-add-vnc").is_none());
+    assert!(cx.debug_bounds("summary-no-vnc").is_some());
+}
+
+#[test]
+fn main_window_spice_only() {
+    let mut s = snap();
+    let image = s.render_view(size(px(1280.), px(800.)), |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        let spice = fixtures::WIN11_XML.replace(
+            "</devices>",
+            "<graphics type='spice' autoport='yes'/></devices>",
+        );
+        w.open_vm("win11-dev", &spice, cx);
+        w.apply(
+            0,
+            HostEvent::NoVncDisplay {
+                name: "win11-dev".into(),
+                kind: "spice".into(),
+            },
+            cx,
+        );
+        w
+    });
+    assert_snapshot!("main_window_spice_only", image);
+}

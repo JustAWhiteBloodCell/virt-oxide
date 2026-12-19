@@ -74,6 +74,12 @@ fn the_vnc_address_comes_from_the_live_xml() {
         vnc_address(&spice),
         Err(TunnelError::NotVnc("spice".into()))
     );
+    // SPICE first, VNC second (a SPICE VM with a VNC display added).
+    let both = LIVE.replace(
+        "<devices>",
+        "<devices><graphics type='spice' port='5900'><listen type='address' address='127.0.0.1'/></graphics>",
+    );
+    assert_eq!(vnc_address(&both).unwrap(), ("127.0.0.1".into(), 5901));
     let socket = r#"<domain><devices><graphics type='vnc' port='-1'>
         <listen type='socket' socket='/run/libvirt/qemu/vnc.sock'/></graphics></devices></domain>"#;
     assert!(matches!(

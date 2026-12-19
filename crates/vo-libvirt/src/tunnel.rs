@@ -87,14 +87,20 @@ impl SshTarget {
 pub fn vnc_address(live_xml: &str) -> Result<(String, u16), TunnelError> {
     let root = xmltree::Element::parse(live_xml.as_bytes())
         .map_err(|e| TunnelError::Xml(e.to_string()))?;
-    let g = root
-        .get_child("devices")
-        .and_then(|d| d.get_child("graphics"))
-        .ok_or(TunnelError::NoGraphics)?;
-    let kind = g.attributes.get("type").map(String::as_str).unwrap_or("");
-    if kind != "vnc" {
-        return Err(TunnelError::NotVnc(kind.to_owned()));
-    }
+    let devices = root.get_child("devices").ok_or(TunnelError::NoGraphics)?;
+    let graphics: Vec<&xmltree::Element> = devices
+        .children
+        .iter()
+        .filter_map(xmltree::XMLNode::as_element)
+        .filter(|e| e.name == "graphics")
+        .collect();
+    let kind = |g: &xmltree::Element| g.attributes.get("type").cloned().unwrap_or_default();
+    let first = graphics.first().ok_or(TunnelError::NoGraphics)?;
+    // SPICE may come first; the console wants the VNC one.
+    let g = *graphics
+        .iter()
+        .find(|g| kind(g) == "vnc")
+        .ok_or_else(|| TunnelError::NotVnc(kind(first)))?;
     if let Some(l) = g.get_child("listen")
         && l.attributes.get("type").map(String::as_str) == Some("socket")
     {

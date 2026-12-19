@@ -1,0 +1,8 @@
+<device>
+  <name>drm_card0</name>
+  <devnode type='dev'>/dev/dri/card0</devnode>
+  <parent>pci_0000_00_02_0</parent>
+  <capability type='drm'>
+    <type>primary</type>
+  </capability>
+</device>

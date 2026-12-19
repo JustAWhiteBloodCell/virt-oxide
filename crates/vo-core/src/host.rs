@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use vo_libvirt::{Hypervisor, Result};
+use vo_libvirt::{Hypervisor, HypervisorError, Result};
 use vo_model::{Domain, PowerState};
 
 use crate::console::GraphicsSocket;
@@ -238,6 +238,12 @@ pub enum HostEvent {
         name: String,
         socket: GraphicsSocket,
     },
+    /// The console can't open: the VM's display is `kind` (`spice`), not
+    /// VNC, or it has none (`kind` empty).
+    NoVncDisplay {
+        name: String,
+        kind: String,
+    },
 }
 
 /// A decoded, downscaled screenshot.
@@ -445,12 +451,20 @@ where
                 });
                 Ok(())
             }
-            HostCommand::OpenConsole(name) => hv.open_graphics(name).map(|s| {
-                (self.emit)(HostEvent::Console {
-                    name: name.clone(),
-                    socket: GraphicsSocket::new(s),
-                })
-            }),
+            HostCommand::OpenConsole(name) => match hv.open_graphics(name) {
+                Ok(s) => {
+                    (self.emit)(HostEvent::Console {
+                        name: name.clone(),
+                        socket: GraphicsSocket::new(s),
+                    });
+                    Ok(())
+                }
+                Err(HypervisorError::NoVncDisplay { name, kind }) => {
+                    (self.emit)(HostEvent::NoVncDisplay { name, kind });
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            },
             HostCommand::FetchResources => {
                 self.resources();
                 Ok(())

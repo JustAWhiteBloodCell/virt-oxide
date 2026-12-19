@@ -1,0 +1,438 @@
+//! 3D acceleration (virgl and Venus) and PCI passthrough.
+//!
+//! virgl is plain libvirt XML: a virtio video model with `accel3d`, plus an
+//! OpenGL-capable display. Venus has no libvirt XML of its own yet, so it
+//! is switched on with a `qemu:override` of the video device's `venus`
+//! property, which needs `blob` resources and shared guest memory.
+
+use xmltree::{Element, XMLNode};
+
+use crate::{Domain, ModelError, child_or_insert, insert_device, remove_children};
+
+const QEMU_NS: &str = "http://libvirt.org/schemas/domain/qemu/1.0";
+/// The alias virt-oxide gives the video device so the override can find it.
+/// libvirt requires user aliases to start with `ua-`.
+const VIDEO_ALIAS: &str = "ua-video0";
+/// Host memory window for Venus blob resources (4 GiB).
+const VENUS_HOSTMEM: &str = "4294967296";
+
+/// How the guest's display is accelerated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Accel {
+    /// Plain 2D: whatever video model the VM has, no host GPU involved.
+    #[default]
+    Basic,
+    /// OpenGL through virglrenderer.
+    Virgl,
+    /// Vulkan through virglrenderer's Venus backend (OpenGL too).
+    Venus,
+}
+
+/// 3D settings of a VM.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Display3d {
+    pub accel: Accel,
+    /// The host render node (`/dev/dri/renderD128`), or `None` to let
+    /// libvirt pick one.
+    pub render_node: Option<String>,
+}
+
+impl Domain {
+    /// The VM's 3D acceleration, read back from its XML.
+    pub fn display3d(&self) -> Display3d {
+        let Some(devices) = self.root.get_child("devices") else {
+            return Display3d::default();
+        };
+        let accel3d = children(devices, "video")
+            .filter_map(|v| v.get_child("model"))
+            .filter_map(|m| m.get_child("acceleration"))
+            .any(|a| attr(a, "accel3d") == Some("yes"));
+        let render_node = children(devices, "graphics")
+            .filter_map(|g| g.get_child("gl"))
+            .find_map(|gl| attr(gl, "rendernode"))
+            .map(str::to_owned);
+        let accel = match (accel3d, self.venus_property().is_some()) {
+            (false, _) => Accel::Basic,
+            (true, false) => Accel::Virgl,
+            (true, true) => Accel::Venus,
+        };
+        Display3d { accel, render_node }
+    }
+
+    /// Switches 3D acceleration, rewriting only the elements it owns.
+    pub fn set_display3d(&mut self, want: &Display3d) {
+        self.clear_3d();
+        if want.accel == Accel::Basic {
+            return;
+        }
+        let venus = want.accel == Accel::Venus;
+        let devices = child_or_insert(&mut self.root, "devices");
+
+        // Video: virtio with 3D on the first (primary) adapter.
+        if !devices
+            .children
+            .iter()
+            .any(|n| n.as_element().is_some_and(|e| e.name == "video"))
+        {
+            insert_device(&mut self.root, "video", Element::new("video"));
+        }
+        let devices = child_or_insert(&mut self.root, "devices");
+        let video = devices
+            .children
+            .iter_mut()
+            .filter_map(XMLNode::as_mut_element)
+            .find(|e| e.name == "video")
+            .expect("ensured above");
+        let model = child_or_insert(video, "model");
+        if attr(model, "type") != Some("virtio") {
+            // qxl's ram/vram/vgamem mean nothing to virtio.
+            for k in ["ram", "vram", "vram64", "vgamem"] {
+                model.attributes.shift_remove(k);
+            }
+            model.attributes.insert("type".into(), "virtio".into());
+        }
+        if venus {
+            model.attributes.insert("blob".into(), "on".into());
+        }
+        let mut acc = Element::new("acceleration");
+        acc.attributes.insert("accel3d".into(), "yes".into());
+        model.children.push(XMLNode::Element(acc));
+        if venus {
+            remove_children(video, "alias");
+            let mut alias = Element::new("alias");
+            alias.attributes.insert("name".into(), VIDEO_ALIAS.into());
+            video.children.push(XMLNode::Element(alias));
+        }
+
+        // Display: reuse a SPICE/D-Bus display that already does GL, else
+        // render offscreen with egl-headless next to VNC/SPICE.
+        let gl_display = devices
+            .children
+            .iter_mut()
+            .filter_map(XMLNode::as_mut_element)
+            .filter(|e| e.name == "graphics")
+            .find_map(|g| {
+                g.get_mut_child("gl")
+                    .filter(|gl| gl.attributes.get("enable").is_some_and(|v| v == "yes"))
+            });
+        let gl = match gl_display {
+            Some(gl) => {
+                gl.attributes.shift_remove("rendernode");
+                Some(gl)
+            }
+            None => None,
+        };
+        let node = want.render_node.clone();
+        if let Some(gl) = gl {
+            if let Some(n) = node {
+                gl.attributes.insert("rendernode".into(), n);
+            }
+        } else {
+            let mut g = Element::new("graphics");
+            g.attributes.insert("type".into(), "egl-headless".into());
+            let mut gl = Element::new("gl");
+            if let Some(n) = node {
+                gl.attributes.insert("rendernode".into(), n);
+            }
+            g.children.push(XMLNode::Element(gl));
+            insert_device(&mut self.root, "graphics", g);
+        }
+
+        if venus {
+            let mb = child_or_insert_before(&mut self.root, "memoryBacking", "devices");
+            remove_children(mb, "source");
+            remove_children(mb, "access");
+            let mut source = Element::new("source");
+            source.attributes.insert("type".into(), "memfd".into());
+            let mut access = Element::new("access");
+            access.attributes.insert("mode".into(), "shared".into());
+            mb.children.push(XMLNode::Element(source));
+            mb.children.push(XMLNode::Element(access));
+            self.add_venus_override();
+        }
+    }
+
+    /// PCI passthrough: adds `addr` (`dddd:bb:ss.f`) as a managed hostdev,
+    /// so libvirt binds it to vfio-pci at power on and back afterwards.
+    pub fn add_pci_hostdev(&mut self, addr: &str) -> Result<(), ModelError> {
+        let parts = parse_pci(addr).ok_or_else(|| ModelError::BadPciAddress(addr.to_owned()))?;
+        let canonical = format!(
+            "{:04x}:{:02x}:{:02x}.{:x}",
+            parts[0], parts[1], parts[2], parts[3]
+        );
+        if self.pci_hostdevs().contains(&canonical) {
+            return Ok(());
+        }
+        let mut address = Element::new("address");
+        for (k, v) in [
+            ("domain", format!("0x{:04x}", parts[0])),
+            ("bus", format!("0x{:02x}", parts[1])),
+            ("slot", format!("0x{:02x}", parts[2])),
+            ("function", format!("0x{:x}", parts[3])),
+        ] {
+            address.attributes.insert(k.into(), v);
+        }
+        let mut source = Element::new("source");
+        source.children.push(XMLNode::Element(address));
+        let mut hostdev = Element::new("hostdev");
+        for (k, v) in [("mode", "subsystem"), ("type", "pci"), ("managed", "yes")] {
+            hostdev.attributes.insert(k.into(), v.into());
+        }
+        hostdev.children.push(XMLNode::Element(source));
+        insert_device(&mut self.root, "hostdev", hostdev);
+        Ok(())
+    }
+
+    /// Stops passing `addr` through. Unknown addresses are ignored.
+    pub fn remove_pci_hostdev(&mut self, addr: &str) {
+        let Some(want) = parse_pci(addr) else {
+            return;
+        };
+        let Some(devices) = self.root.get_mut_child("devices") else {
+            return;
+        };
+        devices.children.retain(|n| {
+            let Some(e) = n.as_element() else {
+                return true;
+            };
+            if e.name != "hostdev" || attr(e, "type") != Some("pci") {
+                return true;
+            }
+            let Some(a) = e.get_child("source").and_then(|s| s.get_child("address")) else {
+                return true;
+            };
+            let hex = |k: &str| {
+                attr(a, k).and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+            };
+            let have = [hex("domain"), hex("bus"), hex("slot"), hex("function")];
+            have != want.map(Some)
+        });
+    }
+
+    /// Removes every element 3D acceleration adds, leaving the rest.
+    fn clear_3d(&mut self) {
+        let uses_virtiofs = self.root.get_child("devices").is_some_and(|d| {
+            children(d, "filesystem")
+                .filter_map(|f| f.get_child("driver"))
+                .any(|dr| attr(dr, "type") == Some("virtiofs"))
+        });
+        if let Some(devices) = self.root.get_mut_child("devices") {
+            devices.children.retain(|n| {
+                n.as_element().is_none_or(|e| {
+                    !(e.name == "graphics" && attr(e, "type") == Some("egl-headless"))
+                })
+            });
+            for e in devices
+                .children
+                .iter_mut()
+                .filter_map(XMLNode::as_mut_element)
+            {
+                match e.name.as_str() {
+                    "video" => {
+                        if let Some(m) = e.get_mut_child("model") {
+                            remove_children(m, "acceleration");
+                            m.attributes.shift_remove("blob");
+                        }
+                        let ours = e
+                            .get_child("alias")
+                            .is_some_and(|a| attr(a, "name") == Some(VIDEO_ALIAS));
+                        if ours {
+                            remove_children(e, "alias");
+                        }
+                    }
+                    "graphics" => {
+                        if let Some(gl) = e.get_mut_child("gl") {
+                            gl.attributes.shift_remove("rendernode");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !uses_virtiofs && let Some(mb) = self.root.get_mut_child("memoryBacking") {
+            let memfd = mb
+                .get_child("source")
+                .is_some_and(|s| attr(s, "type") == Some("memfd"));
+            let shared = mb
+                .get_child("access")
+                .is_some_and(|a| attr(a, "mode") == Some("shared"));
+            if memfd && shared {
+                remove_children(mb, "source");
+                remove_children(mb, "access");
+            }
+            if mb.children.iter().all(|n| n.as_element().is_none()) {
+                remove_children(&mut self.root, "memoryBacking");
+            }
+        }
+        self.remove_venus_override();
+    }
+
+    /// The `venus` property in our `qemu:override`, if present.
+    fn venus_property(&self) -> Option<&Element> {
+        qemu_children(&self.root, "override")
+            .flat_map(|o| qemu_children(o, "device"))
+            .filter(|d| attr(d, "alias") == Some(VIDEO_ALIAS))
+            .flat_map(|d| qemu_children(d, "frontend"))
+            .flat_map(|f| qemu_children(f, "property"))
+            .find(|p| attr(p, "name") == Some("venus") && attr(p, "value") == Some("true"))
+    }
+
+    fn add_venus_override(&mut self) {
+        let ns = self
+            .root
+            .namespaces
+            .get_or_insert_with(xmltree::Namespace::empty);
+        if !ns.0.values().any(|u| u == QEMU_NS) {
+            ns.put("qemu", QEMU_NS);
+        }
+        let prefix =
+            ns.0.iter()
+                .find(|(_, u)| *u == QEMU_NS)
+                .map(|(p, _)| p.clone())
+                .expect("just ensured");
+        let ns = ns.clone();
+        let q = |name: &str| {
+            let mut e = Element::new(name);
+            e.prefix = Some(prefix.clone());
+            e.namespace = Some(QEMU_NS.to_owned());
+            e.namespaces = Some(ns.clone());
+            e
+        };
+        let mut frontend = q("frontend");
+        for (name, ty, value) in [
+            ("venus", "bool", "true"),
+            ("hostmem", "unsigned", VENUS_HOSTMEM),
+        ] {
+            let mut p = q("property");
+            p.attributes.insert("name".into(), name.into());
+            p.attributes.insert("type".into(), ty.into());
+            p.attributes.insert("value".into(), value.into());
+            frontend.children.push(XMLNode::Element(p));
+        }
+        let mut device = q("device");
+        device.attributes.insert("alias".into(), VIDEO_ALIAS.into());
+        device.children.push(XMLNode::Element(frontend));
+
+        let existing = self.root.children.iter_mut().find_map(|n| {
+            n.as_mut_element()
+                .filter(|e| e.name == "override" && e.namespace.as_deref() == Some(QEMU_NS))
+        });
+        match existing {
+            Some(o) => o.children.push(XMLNode::Element(device)),
+            None => {
+                let mut o = q("override");
+                o.children.push(XMLNode::Element(device));
+                self.root.children.push(XMLNode::Element(o));
+            }
+        }
+    }
+
+    fn remove_venus_override(&mut self) {
+        let is_override =
+            |e: &Element| e.name == "override" && e.namespace.as_deref() == Some(QEMU_NS);
+        for o in self
+            .root
+            .children
+            .iter_mut()
+            .filter_map(XMLNode::as_mut_element)
+            .filter(|e| is_override(e))
+        {
+            o.children.retain(|n| {
+                n.as_element()
+                    .is_none_or(|d| !(d.name == "device" && attr(d, "alias") == Some(VIDEO_ALIAS)))
+            });
+        }
+        self.root.children.retain(|n| {
+            n.as_element().is_none_or(|e| {
+                !is_override(e) || e.children.iter().any(|c| c.as_element().is_some())
+            })
+        });
+    }
+}
+
+fn attr<'a>(e: &'a Element, k: &str) -> Option<&'a str> {
+    e.attributes.get(k).map(String::as_str)
+}
+
+fn children<'a>(e: &'a Element, name: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
+    e.children
+        .iter()
+        .filter_map(XMLNode::as_element)
+        .filter(move |c| c.name == name)
+}
+
+fn qemu_children<'a>(e: &'a Element, name: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
+    children(e, name).filter(|c| c.namespace.as_deref() == Some(QEMU_NS))
+}
+
+/// `dddd:bb:ss.f` (or `bb:ss.f`) to its four numbers.
+fn parse_pci(addr: &str) -> Option<[u32; 4]> {
+    let (rest, function) = addr.rsplit_once('.')?;
+    let mut parts: Vec<&str> = rest.split(':').collect();
+    if parts.len() == 2 {
+        parts.insert(0, "0000");
+    }
+    let [domain, bus, slot] = parts[..] else {
+        return None;
+    };
+    let hex = |s: &str| u32::from_str_radix(s, 16).ok();
+    let out = [hex(domain)?, hex(bus)?, hex(slot)?, hex(function)?];
+    (out[1] <= 0xff && out[2] <= 0x1f && out[3] <= 7).then_some(out)
+}
+
+/// Like `child_or_insert`, but a new child goes before `before`, as libvirt
+/// orders `<memoryBacking>` ahead of `<devices>`.
+fn child_or_insert_before<'a>(
+    parent: &'a mut Element,
+    name: &str,
+    before: &str,
+) -> &'a mut Element {
+    if parent.get_child(name).is_none() {
+        let at = parent
+            .children
+            .iter()
+            .position(|n| n.as_element().is_some_and(|e| e.name == before))
+            .unwrap_or(parent.children.len());
+        parent
+            .children
+            .insert(at, XMLNode::Element(Element::new(name)));
+    }
+    parent.get_mut_child(name).expect("just inserted")
+}
+
+impl Domain {
+    /// The VM's displays (`<graphics>` types: `vnc`, `spice`, …), in
+    /// order. libvirt's `openGraphicsFD` takes an index into this list.
+    pub fn displays(&self) -> Vec<String> {
+        self.root
+            .get_child("devices")
+            .map(|d| {
+                children(d, "graphics")
+                    .map(|g| attr(g, "type").unwrap_or_default().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Where the first VNC display sits in [`Domain::displays`].
+    pub fn vnc_display_index(&self) -> Option<usize> {
+        self.displays().iter().position(|k| k == "vnc")
+    }
+
+    /// Adds a local VNC display next to whatever the VM has (SPICE stays
+    /// for other viewers). QEMU picks the port. Takes effect at the next
+    /// power on. Does nothing if there is one already.
+    pub fn add_vnc_display(&mut self) {
+        if self.vnc_display_index().is_some() {
+            return;
+        }
+        let mut g = Element::new("graphics");
+        g.attributes.insert("type".into(), "vnc".into());
+        g.attributes.insert("port".into(), "-1".into());
+        g.attributes.insert("autoport".into(), "yes".into());
+        let mut listen = Element::new("listen");
+        listen.attributes.insert("type".into(), "address".into());
+        g.children.push(XMLNode::Element(listen));
+        insert_device(&mut self.root, "graphics", g);
+    }
+}

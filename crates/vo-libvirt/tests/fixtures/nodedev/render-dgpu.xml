@@ -1,0 +1,9 @@
+<device>
+  <name>drm_renderD129</name>
+  <path>/sys/devices/pci0000:00/0000:00:01.1/0000:01:00.0/0000:02:00.0/0000:03:00.0/drm/renderD129</path>
+  <devnode type='dev'>/dev/dri/renderD129</devnode>
+  <parent>pci_0000_03_00_0</parent>
+  <capability type='drm'>
+    <type>render</type>
+  </capability>
+</device>

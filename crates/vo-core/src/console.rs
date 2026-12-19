@@ -11,6 +11,10 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
+
+/// How long a display gets to finish the VNC handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 use vo_vnc::{Client, Framebuffer, InputSender, ServerMessage, VncError};
 
@@ -83,17 +87,31 @@ pub struct Console {
 
 impl Console {
     pub fn start(stream: UnixStream, emit: impl Fn(ConsoleEvent) + Send + 'static) -> Self {
+        Self::start_with_timeout(stream, HANDSHAKE_TIMEOUT, emit)
+    }
+
+    /// Like [`Console::start`], giving up if the display hasn't finished
+    /// the VNC handshake after `handshake`.
+    pub fn start_with_timeout(
+        stream: UnixStream,
+        handshake: Duration,
+        emit: impl Fn(ConsoleEvent) + Send + 'static,
+    ) -> Self {
         let shared = Arc::new(Shared::default());
         let socket = stream.try_clone().ok();
         let s = shared.clone();
         thread::Builder::new()
             .name("vo-console".into())
             .spawn(move || {
-                let end = run(stream, &s, &emit);
+                let end = run(stream, handshake, &s, &emit);
                 *s.input.lock().expect("console input") = None;
                 let reason = match end {
                     Err(_) if s.closing.load(Ordering::SeqCst) => None,
                     Err(VncError::Closed) => None,
+                    Err(VncError::TimedOut) => Some(format!(
+                        "the VM's display didn't answer as VNC within {} seconds",
+                        handshake.as_secs().max(1)
+                    )),
                     Err(e) => Some(e.to_string()),
                     Ok(()) => None,
                 };
@@ -154,8 +172,18 @@ impl Drop for Console {
     }
 }
 
-fn run(stream: UnixStream, shared: &Shared, emit: &impl Fn(ConsoleEvent)) -> Result<(), VncError> {
+fn run(
+    stream: UnixStream,
+    handshake: Duration,
+    shared: &Shared,
+    emit: &impl Fn(ConsoleEvent),
+) -> Result<(), VncError> {
+    // A display that isn't VNC (SPICE waits for the client to speak
+    // first) would otherwise leave us waiting forever.
+    stream.set_read_timeout(Some(handshake))?;
+    let timer = stream.try_clone()?;
     let mut client = Client::connect(stream)?;
+    timer.set_read_timeout(None)?;
     let (width, height) = (client.width(), client.height());
     *shared.fb.lock().expect("console framebuffer") = Some(Framebuffer::new(width, height));
     *shared.input.lock().expect("console input") = Some(client.input());

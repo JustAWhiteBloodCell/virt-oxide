@@ -1,0 +1,200 @@
+//! 3D acceleration (virgl, Venus) and PCI passthrough in domain XML.
+
+use vo_model::{Accel, Display3d, Domain, ModelError};
+
+const ARCH_BIOS: &str = include_str!("fixtures/arch-gpu-bios.xml");
+
+const VNC_VM: &str = "<domain type='kvm'>
+  <name>ubuntu</name>
+  <memory unit='KiB'>4194304</memory>
+  <devices>
+    <graphics type='vnc' port='-1' autoport='yes'/>
+    <video>
+      <model type='qxl' ram='65536' vram='65536' heads='1' primary='yes'/>
+    </video>
+  </devices>
+</domain>";
+
+fn vnc() -> Domain {
+    Domain::parse(VNC_VM).unwrap()
+}
+
+fn reparse(d: &Domain) -> Domain {
+    Domain::parse(&d.to_xml()).expect("valid XML")
+}
+
+fn virgl(node: Option<&str>) -> Display3d {
+    Display3d {
+        accel: Accel::Virgl,
+        render_node: node.map(str::to_owned),
+    }
+}
+
+#[test]
+fn a_plain_vm_has_basic_display() {
+    assert_eq!(vnc().display3d(), Display3d::default());
+    assert_eq!(Display3d::default().accel, Accel::Basic);
+}
+
+#[test]
+fn virgl_on_vnc_adds_egl_headless_with_the_render_node() {
+    let mut d = vnc();
+    d.set_display3d(&virgl(Some("/dev/dri/renderD128")));
+    let xml = d.to_xml();
+    assert!(xml.contains("type=\"vnc\""), "VNC stays: {xml}");
+    assert!(xml.contains("type=\"egl-headless\""), "{xml}");
+    assert!(xml.contains("rendernode=\"/dev/dri/renderD128\""), "{xml}");
+    assert!(xml.contains("accel3d=\"yes\""), "{xml}");
+    assert!(xml.contains("<model type=\"virtio\""), "{xml}");
+    assert!(!xml.contains("vram"), "qxl-only attributes go: {xml}");
+    assert_eq!(reparse(&d).display3d(), virgl(Some("/dev/dri/renderD128")));
+}
+
+#[test]
+fn setting_virgl_twice_does_not_duplicate_anything() {
+    let mut d = vnc();
+    d.set_display3d(&virgl(Some("/dev/dri/renderD128")));
+    d.set_display3d(&virgl(Some("/dev/dri/renderD129")));
+    let xml = d.to_xml();
+    assert_eq!(xml.matches("egl-headless").count(), 1, "{xml}");
+    assert_eq!(xml.matches("<acceleration").count(), 1, "{xml}");
+    assert!(!xml.contains("renderD128"), "{xml}");
+    assert_eq!(d.display3d(), virgl(Some("/dev/dri/renderD129")));
+}
+
+#[test]
+fn virgl_without_a_render_node_lets_libvirt_pick() {
+    let mut d = vnc();
+    d.set_display3d(&virgl(None));
+    assert!(!d.to_xml().contains("rendernode"));
+    assert_eq!(reparse(&d).display3d(), virgl(None));
+}
+
+#[test]
+fn virgl_on_spice_with_gl_reuses_its_gl_element() {
+    let xml = VNC_VM.replace(
+        "<graphics type='vnc' port='-1' autoport='yes'/>",
+        "<graphics type='spice'><listen type='none'/><gl enable='yes'/></graphics>",
+    );
+    let mut d = Domain::parse(&xml).unwrap();
+    d.set_display3d(&virgl(Some("/dev/dri/renderD129")));
+    let xml = d.to_xml();
+    assert!(!xml.contains("egl-headless"), "{xml}");
+    assert!(xml.contains("rendernode=\"/dev/dri/renderD129\""), "{xml}");
+    assert_eq!(d.display3d(), virgl(Some("/dev/dri/renderD129")));
+}
+
+#[test]
+fn venus_adds_blob_shared_memory_and_the_qemu_override() {
+    let mut d = vnc();
+    let venus = Display3d {
+        accel: Accel::Venus,
+        render_node: Some("/dev/dri/renderD128".into()),
+    };
+    d.set_display3d(&venus);
+    let xml = d.to_xml();
+    assert!(xml.contains("blob=\"on\""), "{xml}");
+    assert!(xml.contains("<alias name=\"ua-video0\""), "{xml}");
+    assert!(xml.contains("<source type=\"memfd\""), "{xml}");
+    assert!(xml.contains("<access mode=\"shared\""), "{xml}");
+    assert!(
+        xml.contains("xmlns:qemu=\"http://libvirt.org/schemas/domain/qemu/1.0\""),
+        "{xml}"
+    );
+    assert!(xml.contains("<qemu:override>"), "{xml}");
+    assert!(xml.contains("<qemu:device alias=\"ua-video0\">"), "{xml}");
+    assert!(xml.contains("name=\"venus\""), "{xml}");
+    assert!(xml.contains("name=\"hostmem\""), "{xml}");
+    assert_eq!(reparse(&d).display3d(), venus);
+    // Switching it on twice leaves one of each.
+    d.set_display3d(&venus);
+    let xml = d.to_xml();
+    assert_eq!(xml.matches("<qemu:override>").count(), 1, "{xml}");
+    assert_eq!(xml.matches("name=\"venus\"").count(), 1, "{xml}");
+    assert_eq!(xml.matches("<memoryBacking>").count(), 1, "{xml}");
+}
+
+#[test]
+fn venus_keeps_existing_qemu_xml_and_namespace() {
+    let mut d = Domain::parse(ARCH_BIOS).unwrap();
+    d.set_display3d(&Display3d {
+        accel: Accel::Venus,
+        render_node: None,
+    });
+    let xml = d.to_xml();
+    assert!(xml.contains("keep-me"), "{xml}");
+    assert_eq!(xml.matches("xmlns:qemu=").count(), 1, "{xml}");
+    assert_eq!(reparse(&d).display3d().accel, Accel::Venus);
+}
+
+#[test]
+fn back_to_basic_removes_everything_3d() {
+    let mut d = vnc();
+    d.set_display3d(&Display3d {
+        accel: Accel::Venus,
+        render_node: Some("/dev/dri/renderD128".into()),
+    });
+    d.set_display3d(&Display3d::default());
+    let xml = d.to_xml();
+    for gone in [
+        "egl-headless",
+        "accel3d",
+        "blob",
+        "venus",
+        "qemu:override",
+        "memfd",
+        "memoryBacking",
+        "rendernode",
+    ] {
+        assert!(!xml.contains(gone), "{gone} should be gone: {xml}");
+    }
+    assert!(xml.contains("type=\"vnc\""), "{xml}");
+    assert_eq!(d.display3d(), Display3d::default());
+}
+
+#[test]
+fn basic_keeps_shared_memory_that_virtiofs_needs() {
+    let xml = VNC_VM.replace(
+        "<devices>",
+        "<memoryBacking><source type='memfd'/><access mode='shared'/></memoryBacking>
+  <devices>
+    <filesystem type='mount'><driver type='virtiofs'/><source dir='/srv'/><target dir='srv'/></filesystem>",
+    );
+    let mut d = Domain::parse(&xml).unwrap();
+    d.set_display3d(&Display3d::default());
+    assert!(d.to_xml().contains("memfd"));
+}
+
+#[test]
+fn passing_through_a_pci_device_adds_a_managed_hostdev() {
+    let mut d = vnc();
+    d.add_pci_hostdev("0000:03:00.0").unwrap();
+    d.add_pci_hostdev("0000:03:00.1").unwrap();
+    // Adding one twice is a no-op.
+    d.add_pci_hostdev("0000:03:00.0").unwrap();
+    assert_eq!(d.pci_hostdevs(), vec!["0000:03:00.0", "0000:03:00.1"]);
+    let xml = d.to_xml();
+    assert!(xml.contains("managed=\"yes\""), "{xml}");
+    assert!(xml.contains("bus=\"0x03\""), "{xml}");
+    assert_eq!(reparse(&d).pci_hostdevs().len(), 2);
+}
+
+#[test]
+fn a_bad_pci_address_is_refused() {
+    let mut d = vnc();
+    assert!(matches!(
+        d.add_pci_hostdev("03:00"),
+        Err(ModelError::BadPciAddress(_))
+    ));
+    assert!(d.pci_hostdevs().is_empty());
+}
+
+#[test]
+fn removing_a_pci_device_keeps_the_others() {
+    let mut d = Domain::parse(ARCH_BIOS).unwrap();
+    d.remove_pci_hostdev("0000:03:00.1");
+    assert_eq!(d.pci_hostdevs(), vec!["0000:03:00.0"]);
+    d.remove_pci_hostdev("0000:09:00.0");
+    assert_eq!(d.pci_hostdevs().len(), 1);
+    assert!(d.to_xml().contains("keep-me"));
+}

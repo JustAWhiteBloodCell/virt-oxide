@@ -374,3 +374,21 @@ fn fake_watchers_hear_changes_made_elsewhere() {
     rx.try_recv().expect("notified");
     assert_eq!(h.state("w").unwrap(), PowerState::Running);
 }
+
+#[test]
+fn a_spice_only_vm_has_no_vnc_console() {
+    let xml = "<domain type='kvm'><name>fedora</name><memory unit='MiB'>512</memory>\
+        <devices><graphics type='spice' autoport='yes'/></devices></domain>";
+    let h = FakeHypervisor::new("test:///default").with_domain(xml, PowerState::Running);
+    match h.open_graphics("fedora") {
+        Err(HypervisorError::NoVncDisplay { name, kind }) => {
+            assert_eq!((name.as_str(), kind.as_str()), ("fedora", "spice"));
+        }
+        other => panic!("expected NoVncDisplay, got {:?}", other.map(|_| ())),
+    }
+    let err = HypervisorError::NoVncDisplay {
+        name: "fedora".into(),
+        kind: "spice".into(),
+    };
+    assert_eq!(err.to_string(), "fedora has no VNC display (it has spice)");
+}

@@ -12,7 +12,7 @@ use vo_model::PowerState;
 
 use crate::tunnel::{self, SshTarget, TunnelError};
 use crate::{DomainInfo, Hypervisor, HypervisorError, Result, Screenshot, SnapshotInfo};
-use crate::{HostNic, NetworkDef, NetworkInfo, Notify, PoolInfo, VolumeInfo};
+use crate::{HostNic, NetworkDef, NetworkInfo, Notify, PciDevice, PoolInfo, VolumeInfo};
 
 pub struct LibvirtHypervisor {
     uri: String,
@@ -322,8 +322,19 @@ impl Hypervisor for LibvirtHypervisor {
             let (address, port) = tunnel::vnc_address(&xml).map_err(tunnel_err)?;
             return tunnel::open_tunnel(&ssh, &address, port).map_err(tunnel_err);
         }
+        // Open the VNC display by its index: a VM can have SPICE first.
+        let live = dom.xml_desc(0).map_err(lv)?;
+        let displays = vo_model::Domain::parse(&live)
+            .map(|d| d.displays())
+            .unwrap_or_default();
+        let index = displays.iter().position(|k| k == "vnc").ok_or_else(|| {
+            HypervisorError::NoVncDisplay {
+                name: name.to_owned(),
+                kind: displays.first().cloned().unwrap_or_default(),
+            }
+        })?;
         let fd = dom
-            .open_graphics_fd(0, virt::sys::VIR_DOMAIN_OPEN_GRAPHICS_SKIPAUTH)
+            .open_graphics_fd(index as u32, virt::sys::VIR_DOMAIN_OPEN_GRAPHICS_SKIPAUTH)
             .map_err(lv)?;
         // SAFETY: libvirt gives us a new descriptor that nothing else owns.
         Ok(unsafe { UnixStream::from_raw_fd(fd as i32) })
@@ -405,6 +416,19 @@ impl Hypervisor for LibvirtHypervisor {
             flags,
         )
         .map_err(lv)
+    }
+
+    fn host_pci_devices(&self) -> Result<Vec<PciDevice>> {
+        let flags = virt::sys::VIR_CONNECT_LIST_NODE_DEVICES_CAP_PCI_DEV
+            | virt::sys::VIR_CONNECT_LIST_NODE_DEVICES_CAP_DRM;
+        let xmls: Vec<String> = self
+            .conn
+            .list_all_node_devices(flags)
+            .map_err(lv)?
+            .into_iter()
+            .filter_map(|d| d.xml_desc(0).ok())
+            .collect();
+        Ok(crate::parse_node_devices(&xmls))
     }
 
     fn host_nics(&self) -> Result<Vec<HostNic>> {

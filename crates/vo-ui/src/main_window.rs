@@ -139,6 +139,9 @@ pub struct MainWindow {
     /// Running VMs whose console closed or failed: not reopened by itself
     /// until the VM stops, or the user asks.
     console_off: HashSet<VmKey>,
+    /// Running VMs whose display isn't VNC, with what it is (`spice`, or
+    /// empty for none). The Summary explains and offers to add VNC.
+    no_vnc: HashMap<VmKey, String>,
     /// VMs going back to a snapshot: libvirt restarts QEMU, so their
     /// console drops and should reconnect rather than stay closed.
     reverting: HashSet<VmKey>,
@@ -173,6 +176,7 @@ impl MainWindow {
             consoles: HashMap::new(),
             console_pending: HashSet::new(),
             console_off: HashSet::new(),
+            no_vnc: HashMap::new(),
             reverting: HashSet::new(),
             hosts,
             tabs: Vec::new(),
@@ -666,6 +670,7 @@ impl MainWindow {
             );
             if !running {
                 self.console_off.remove(&key);
+                self.no_vnc.remove(&key);
                 // A powered-off VM has no screen; don't show its last one.
                 self.screens.remove(&key);
                 continue;
@@ -838,6 +843,12 @@ impl MainWindow {
                 self.sync_consoles(cx);
             }
             HostEvent::Console { name, socket } => self.console_opened(host, name, socket, cx),
+            HostEvent::NoVncDisplay { name, kind } => {
+                let key = (host, name);
+                self.console_pending.remove(&key);
+                self.console_off.insert(key.clone());
+                self.no_vnc.insert(key, kind);
+            }
             HostEvent::Storage(view) => {
                 if let Some((h, m, _)) = &self.storage
                     && *h == host
@@ -1393,6 +1404,71 @@ impl MainWindow {
             }))
     }
 
+    /// Adds a VNC display to tab `i`'s VM, next to its SPICE one.
+    fn add_vnc_display(&mut self, i: usize, cx: &mut Context<Self>) {
+        let tab = &self.tabs[i];
+        let TabConfig::Loaded(domain) = &tab.config else {
+            return;
+        };
+        let mut d = (**domain).clone();
+        d.add_vnc_display();
+        self.send(tab.host, HostCommand::define(d.to_xml()));
+        cx.notify();
+    }
+
+    /// Why the console can't show tab `i`'s VM, and what to do about it.
+    fn no_vnc_note(&self, i: usize, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let t = &self.theme;
+        let vm = &self.tabs[i];
+        let kind = self.no_vnc.get(&(vm.host, vm.name.clone()))?;
+        let added = matches!(&vm.config, TabConfig::Loaded(d) if d.vnc_display_index().is_some());
+        let what = match kind.as_str() {
+            "" => "This VM has no display".to_owned(),
+            "spice" => "This VM's display is SPICE".to_owned(),
+            other => format!("This VM's display is {other}"),
+        };
+        let text = if added {
+            format!(
+                "{what}, and the console speaks VNC. A VNC display is added: shut the VM down and power it on again to use the console."
+            )
+        } else {
+            format!(
+                "{what}, and the console speaks VNC. Add a VNC display next to it; SPICE keeps working in other viewers. It takes effect the next time the VM powers on."
+            )
+        };
+        Some(
+            div()
+                .id("summary-no-vnc")
+                .debug_selector(|| "summary-no-vnc".into())
+                .p(px(14.))
+                .rounded(px(10.))
+                .bg(t.warn_bg)
+                .border_1()
+                .border_color(t.warn_border)
+                .text_color(t.warn_text)
+                .line_height(px(19.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(text)
+                .when(!added, |d| {
+                    d.child(
+                        div()
+                            .id("summary-add-vnc")
+                            .debug_selector(|| "summary-add-vnc".into())
+                            .cursor_pointer()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.link)
+                            .child("Add a VNC display")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.add_vnc_display(i, cx)
+                            })),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
     fn summary(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         let vm = &self.tabs[i];
@@ -1483,6 +1559,7 @@ impl MainWindow {
                 .child(label)
         };
         let has_pci = matches!(&vm.config, TabConfig::Loaded(d) if !d.pci_hostdevs().is_empty());
+        let no_vnc = self.no_vnc_note(i, cx);
         div()
             .flex_1()
             .flex()
@@ -1555,6 +1632,7 @@ impl MainWindow {
                                 None => d.child("No screenshot yet"),
                             })
                     })
+                    .children(no_vnc)
                     .when(has_pci, |d| {
                         d.child(
                             div()

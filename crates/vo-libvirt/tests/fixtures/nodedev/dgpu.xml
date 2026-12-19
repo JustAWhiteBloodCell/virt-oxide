@@ -1,0 +1,21 @@
+<device>
+  <name>pci_0000_03_00_0</name>
+  <path>/sys/devices/pci0000:00/0000:00:01.1/0000:01:00.0/0000:02:00.0/0000:03:00.0</path>
+  <parent>pci_0000_02_00_0</parent>
+  <driver>
+    <name>amdgpu</name>
+  </driver>
+  <capability type='pci'>
+    <class>0x030000</class>
+    <domain>0</domain>
+    <bus>3</bus>
+    <slot>0</slot>
+    <function>0</function>
+    <product id='0x747e'>Navi 32 [Radeon RX 7700 XT / 7800 XT]</product>
+    <vendor id='0x1002'>Advanced Micro Devices, Inc. [AMD/ATI]</vendor>
+    <iommuGroup number='14'>
+      <address domain='0x0000' bus='0x03' slot='0x00' function='0x0'/>
+      <address domain='0x0000' bus='0x03' slot='0x00' function='0x1'/>
+    </iommuGroup>
+  </capability>
+</device>

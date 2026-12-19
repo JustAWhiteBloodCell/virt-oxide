@@ -197,3 +197,43 @@ fn disk_files_include_the_images_under_snapshot_overlays() {
         ]
     );
 }
+
+const SPICE_VM: &str = "<domain type='kvm'>
+  <name>fedora</name>
+  <devices>
+    <graphics type='spice' autoport='yes'><listen type='address'/><image compression='off'/></graphics>
+    <video><model type='virtio' heads='1' primary='yes'/></video>
+  </devices>
+</domain>";
+
+#[test]
+fn displays_lists_graphics_types_in_order() {
+    let d = Domain::parse(SPICE_VM).unwrap();
+    assert_eq!(d.displays(), vec!["spice"]);
+    assert_eq!(d.vnc_display_index(), None);
+    assert_eq!(arch().displays(), vec!["spice"]);
+}
+
+#[test]
+fn adding_a_vnc_display_keeps_spice_and_is_idempotent() {
+    let mut d = Domain::parse(SPICE_VM).unwrap();
+    d.add_vnc_display();
+    d.add_vnc_display();
+    assert_eq!(d.displays(), vec!["spice", "vnc"]);
+    assert_eq!(d.vnc_display_index(), Some(1));
+    let xml = d.to_xml();
+    assert!(xml.contains("autoport=\"yes\""), "{xml}");
+    assert!(xml.contains("compression"), "SPICE settings stay: {xml}");
+    assert_eq!(
+        Domain::parse(&xml).unwrap().displays(),
+        vec!["spice", "vnc"]
+    );
+}
+
+#[test]
+fn a_vm_without_a_display_gets_one() {
+    let mut d = Domain::parse(WIN11_UEFI).unwrap();
+    assert!(d.displays().is_empty());
+    d.add_vnc_display();
+    assert_eq!(d.vnc_display_index(), Some(0));
+}
