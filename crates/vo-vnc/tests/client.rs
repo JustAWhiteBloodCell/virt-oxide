@@ -1,0 +1,204 @@
+//! The client against a scripted fake server on a socket pair.
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::thread;
+
+use vo_vnc::{Client, Framebuffer, Rect, RectData, ServerMessage, VncError, keysym};
+
+fn read_n(s: &mut UnixStream, n: usize) -> Vec<u8> {
+    let mut b = vec![0; n];
+    s.read_exact(&mut b).unwrap();
+    b
+}
+
+/// Server side of the RFB 3.8 handshake with security type None, a 4x2
+/// desktop called "win11-dev". Returns the client's init messages.
+fn serve_handshake(s: &mut UnixStream) {
+    s.write_all(b"RFB 003.008\n").unwrap();
+    assert_eq!(read_n(s, 12), b"RFB 003.008\n");
+    s.write_all(&[1, 1]).unwrap(); // one type: None
+    assert_eq!(read_n(s, 1), [1]);
+    s.write_all(&0u32.to_be_bytes()).unwrap(); // SecurityResult OK
+    assert_eq!(read_n(s, 1), [1], "shared flag");
+    let mut init = Vec::new();
+    init.extend(4u16.to_be_bytes());
+    init.extend(2u16.to_be_bytes());
+    // Server pixel format: 32bpp, depth 24, big endian, true colour.
+    init.extend([32, 24, 1, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0]);
+    let name = b"win11-dev";
+    init.extend((name.len() as u32).to_be_bytes());
+    init.extend(name);
+    s.write_all(&init).unwrap();
+}
+
+#[test]
+fn handshake_then_negotiates_bgrx_and_encodings() {
+    let (mut server, client) = UnixStream::pair().unwrap();
+    let t = thread::spawn(move || {
+        serve_handshake(&mut server);
+        // SetPixelFormat: 32bpp, depth 24, little endian, true colour,
+        // r at 16, g at 8, b at 0: BGRX in memory.
+        let spf = read_n(&mut server, 20);
+        assert_eq!(spf[0], 0);
+        assert_eq!(
+            &spf[4..],
+            &[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]
+        );
+        // SetEncodings: Raw, CopyRect, DesktopSize.
+        let head = read_n(&mut server, 4);
+        assert_eq!(head[0], 2);
+        let n = u16::from_be_bytes([head[2], head[3]]) as usize;
+        let encs: Vec<i32> = read_n(&mut server, 4 * n)
+            .chunks(4)
+            .map(|c| i32::from_be_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        assert_eq!(encs, [1, 0, -223]);
+    });
+    let c = Client::connect(client).unwrap();
+    assert_eq!((c.width(), c.height()), (4, 2));
+    assert_eq!(c.name(), "win11-dev");
+    t.join().unwrap();
+}
+
+#[test]
+fn refuses_passwords_it_cannot_do_yet_with_a_clear_error() {
+    let (mut server, client) = UnixStream::pair().unwrap();
+    let t = thread::spawn(move || {
+        server.write_all(b"RFB 003.008\n").unwrap();
+        read_n(&mut server, 12);
+        server.write_all(&[1, 2]).unwrap(); // only VNC Authentication
+    });
+    let err = Client::connect(client).err().unwrap();
+    assert_eq!(err, VncError::NeedsPassword);
+    assert!(err.to_string().contains("password"));
+    t.join().unwrap();
+}
+
+#[test]
+fn security_failure_reason_is_reported() {
+    let (mut server, client) = UnixStream::pair().unwrap();
+    let t = thread::spawn(move || {
+        server.write_all(b"RFB 003.008\n").unwrap();
+        read_n(&mut server, 12);
+        let reason = b"Too many connections";
+        server.write_all(&[0]).unwrap();
+        server
+            .write_all(&(reason.len() as u32).to_be_bytes())
+            .unwrap();
+        server.write_all(reason).unwrap();
+    });
+    assert_eq!(
+        Client::connect(client).err().unwrap(),
+        VncError::Refused("Too many connections".into())
+    );
+    t.join().unwrap();
+}
+
+#[test]
+fn reads_raw_and_copyrect_updates_into_the_framebuffer() {
+    let (mut server, client) = UnixStream::pair().unwrap();
+    let t = thread::spawn(move || {
+        serve_handshake(&mut server);
+        read_n(&mut server, 20);
+        let head = read_n(&mut server, 4);
+        read_n(
+            &mut server,
+            4 * u16::from_be_bytes([head[2], head[3]]) as usize,
+        );
+        // FramebufferUpdateRequest, non-incremental, whole screen.
+        assert_eq!(read_n(&mut server, 10), [3, 0, 0, 0, 0, 0, 0, 4, 0, 2]);
+        let mut m = vec![0u8, 0];
+        m.extend(2u16.to_be_bytes());
+        // Raw 2x1 at (0,0): red, green (BGRX).
+        m.extend([0, 0, 0, 0, 0, 2, 0, 1]);
+        m.extend(0i32.to_be_bytes());
+        m.extend([0, 0, 255, 0, 0, 255, 0, 0]);
+        // CopyRect 2x1 to (2,1) from (0,0).
+        m.extend([0, 2, 0, 1, 0, 2, 0, 1]);
+        m.extend(1i32.to_be_bytes());
+        m.extend([0, 0, 0, 0]);
+        server.write_all(&m).unwrap();
+        // Bell, then a DesktopSize change to 8x6.
+        server.write_all(&[2]).unwrap();
+        let mut r = vec![0u8, 0, 0, 1];
+        r.extend([0, 0, 0, 0, 0, 8, 0, 6]);
+        r.extend((-223i32).to_be_bytes());
+        server.write_all(&r).unwrap();
+    });
+    let mut c = Client::connect(client).unwrap();
+    let mut fb = Framebuffer::new(c.width(), c.height());
+    c.request_update(false).unwrap();
+    let ServerMessage::Update(rects) = c.read_message().unwrap() else {
+        panic!("expected an update")
+    };
+    assert_eq!(rects.len(), 2);
+    assert!(matches!(
+        rects[1],
+        Rect {
+            x: 2,
+            y: 1,
+            w: 2,
+            h: 1,
+            data: RectData::CopyRect { src_x: 0, src_y: 0 }
+        }
+    ));
+    for r in &rects {
+        fb.apply(r);
+    }
+    // Row 0: red, green, black, black. Row 1: black, black, red, green.
+    assert_eq!(fb.pixel(0, 0), [0, 0, 255, 255]);
+    assert_eq!(fb.pixel(1, 0), [0, 255, 0, 255]);
+    assert_eq!(fb.pixel(2, 1), [0, 0, 255, 255]);
+    assert_eq!(fb.pixel(3, 1), [0, 255, 0, 255]);
+    assert_eq!(fb.pixel(0, 1), [0, 0, 0, 255]);
+    assert_eq!(c.read_message().unwrap(), ServerMessage::Bell);
+    let ServerMessage::Update(rects) = c.read_message().unwrap() else {
+        panic!("expected a resize")
+    };
+    fb.apply(&rects[0]);
+    assert_eq!((fb.width(), fb.height()), (8, 6));
+    assert_eq!((c.width(), c.height()), (8, 6));
+    t.join().unwrap();
+}
+
+#[test]
+fn sends_keys_and_pointer_events() {
+    let (mut server, client) = UnixStream::pair().unwrap();
+    let t = thread::spawn(move || {
+        serve_handshake(&mut server);
+        read_n(&mut server, 20);
+        let head = read_n(&mut server, 4);
+        read_n(
+            &mut server,
+            4 * u16::from_be_bytes([head[2], head[3]]) as usize,
+        );
+        assert_eq!(read_n(&mut server, 8), [4, 1, 0, 0, 0, 0, 0xff, 0x0d]);
+        assert_eq!(read_n(&mut server, 8), [4, 0, 0, 0, 0, 0, 0xff, 0x0d]);
+        assert_eq!(read_n(&mut server, 6), [5, 0b001, 0, 3, 0, 1]);
+    });
+    let c = Client::connect(client).unwrap();
+    c.key(true, keysym::RETURN).unwrap();
+    c.key(false, keysym::RETURN).unwrap();
+    c.pointer(0b001, 3, 1).unwrap();
+    t.join().unwrap();
+}
+
+#[test]
+fn keysyms_for_gpui_key_names() {
+    use vo_vnc::keysym::for_key;
+    assert_eq!(for_key("a", false), Some(0x61));
+    assert_eq!(for_key("a", true), Some(0x41));
+    assert_eq!(for_key("1", true), Some(0x21), "shift-1 is !");
+    assert_eq!(for_key("enter", false), Some(0xff0d));
+    assert_eq!(for_key("escape", false), Some(0xff1b));
+    assert_eq!(for_key("backspace", false), Some(0xff08));
+    assert_eq!(for_key("tab", false), Some(0xff09));
+    assert_eq!(for_key("space", false), Some(0x20));
+    assert_eq!(for_key("left", false), Some(0xff51));
+    assert_eq!(for_key("f1", false), Some(0xffbe));
+    assert_eq!(for_key("f12", false), Some(0xffc9));
+    assert_eq!(for_key("delete", false), Some(0xffff));
+    assert_eq!(for_key("-", true), Some(0x5f));
+    assert_eq!(for_key("nonsense", false), None);
+}

@@ -15,6 +15,7 @@ vo-core = { path = "crates/vo-core" }
 vo-libvirt = { path = "crates/vo-libvirt" }
 vo-snap = { path = "crates/vo-snap" }
 vo-ui = { path = "crates/vo-ui" }
+vo-vnc = { path = "crates/vo-vnc" }
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 gpui_renderer_wgpu = "=0.3.0"

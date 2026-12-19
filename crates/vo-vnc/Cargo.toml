@@ -1,0 +1,11 @@
+[package]
+name = "vo-vnc"
+description = "Minimal RFB (VNC) client for virt-oxide's VM console"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
