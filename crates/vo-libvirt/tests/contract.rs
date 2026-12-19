@@ -1,0 +1,50 @@
+//! The same contract runs against the in-memory fake and against libvirt's
+//! built-in test driver, so the fake can't drift from the real thing.
+
+use vo_libvirt::{FakeHypervisor, Hypervisor, HypervisorError};
+use vo_model::PowerState;
+
+const MINIMAL: &str = "<domain type='test'><name>NAME</name><memory>1048576</memory><vcpu>1</vcpu><os><type arch='x86_64'>hvm</type></os></domain>";
+
+fn minimal(name: &str) -> String {
+    MINIMAL.replace("NAME", name)
+}
+
+fn contract(h: &mut dyn Hypervisor, prefix: &str) {
+    let name = format!("{prefix}-contract");
+    h.define_xml(&minimal(&name)).unwrap();
+
+    let listed = h.list_domains().unwrap();
+    let info = listed.iter().find(|d| d.name == name).expect("defined domain is listed");
+    assert_eq!(info.state, PowerState::ShutOff);
+
+    let xml = h.domain_xml(&name).unwrap();
+    let parsed = vo_model::Domain::parse(&xml).unwrap();
+    assert_eq!(parsed.name(), name);
+    assert_eq!(parsed.memory_kib(), 1024 * 1024);
+
+    h.start(&name).unwrap();
+    assert_eq!(h.state(&name).unwrap(), PowerState::Running);
+    h.destroy(&name).unwrap();
+    assert_eq!(h.state(&name).unwrap(), PowerState::ShutOff);
+
+    assert!(matches!(h.domain_xml("does-not-exist"), Err(HypervisorError::NoSuchDomain(_))));
+    h.undefine(&name).unwrap();
+    assert!(h.list_domains().unwrap().iter().all(|d| d.name != name));
+}
+
+#[test]
+fn fake_hypervisor_meets_the_contract() {
+    contract(&mut FakeHypervisor::new("fake:///"), "fake");
+}
+
+#[cfg(feature = "libvirt")]
+#[test]
+fn libvirt_test_driver_meets_the_contract() {
+    let mut h = vo_libvirt::LibvirtHypervisor::open("test:///default").unwrap();
+    assert_eq!(h.uri(), "test:///default");
+    // The test driver ships with one running domain called "test".
+    let builtin = h.list_domains().unwrap();
+    assert!(builtin.iter().any(|d| d.name == "test" && d.state == PowerState::Running));
+    contract(&mut h, "real");
+}

@@ -1,0 +1,148 @@
+//! The [`Hypervisor`] trait that the rest of virt-oxide talks to, with two
+//! implementations: [`LibvirtHypervisor`] (real libvirt through the `virt`
+//! crate) and [`FakeHypervisor`] (in memory, for tests and UI fixtures).
+//!
+//! libvirt calls block, so the app runs one `Hypervisor` per host on its own
+//! worker thread. Nothing in this crate touches the UI.
+
+use std::collections::BTreeMap;
+
+use vo_model::{Domain, PowerState};
+
+#[cfg(feature = "libvirt")]
+mod real;
+#[cfg(feature = "libvirt")]
+pub use real::LibvirtHypervisor;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HypervisorError {
+    #[error("no domain named {0}")]
+    NoSuchDomain(String),
+    #[error("domain {0} is already running")]
+    AlreadyRunning(String),
+    #[error("domain {0} is not running")]
+    NotRunning(String),
+    #[error("invalid domain XML: {0}")]
+    InvalidXml(String),
+    #[error("libvirt: {0}")]
+    Libvirt(String),
+}
+
+pub type Result<T> = std::result::Result<T, HypervisorError>;
+
+/// One row of the library: enough to draw it without fetching XML.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainInfo {
+    pub name: String,
+    pub uuid: Option<String>,
+    pub state: PowerState,
+}
+
+/// A connection to one host.
+pub trait Hypervisor: Send {
+    fn uri(&self) -> &str;
+    fn list_domains(&self) -> Result<Vec<DomainInfo>>;
+    fn domain_xml(&self, name: &str) -> Result<String>;
+    fn state(&self, name: &str) -> Result<PowerState>;
+    /// Defines a new domain or replaces an existing definition.
+    fn define_xml(&mut self, xml: &str) -> Result<()>;
+    fn undefine(&mut self, name: &str) -> Result<()>;
+    fn start(&mut self, name: &str) -> Result<()>;
+    /// Asks the guest to shut down (ACPI).
+    fn shutdown(&mut self, name: &str) -> Result<()>;
+    /// Pulls the plug.
+    fn destroy(&mut self, name: &str) -> Result<()>;
+}
+
+/// In-memory hypervisor. Domains keep their XML exactly as defined.
+#[derive(Debug, Clone, Default)]
+pub struct FakeHypervisor {
+    uri: String,
+    domains: BTreeMap<String, (String, PowerState)>,
+}
+
+impl FakeHypervisor {
+    pub fn new(uri: impl Into<String>) -> Self {
+        Self { uri: uri.into(), domains: BTreeMap::new() }
+    }
+
+    /// Builder for fixtures: adds a domain in the given state.
+    pub fn with_domain(mut self, xml: &str, state: PowerState) -> Self {
+        let name = Domain::parse(xml).expect("fixture XML must parse").name().to_owned();
+        self.domains.insert(name, (xml.to_owned(), state));
+        self
+    }
+
+    fn get(&self, name: &str) -> Result<&(String, PowerState)> {
+        self.domains
+            .get(name)
+            .ok_or_else(|| HypervisorError::NoSuchDomain(name.to_owned()))
+    }
+
+    fn set_state(&mut self, name: &str, state: PowerState) -> Result<()> {
+        let entry = self
+            .domains
+            .get_mut(name)
+            .ok_or_else(|| HypervisorError::NoSuchDomain(name.to_owned()))?;
+        entry.1 = state;
+        Ok(())
+    }
+}
+
+impl Hypervisor for FakeHypervisor {
+    fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    fn list_domains(&self) -> Result<Vec<DomainInfo>> {
+        Ok(self
+            .domains
+            .iter()
+            .map(|(name, (xml, state))| DomainInfo {
+                name: name.clone(),
+                uuid: Domain::parse(xml).ok().and_then(|d| d.uuid().map(str::to_owned)),
+                state: *state,
+            })
+            .collect())
+    }
+
+    fn domain_xml(&self, name: &str) -> Result<String> {
+        self.get(name).map(|(xml, _)| xml.clone())
+    }
+
+    fn state(&self, name: &str) -> Result<PowerState> {
+        self.get(name).map(|(_, s)| *s)
+    }
+
+    fn define_xml(&mut self, xml: &str) -> Result<()> {
+        let domain = Domain::parse(xml).map_err(|e| HypervisorError::InvalidXml(e.to_string()))?;
+        let state = self.domains.get(domain.name()).map_or(PowerState::ShutOff, |(_, s)| *s);
+        self.domains.insert(domain.name().to_owned(), (xml.to_owned(), state));
+        Ok(())
+    }
+
+    fn undefine(&mut self, name: &str) -> Result<()> {
+        self.domains
+            .remove(name)
+            .map(|_| ())
+            .ok_or_else(|| HypervisorError::NoSuchDomain(name.to_owned()))
+    }
+
+    fn start(&mut self, name: &str) -> Result<()> {
+        if self.state(name)? == PowerState::Running {
+            return Err(HypervisorError::AlreadyRunning(name.to_owned()));
+        }
+        self.set_state(name, PowerState::Running)
+    }
+
+    fn shutdown(&mut self, name: &str) -> Result<()> {
+        self.destroy(name)
+    }
+
+    fn destroy(&mut self, name: &str) -> Result<()> {
+        if self.state(name)? == PowerState::ShutOff {
+            return Err(HypervisorError::NotRunning(name.to_owned()));
+        }
+        self.set_state(name, PowerState::ShutOff)
+    }
+}

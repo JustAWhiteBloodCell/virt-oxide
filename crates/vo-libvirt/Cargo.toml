@@ -1,0 +1,16 @@
+[package]
+name = "vo-libvirt"
+description = "Hypervisor trait for virt-oxide, backed by libvirt or an in-memory fake"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["libvirt"]
+# Links against libvirt (libvirt-dev). Turn off to build the UI on machines without it.
+libvirt = ["dep:virt"]
+
+[dependencies]
+vo-model.workspace = true
+thiserror.workspace = true
+virt = { workspace = true, optional = true }
