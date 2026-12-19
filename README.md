@@ -11,8 +11,11 @@ every 2 s, so `virsh` changes show up), and power on, pause/resume, shut down
 and power off work from the toolbar, the Summary page and VMware's shortcuts.
 A running VM's tab opens on its live console (VNC). Click in it or press
 Ctrl+G to send keyboard and mouse to the VM; Ctrl+Alt gives them back. The
-toolbar's Summary/Console button switches views. Consoles work for VMs on this
-computer today; remote (SSH) hosts get theirs next.
+toolbar's Summary/Console button switches views, and Ctrl+Alt+Del (or
+Ctrl+Alt+Insert) sends that to the guest. On this computer libvirt hands over
+the display directly; on `qemu+ssh://` hosts the console runs through
+`ssh -W` to the VM's VNC port, with the same user, port and key as the host
+connection (keys or an agent: there is no password prompt).
 
 Running VMs show a live screenshot on their Summary page, refreshed every few
 seconds, over local and SSH connections alike. VM Settings (Ctrl+D) edits memory, processors and firmware against the host's
@@ -50,6 +53,7 @@ setup (`~/.ssh/config`, ssh-agent, known_hosts).
 | Ctrl+W | Close tab |
 | Ctrl+G | Send input to the VM console |
 | Ctrl+Alt | Release input from the console |
+| Ctrl+Alt+Insert | Send Ctrl+Alt+Del to the VM |
 
 ## Crates
 

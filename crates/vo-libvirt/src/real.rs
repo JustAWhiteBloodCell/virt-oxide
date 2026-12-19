@@ -10,6 +10,7 @@ use virt::error::ErrorNumber;
 use virt::stream::Stream;
 use vo_model::PowerState;
 
+use crate::tunnel::{self, SshTarget, TunnelError};
 use crate::{DomainInfo, Hypervisor, HypervisorError, Result, Screenshot};
 
 pub struct LibvirtHypervisor {
@@ -174,6 +175,12 @@ impl Hypervisor for LibvirtHypervisor {
         // libvirt connects to QEMU's display for us and hands over the
         // socket; SKIPAUTH spares us the VNC password. This needs a local
         // (UNIX socket) connection: file descriptors can't cross ssh.
+        if let Some(ssh) = SshTarget::from_uri(&self.uri) {
+            // The live XML has the port QEMU picked.
+            let xml = dom.xml_desc(0).map_err(lv)?;
+            let (address, port) = tunnel::vnc_address(&xml).map_err(tunnel_err)?;
+            return tunnel::open_tunnel(&ssh, &address, port).map_err(tunnel_err);
+        }
         let fd = dom
             .open_graphics_fd(0, virt::sys::VIR_DOMAIN_OPEN_GRAPHICS_SKIPAUTH)
             .map_err(lv)?;
@@ -207,4 +214,8 @@ fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+fn tunnel_err(e: TunnelError) -> HypervisorError {
+    HypervisorError::Libvirt(e.to_string())
 }

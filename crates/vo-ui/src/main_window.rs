@@ -20,7 +20,9 @@ use crate::console::{ConsoleView, ConsoleViewEvent};
 use crate::settings::{SettingsDialog, SettingsEvent};
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, caps_heading, dot, kv_row, mono};
-use crate::{CloseTab, GrabConsole, OpenSettings, Pause, PowerOff, PowerOn, ShutDown};
+use crate::{
+    CloseTab, GrabConsole, OpenSettings, Pause, PowerOff, PowerOn, SendCtrlAltDel, ShutDown,
+};
 
 /// Where the main window sends commands for one host. In the app this is the
 /// host's worker thread; tests pass a recorder.
@@ -395,6 +397,13 @@ impl MainWindow {
         if let Some(i) = self.active {
             self.tabs[i].summary = true;
             cx.notify();
+        }
+    }
+
+    /// Sends Ctrl+Alt+Del to the active tab's console.
+    pub fn send_ctrl_alt_del(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = self.active_console() {
+            c.update(cx, |c, _| c.send_ctrl_alt_del());
         }
     }
 
@@ -779,6 +788,14 @@ impl MainWindow {
             .child(plain("Snapshot manager"))
             .child(sep())
             .children(view_toggle)
+            .children(self.active_console().map(|_| {
+                plain("Ctrl+Alt+Del")
+                    .id("tool-ctrl-alt-del")
+                    .debug_selector(|| "tool-ctrl-alt-del".into())
+                    .rounded(px(6.))
+                    .hover(|d| d.bg(t.border))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_ctrl_alt_del(cx)))
+            }))
             .child(plain("Full screen"))
             .child(div().flex_1())
             .child(
@@ -1302,6 +1319,7 @@ impl Render for MainWindow {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::close_active))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
+            .on_action(cx.listener(|this, _: &SendCtrlAltDel, _, cx| this.send_ctrl_alt_del(cx)))
             .on_action(cx.listener(|this, _: &GrabConsole, window, cx| {
                 if let Some(c) = this.active_console() {
                     c.update(cx, |c, cx| c.grab(window, cx));

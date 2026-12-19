@@ -21,7 +21,8 @@ actions!(
         ShutDown,
         PowerOff,
         Pause,
-        GrabConsole
+        GrabConsole,
+        SendCtrlAltDel
     ]
 );
 
@@ -49,5 +50,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-alt-e", PowerOff, ctx),
         KeyBinding::new("ctrl-shift-p", Pause, ctx),
         KeyBinding::new("ctrl-g", GrabConsole, ctx),
+        // Ctrl+Alt already took input back from the guest by now.
+        KeyBinding::new("ctrl-alt-insert", SendCtrlAltDel, Some("MainWindow")),
     ]);
 }

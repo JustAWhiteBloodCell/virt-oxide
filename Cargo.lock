@@ -6540,6 +6540,7 @@ dependencies = [
  "virt",
  "vo-model",
  "vo-vnc",
+ "xmltree",
 ]
 
 [[package]]

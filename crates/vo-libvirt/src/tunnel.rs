@@ -1,0 +1,184 @@
+//! Consoles of VMs on remote hosts.
+//!
+//! Locally libvirt hands us the display socket itself. Over `qemu+ssh://`
+//! it can't (file descriptors don't cross ssh), so we run
+//! `ssh -W address:port` to the VNC server QEMU opened on the remote host,
+//! with the same user, port and key as the libvirt connection, and talk VNC
+//! over ssh's stdin and stdout.
+
+use std::io::{BufRead, BufReader};
+use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TunnelError {
+    #[error("the VM has no graphical display")]
+    NoGraphics,
+    #[error("the VM's display is {0}; virt-oxide's console speaks VNC only so far")]
+    NotVnc(String),
+    #[error("the VM's display listens on a UNIX socket ({0}), which can't be reached over ssh yet")]
+    UnixSocket(String),
+    #[error("the VM's display has no port yet")]
+    NoPort,
+    #[error("unreadable domain XML: {0}")]
+    Xml(String),
+    #[error("could not start ssh: {0}")]
+    Spawn(String),
+}
+
+/// Where libvirt's own ssh connection goes, from its URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshTarget {
+    pub user: Option<String>,
+    pub host: String,
+    pub port: Option<u16>,
+    pub keyfile: Option<String>,
+}
+
+impl SshTarget {
+    /// `None` unless the URI is an `ssh` transport (`qemu+ssh://…`).
+    pub fn from_uri(uri: &str) -> Option<Self> {
+        let (scheme, rest) = uri.split_once("://")?;
+        if !scheme.ends_with("+ssh") {
+            return None;
+        }
+        let (authority, tail) = rest.split_once('/').unwrap_or((rest, ""));
+        let keyfile = tail.split_once('?').and_then(|(_, q)| {
+            q.split('&')
+                .find_map(|kv| kv.strip_prefix("keyfile=").map(str::to_owned))
+        });
+        let (user, hostport) = match authority.rsplit_once('@') {
+            Some((u, h)) => (Some(u.to_owned()), h),
+            None => (None, authority),
+        };
+        let (host, port) = if let Some(v6) = hostport.strip_prefix('[') {
+            let (h, after) = v6.split_once(']')?;
+            (
+                h.to_owned(),
+                after.strip_prefix(':').and_then(|p| p.parse().ok()),
+            )
+        } else {
+            match hostport.rsplit_once(':') {
+                Some((h, p)) => (h.to_owned(), p.parse().ok()),
+                None => (hostport.to_owned(), None),
+            }
+        };
+        if host.is_empty() {
+            return None;
+        }
+        Some(Self {
+            user,
+            host,
+            port,
+            keyfile,
+        })
+    }
+
+    fn destination(&self) -> String {
+        match &self.user {
+            Some(u) => format!("{u}@{}", self.host),
+            None => self.host.clone(),
+        }
+    }
+}
+
+/// The address and port of the first graphics device's VNC server, from the
+/// running VM's live XML, as seen from the remote host itself.
+pub fn vnc_address(live_xml: &str) -> Result<(String, u16), TunnelError> {
+    let root = xmltree::Element::parse(live_xml.as_bytes())
+        .map_err(|e| TunnelError::Xml(e.to_string()))?;
+    let g = root
+        .get_child("devices")
+        .and_then(|d| d.get_child("graphics"))
+        .ok_or(TunnelError::NoGraphics)?;
+    let kind = g.attributes.get("type").map(String::as_str).unwrap_or("");
+    if kind != "vnc" {
+        return Err(TunnelError::NotVnc(kind.to_owned()));
+    }
+    if let Some(l) = g.get_child("listen")
+        && l.attributes.get("type").map(String::as_str) == Some("socket")
+    {
+        let path = l.attributes.get("socket").cloned().unwrap_or_default();
+        return Err(TunnelError::UnixSocket(path));
+    }
+    let port: i32 = g
+        .attributes
+        .get("port")
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(-1);
+    if !(1..=65535).contains(&port) {
+        return Err(TunnelError::NoPort);
+    }
+    let listen = g
+        .get_child("listen")
+        .and_then(|l| l.attributes.get("address"))
+        .or_else(|| g.attributes.get("listen"))
+        .map(String::as_str)
+        .unwrap_or("127.0.0.1");
+    let address = match listen {
+        "" | "0.0.0.0" => "127.0.0.1",
+        "::" => "::1",
+        other => other,
+    };
+    Ok((address.to_owned(), port as u16))
+}
+
+/// Arguments for `ssh` that forward its stdio to `address:port`.
+pub fn tunnel_args(t: &SshTarget, address: &str, port: u16) -> Vec<String> {
+    // No terminal to ask for a password on: keys or an agent only, like
+    // libvirt's own ssh transport in a GUI.
+    let mut args = vec!["-o".to_owned(), "BatchMode=yes".to_owned()];
+    if let Some(p) = t.port {
+        args.extend(["-p".to_owned(), p.to_string()]);
+    }
+    if let Some(k) = &t.keyfile {
+        args.extend(["-i".to_owned(), k.clone()]);
+    }
+    let target = if address.contains(':') {
+        format!("[{address}]:{port}")
+    } else {
+        format!("{address}:{port}")
+    };
+    args.extend(["-W".to_owned(), target, t.destination()]);
+    args
+}
+
+/// Starts `ssh` (or `program`, for tests) and returns our end of its stdio.
+/// ssh exits when the stream is closed. Its complaints go to the log.
+pub fn open_tunnel_with(
+    program: &str,
+    t: &SshTarget,
+    address: &str,
+    port: u16,
+) -> Result<UnixStream, TunnelError> {
+    let spawn = |e: std::io::Error| TunnelError::Spawn(e.to_string());
+    let (ours, theirs) = UnixStream::pair().map_err(spawn)?;
+    let stdin: std::os::fd::OwnedFd = theirs.try_clone().map_err(spawn)?.into();
+    let stdout: std::os::fd::OwnedFd = theirs.into();
+    let mut child = Command::new(program)
+        .args(tunnel_args(t, address, port))
+        .stdin(Stdio::from(stdin))
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(spawn)?;
+    let stderr = child.stderr.take();
+    let host = t.host.clone();
+    std::thread::Builder::new()
+        .name("vo-ssh-tunnel".into())
+        .spawn(move || {
+            if let Some(err) = stderr {
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    eprintln!("ssh tunnel to {host}: {line}");
+                }
+            }
+            let _ = child.wait();
+        })
+        .map_err(spawn)?;
+    Ok(ours)
+}
+
+/// [`open_tunnel_with`] the system's `ssh`.
+pub fn open_tunnel(t: &SshTarget, address: &str, port: u16) -> Result<UnixStream, TunnelError> {
+    open_tunnel_with("ssh", t, address, port)
+}

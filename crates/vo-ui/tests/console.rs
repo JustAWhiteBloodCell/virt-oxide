@@ -237,6 +237,28 @@ fn toolbar_switches_between_console_and_summary(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn ctrl_alt_del_reaches_the_guest_from_the_toolbar_and_ctrl_alt_insert(cx: &mut TestAppContext) {
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    let cad = [
+        key(true, 0xffe3),
+        key(true, 0xffe9),
+        key(true, 0xffff),
+        key(false, 0xffff),
+        key(false, 0xffe9),
+        key(false, 0xffe3),
+    ];
+    let b = cx
+        .debug_bounds("tool-ctrl-alt-del")
+        .expect("button while a console shows");
+    cx.simulate_click(b.center(), Modifiers::none());
+    wait_for_input(&h, "win11-dev", |got| got == cad);
+    cx.simulate_keystrokes("ctrl-alt-insert");
+    wait_for_input(&h, "win11-dev", |got| got.len() == 12 && got[6..] == cad);
+}
+
+#[gpui::test]
 fn a_powered_off_vm_has_no_console_or_toggle(cx: &mut TestAppContext) {
     let (view, cx) = window(fixtures::local_system(), cx);
     wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());

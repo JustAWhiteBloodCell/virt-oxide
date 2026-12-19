@@ -152,6 +152,18 @@ impl ConsoleView {
         cx.notify();
     }
 
+    /// Ctrl+Alt+Del for the guest, which the host would otherwise keep
+    /// (VMware's Ctrl+Alt+Insert).
+    pub fn send_ctrl_alt_del(&mut self) {
+        let syms = [0xffe3, 0xffe9, 0xffff]; // Control_L, Alt_L, Delete
+        for s in syms {
+            self.console.key(true, s);
+        }
+        for s in syms.iter().rev() {
+            self.console.key(false, *s);
+        }
+    }
+
     fn key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if !self.grabbed {
             return;

@@ -13,6 +13,7 @@ use vo_model::{Domain, PowerState};
 
 #[cfg(feature = "libvirt")]
 mod real;
+pub mod tunnel;
 #[cfg(feature = "libvirt")]
 pub use real::LibvirtHypervisor;
 
