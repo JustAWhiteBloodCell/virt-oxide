@@ -11,13 +11,19 @@ VM tab reads its real definition, the library follows power state live
 poll as a backstop; SSH hosts use keepalives to notice when they drop), and
 power on, pause/resume, shut down
 and power off work from the toolbar, the Summary page and VMware's shortcuts.
-A running VM's tab opens on its live console (VNC). Click in it or press
+A running VM's tab opens on its live console, over VNC or SPICE (VMs that
+virt-manager made, such as Fedora's defaults, have only SPICE). Click in it or press
 Ctrl+G to send keyboard and mouse to the VM; Ctrl+Alt gives them back. The
 toolbar's Summary/Console button switches views, and Ctrl+Alt+Del (or
 Ctrl+Alt+Insert) sends that to the guest. On this computer libvirt hands over
 the display directly; on `qemu+ssh://` hosts the console runs through
-`ssh -W` to the VM's VNC port, with the same user, port and key as the host
-connection (keys or an agent: there is no password prompt).
+`ssh -W` to the VM's VNC or SPICE port, with the same user, port and key as
+the host connection (keys or an agent: there is no password prompt). The
+SPICE client draws the screen, video streams and the guest cursor, and sends
+keys as PC scancodes for a US layout; SPICE's TLS-only ports, OpenGL
+scanout (`gl enable='yes'`), audio, USB redirection and clipboard are not
+supported yet. A VM whose display is something else (or that has none) gets
+an "Add a VNC display" button on its Summary page.
 
 Running VMs show a live screenshot on their Summary page, refreshed every few
 seconds, over local and SSH connections alike. VM Settings (Ctrl+D) edits memory, processors and firmware against the host's
@@ -135,6 +141,7 @@ setup (`~/.ssh/config`, ssh-agent, known_hosts).
 | `vo-libvirt` | `Hypervisor` trait, libvirt backend (`virt` crate) and an in-memory fake. |
 | `vo-snap` | Screenshot tests for GPUI views. |
 | `vo-vnc` | Small VNC (RFB 3.8) client for VM consoles, plus a fake VNC desktop for tests and demo mode. |
+| `vo-spice` | Small SPICE client for VM consoles (wire types and image codecs from the Apache-2.0 `shakenfist-spice-*` crates), plus a fake SPICE server for tests. |
 | `vo-ui` | GPUI views. |
 | `virt-oxide` | The binary. |
 

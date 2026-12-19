@@ -29,13 +29,31 @@ pub enum HypervisorError {
     InvalidXml(String),
     #[error("libvirt: {0}")]
     Libvirt(String),
-    /// The console speaks VNC, and the VM only has another kind of display
-    /// (`spice`), or none (`kind` is empty).
-    #[error("{name} has no VNC display (it has {})", if kind.is_empty() { "none" } else { kind })]
+    /// The console speaks VNC and SPICE, and the VM only has another kind
+    /// of display (`egl-headless`, `dbus`…), or none (`kind` is empty).
+    #[error("{name} has no display the console can show (it has {})", if kind.is_empty() { "none" } else { kind })]
     NoVncDisplay { name: String, kind: String },
 }
 
 pub type Result<T> = std::result::Result<T, HypervisorError>;
+
+/// A connection to a VM's display.
+#[derive(Debug)]
+pub enum Graphics {
+    Vnc(UnixStream),
+    Spice(SpiceSockets),
+}
+
+/// One connection per SPICE channel. SPICE opens a socket for each.
+#[derive(Debug)]
+pub struct SpiceSockets {
+    pub main: UnixStream,
+    pub display: UnixStream,
+    pub inputs: UnixStream,
+    pub cursor: UnixStream,
+    /// On this machine (libvirt's own sockets), rather than tunnelled.
+    pub local: bool,
+}
 
 /// One row of the library: enough to draw it without fetching XML.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -504,9 +522,9 @@ pub trait Hypervisor: Send {
     }
     /// The running VM's first screen.
     fn screenshot(&self, name: &str) -> Result<Screenshot>;
-    /// A socket to the running VM's first graphics device, already past its
-    /// password, speaking VNC.
-    fn open_graphics(&self, name: &str) -> Result<UnixStream>;
+    /// Connections to the running VM's display, already past its
+    /// password: its VNC display if it has one, else its SPICE display.
+    fn open_graphics(&self, name: &str) -> Result<Graphics>;
     fn networks(&self) -> Result<Vec<NetworkInfo>>;
     fn storage_pools(&self) -> Result<Vec<PoolInfo>>;
     /// A network's persistent definition, whether it runs, and whether it
@@ -1019,7 +1037,7 @@ impl Hypervisor for FakeHypervisor {
             }))
     }
 
-    fn open_graphics(&self, name: &str) -> Result<UnixStream> {
+    fn open_graphics(&self, name: &str) -> Result<Graphics> {
         if !matches!(self.state(name)?, PowerState::Running | PowerState::Paused) {
             return Err(HypervisorError::NotRunning(name.to_owned()));
         }
@@ -1028,10 +1046,20 @@ impl Hypervisor for FakeHypervisor {
             .map(|d| d.displays())
             .unwrap_or_default();
         if !displays.is_empty() && !displays.iter().any(|k| k == "vnc") {
-            return Err(HypervisorError::NoVncDisplay {
-                name: name.to_owned(),
-                kind: displays[0].clone(),
-            });
+            if !displays.iter().any(|k| k == "spice") {
+                return Err(HypervisorError::NoVncDisplay {
+                    name: name.to_owned(),
+                    kind: displays[0].clone(),
+                });
+            }
+            let s = vo_spice::fake::FakeSpice::new(1024, 768).serve();
+            return Ok(Graphics::Spice(SpiceSockets {
+                main: s.main,
+                display: s.display,
+                inputs: s.inputs,
+                cursor: s.cursor.expect("the fake serves a cursor channel"),
+                local: true,
+            }));
         }
         let (server, client) =
             UnixStream::pair().map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
@@ -1045,7 +1073,7 @@ impl Hypervisor for FakeHypervisor {
             displays.entry(name.to_owned()).or_default().push(d);
         }
         desktop.with_input_log(log).serve(server);
-        Ok(client)
+        Ok(Graphics::Vnc(client))
     }
 
     fn networks(&self) -> Result<Vec<NetworkInfo>> {

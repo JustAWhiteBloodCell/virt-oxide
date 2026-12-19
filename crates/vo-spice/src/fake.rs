@@ -1,0 +1,280 @@
+//! A tiny SPICE server for tests: links each channel, draws a known
+//! picture on the display channel, and records what arrives on inputs.
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+
+use shakenfist_spice_protocol::constants::{
+    SpiceError, bitmap_fmt, capabilities, display_server, inputs_client, main_client, main_server,
+};
+use shakenfist_spice_protocol::link::{SpiceLinkReply, generate_ticket_keypair};
+use shakenfist_spice_protocol::messages::MainInit;
+use shakenfist_spice_protocol::messages::WireType;
+use shakenfist_spice_protocol::messages::make_message;
+use shakenfist_spice_protocol::messages::{
+    BitmapHeader, BitmapPalette, BitmapPayload, Clip, DrawBase, DrawCopyBuilder, ImageDescriptor,
+    ImagePayload, Rect, SpiceImage, SurfaceCreate,
+};
+
+use crate::Sockets;
+
+/// What the client sent on the inputs channel, decoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    KeyDown(u32),
+    KeyUp(u32),
+    Position { x: u32, y: u32, buttons: u16 },
+    Motion { dx: i32, dy: i32 },
+    Press { button: u8, buttons: u16 },
+    Release { button: u8, buttons: u16 },
+    MouseModeRequest(u32),
+}
+
+/// The picture: `width`x`height` filled with `background` (BGRX), with a
+/// 2x2 bitmap at (1, 1): red, green / blue, white.
+pub struct FakeSpice {
+    pub width: u32,
+    pub height: u32,
+    pub background: u32,
+    /// Mouse modes to offer: 1 server, 2 client, 3 both.
+    pub mouse_modes: u32,
+    log: Arc<Mutex<Vec<Input>>>,
+}
+
+impl FakeSpice {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            background: 0x0020_4060,
+            mouse_modes: 3,
+            log: Arc::default(),
+        }
+    }
+
+    pub fn input_log(&self) -> Arc<Mutex<Vec<Input>>> {
+        self.log.clone()
+    }
+
+    /// Serves on fresh socket pairs and returns the client ends.
+    pub fn serve(self) -> Sockets {
+        let pair = || UnixStream::pair().expect("socket pair");
+        let (main_c, main_s) = pair();
+        let (disp_c, disp_s) = pair();
+        let (in_c, in_s) = pair();
+        let (cur_c, cur_s) = pair();
+        let log = self.log.clone();
+        let modes = self.mouse_modes;
+        let main_log = log.clone();
+        thread::spawn(move || {
+            let _ = serve_main(main_s, modes, &main_log);
+        });
+        let (w, h, bg) = (self.width, self.height, self.background);
+        thread::spawn(move || {
+            let _ = serve_display(disp_s, w, h, bg);
+        });
+        thread::spawn(move || {
+            let _ = serve_inputs(in_s, &log);
+        });
+        thread::spawn(move || {
+            // Link, then stay quiet until the client hangs up.
+            if accept(&cur_s).is_ok() {
+                let mut sink = [0u8; 64];
+                let mut s = &cur_s;
+                while matches!(s.read(&mut sink), Ok(n) if n > 0) {}
+            }
+        });
+        Sockets {
+            main: main_c,
+            display: disp_c,
+            inputs: in_c,
+            cursor: Some(cur_c),
+        }
+    }
+}
+
+fn key() -> &'static Vec<u8> {
+    static KEY: OnceLock<Vec<u8>> = OnceLock::new();
+    KEY.get_or_init(|| generate_ticket_keypair().expect("RSA key").1)
+}
+
+/// Server side of the link handshake.
+fn accept(s: &UnixStream) -> std::io::Result<()> {
+    let mut s = s;
+    let mut header = [0u8; 16];
+    s.read_exact(&mut header)?;
+    let size = u32::from_le_bytes(header[12..16].try_into().expect("4 bytes")) as usize;
+    let mut body = vec![0u8; size];
+    s.read_exact(&mut body)?;
+    let reply = SpiceLinkReply {
+        error: SpiceError::Ok,
+        pub_key: key().clone(),
+        common_caps: vec![capabilities::DEFAULT_COMMON],
+        channel_caps: vec![0],
+    };
+    s.write_all(&reply.serialize().expect("link reply"))?;
+    let mut ticket = [0u8; 4 + 128];
+    s.read_exact(&mut ticket)?;
+    s.write_all(&0u32.to_le_bytes())
+}
+
+fn read_msg(s: &UnixStream) -> std::io::Result<(u16, Vec<u8>)> {
+    let mut s = s;
+    let mut h = [0u8; 6];
+    s.read_exact(&mut h)?;
+    let kind = u16::from_le_bytes([h[0], h[1]]);
+    let size = u32::from_le_bytes(h[2..6].try_into().expect("4 bytes")) as usize;
+    let mut body = vec![0u8; size];
+    s.read_exact(&mut body)?;
+    Ok((kind, body))
+}
+
+fn send(s: &UnixStream, kind: u16, body: &[u8]) -> std::io::Result<()> {
+    let mut s = s;
+    s.write_all(&make_message(kind, body))
+}
+
+fn serve_main(s: UnixStream, modes: u32, log: &Mutex<Vec<Input>>) -> std::io::Result<()> {
+    accept(&s)?;
+    // Ack every two messages, like a real server asks for.
+    let mut set_ack = 1u32.to_le_bytes().to_vec();
+    set_ack.extend_from_slice(&2u32.to_le_bytes());
+    send(&s, 3, &set_ack)?;
+    let mut init = Vec::new();
+    MainInit {
+        session_id: 42,
+        display_channels_hint: 1,
+        supported_mouse_modes: modes,
+        current_mouse_mode: 1,
+        agent_connected: 0,
+        agent_tokens: 0,
+        multi_media_time: 0,
+        ram_hint: 0,
+    }
+    .write(&mut init);
+    send(&s, main_server::INIT, &init)?;
+    loop {
+        let (kind, body) = read_msg(&s)?;
+        if kind == main_client::MOUSE_MODE_REQUEST && body.len() >= 4 {
+            let mode = u32::from_le_bytes(body[..4].try_into().expect("4 bytes"));
+            log.lock().expect("log").push(Input::MouseModeRequest(mode));
+            let mut m = (modes as u16).to_le_bytes().to_vec();
+            m.extend_from_slice(&(mode as u16).to_le_bytes());
+            send(&s, main_server::MOUSE_MODE, &m)?;
+        }
+    }
+}
+
+fn base(x: i32, y: i32, w: i32, h: i32) -> DrawBase {
+    DrawBase {
+        surface_id: 0,
+        bbox: Rect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        },
+        clip: Clip::none(),
+    }
+}
+
+fn serve_display(s: UnixStream, w: u32, h: u32, bg: u32) -> std::io::Result<()> {
+    accept(&s)?;
+    let mut surface = Vec::new();
+    SurfaceCreate {
+        surface_id: 0,
+        width: w,
+        height: h,
+        format: 32,
+        flags: 1,
+    }
+    .write(&mut surface);
+    send(&s, display_server::SURFACE_CREATE, &surface)?;
+    // DRAW_FILL: base, solid brush, OP_PUT, no mask.
+    let mut fill = Vec::new();
+    base(0, 0, w as i32, h as i32).write(&mut fill);
+    fill.push(1);
+    fill.extend_from_slice(&bg.to_le_bytes());
+    fill.extend_from_slice(&8u16.to_le_bytes());
+    fill.extend_from_slice(&[0u8; 13]);
+    send(&s, display_server::DRAW_FILL, &fill)?;
+    // A 2x2 bottom-up bitmap: the first row in memory is the bottom one.
+    let pixels: Vec<u8> = [
+        [255, 0, 0, 0],     // blue
+        [255, 255, 255, 0], // white
+        [0, 0, 255, 0],     // red
+        [0, 255, 0, 0],     // green
+    ]
+    .concat();
+    let image = SpiceImage {
+        descriptor: ImageDescriptor {
+            image_id: 7,
+            image_type: 0,
+            flags: 0,
+            width: 2,
+            height: 2,
+        },
+        payload: ImagePayload::Bitmap(BitmapPayload {
+            header: BitmapHeader {
+                format: bitmap_fmt::BIT32,
+                flags: 0,
+                x: 2,
+                y: 2,
+                stride: 8,
+                palette: BitmapPalette::None,
+            },
+            data: pixels,
+        }),
+    };
+    let b = base(1, 1, 2, 2);
+    let copy = DrawCopyBuilder::new(
+        &b,
+        &image,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 2,
+            bottom: 2,
+        },
+    )
+    .build();
+    send(&s, display_server::DRAW_COPY, &copy)?;
+    // Keep reading (init, preferences, acks) until the client hangs up.
+    loop {
+        read_msg(&s)?;
+    }
+}
+
+fn serve_inputs(s: UnixStream, log: &Mutex<Vec<Input>>) -> std::io::Result<()> {
+    accept(&s)?;
+    loop {
+        let (kind, b) = read_msg(&s)?;
+        let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().expect("4 bytes"));
+        let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+        let ev = match kind {
+            inputs_client::KEY_DOWN => Input::KeyDown(u32_at(0)),
+            inputs_client::KEY_UP => Input::KeyUp(u32_at(0)),
+            inputs_client::MOUSE_POSITION => Input::Position {
+                x: u32_at(0),
+                y: u32_at(4),
+                buttons: u16_at(8),
+            },
+            inputs_client::MOUSE_MOTION => Input::Motion {
+                dx: u32_at(0) as i32,
+                dy: u32_at(4) as i32,
+            },
+            inputs_client::MOUSE_PRESS => Input::Press {
+                button: b[0],
+                buttons: u16_at(1),
+            },
+            inputs_client::MOUSE_RELEASE => Input::Release {
+                button: b[0],
+                buttons: u16_at(1),
+            },
+            _ => continue,
+        };
+        log.lock().expect("log").push(ev);
+    }
+}

@@ -600,15 +600,13 @@ fn main_window_running_vm_with_screenshot() {
     assert_snapshot!("main_window_running_vm_with_screenshot", image);
 }
 
-/// A SPICE-only VM (virt-manager's default on Fedora): the console can't
-/// show it, so the Summary says why and offers to add a VNC display.
+/// A VM whose only display the console can't show (egl-headless here):
+/// the Summary says why and offers to add a VNC display.
 #[gpui::test]
-fn a_spice_vm_offers_to_add_a_vnc_display(cx: &mut TestAppContext) {
+fn an_unshowable_display_offers_to_add_a_vnc_display(cx: &mut TestAppContext) {
     let (view, cx, sent) = window(cx);
-    let spice = fixtures::WIN11_XML.replace(
-        "</devices>",
-        "<graphics type='spice' autoport='yes'/></devices>",
-    );
+    let spice =
+        fixtures::WIN11_XML.replace("</devices>", "<graphics type='egl-headless'/></devices>");
     view.update(cx, |w, cx| w.open_vm("win11-dev", &spice, cx));
     assert_eq!(
         sent.take(),
@@ -619,7 +617,7 @@ fn a_spice_vm_offers_to_add_a_vnc_display(cx: &mut TestAppContext) {
             0,
             HostEvent::NoVncDisplay {
                 name: "win11-dev".into(),
-                kind: "spice".into(),
+                kind: "egl-headless".into(),
             },
             cx,
         )
@@ -636,7 +634,7 @@ fn a_spice_vm_offers_to_add_a_vnc_display(cx: &mut TestAppContext) {
         panic!("expected one Define, got {cmds:?}");
     };
     let d = vo_model::Domain::parse(xml).unwrap();
-    assert_eq!(d.displays(), vec!["spice", "vnc"]);
+    assert_eq!(d.displays(), vec!["egl-headless", "vnc"]);
     // The host stores it; the button gives way to "power off and on".
     view.update(cx, |w, cx| {
         w.apply(
@@ -654,26 +652,24 @@ fn a_spice_vm_offers_to_add_a_vnc_display(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn main_window_spice_only() {
+fn main_window_no_console_display() {
     let mut s = snap();
     let image = s.render_view(size(px(1280.), px(800.)), |_, cx| {
         let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
-        let spice = fixtures::WIN11_XML.replace(
-            "</devices>",
-            "<graphics type='spice' autoport='yes'/></devices>",
-        );
+        let spice =
+            fixtures::WIN11_XML.replace("</devices>", "<graphics type='egl-headless'/></devices>");
         w.open_vm("win11-dev", &spice, cx);
         w.apply(
             0,
             HostEvent::NoVncDisplay {
                 name: "win11-dev".into(),
-                kind: "spice".into(),
+                kind: "egl-headless".into(),
             },
             cx,
         );
         w
     });
-    assert_snapshot!("main_window_spice_only", image);
+    assert_snapshot!("main_window_no_console_display", image);
 }
 
 /// A headless VM (no display, no video) has no screen: asking QEMU for

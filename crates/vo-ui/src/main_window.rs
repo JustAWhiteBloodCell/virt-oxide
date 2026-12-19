@@ -1465,25 +1465,19 @@ impl MainWindow {
         let vm = &self.tabs[i];
         let kind = self.no_vnc.get(&(vm.host, vm.name.clone()))?;
         let added = matches!(&vm.config, TabConfig::Loaded(d) if d.vnc_display_index().is_some());
-        let what = match kind.as_str() {
-            "" => "This VM has no display".to_owned(),
-            "spice" => "This VM's display is SPICE".to_owned(),
-            other => format!("This VM's display is {other}"),
-        };
-        let text = if kind.is_empty() && added {
-            "A display is added: shut the VM down and power it on again to see its screen."
-                .to_owned()
-        } else if kind.is_empty() {
-            "This VM has no display, so there is no screen to show. Add one to use the console; it takes effect the next time the VM powers on."
-                .to_owned()
-        } else if added {
-            format!(
-                "{what}, and the console speaks VNC. A VNC display is added: shut the VM down and power it on again to use the console."
-            )
-        } else {
-            format!(
-                "{what}, and the console speaks VNC. Add a VNC display next to it; SPICE keeps working in other viewers. It takes effect the next time the VM powers on."
-            )
+        let text = match (kind.is_empty(), added) {
+            (true, true) => {
+                "A display is added: shut the VM down and power it on again to see its screen."
+                    .to_owned()
+            }
+            (true, false) => "This VM has no display, so there is no screen to show. Add one to use the console; it takes effect the next time the VM powers on."
+                .to_owned(),
+            (false, true) => format!(
+                "This VM's display is {kind}, which the console can't show. A VNC display is added: shut the VM down and power it on again to use the console."
+            ),
+            (false, false) => format!(
+                "This VM's display is {kind}, which the console can't show. Add a VNC display next to it; it takes effect the next time the VM powers on."
+            ),
         };
         Some(
             div()

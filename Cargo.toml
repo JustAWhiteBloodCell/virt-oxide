@@ -16,6 +16,7 @@ vo-libvirt = { path = "crates/vo-libvirt" }
 vo-snap = { path = "crates/vo-snap" }
 vo-ui = { path = "crates/vo-ui" }
 vo-vnc = { path = "crates/vo-vnc" }
+vo-spice = { path = "crates/vo-spice" }
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 gpui_renderer_wgpu = "=0.3.0"
@@ -40,3 +41,17 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The SPICE handshake's RSA and the image codecs are painfully slow
+# unoptimised; build them fast even in dev, so a debug build's console
+# connects in well under a second.
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+[profile.dev.package.shakenfist-spice-compression]
+opt-level = 3
+[profile.dev.package.jpeg-decoder]
+opt-level = 3
+[profile.dev.package.vo-spice]
+opt-level = 2

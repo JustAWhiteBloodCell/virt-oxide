@@ -51,7 +51,7 @@ fn start(h: &FakeHypervisor, name: &str) -> (Console, mpsc::Receiver<ConsoleEven
     let stream = socket.take().expect("the socket is there to take once");
     assert!(socket.take().is_none());
     let (tx, rx) = mpsc::channel();
-    let console = Console::start(stream, move |ev| {
+    let console = Console::open(stream, move |ev| {
         let _ = tx.send(ev);
     });
     (console, rx)
@@ -197,16 +197,45 @@ fn powering_off_closes_the_console() {
 }
 
 #[test]
-fn a_spice_only_vm_says_so_instead_of_hanging() {
+fn a_spice_vm_gets_a_spice_console() {
+    // virt-manager's default on Fedora: SPICE and no VNC.
     let h = fake().with_domain(
         &ARCH_BIOS.replace("<name>arch-gpu</name>", "<name>fedora</name>"),
         PowerState::Running,
     );
+    let (console, rx) = start(&h, "fedora");
+    assert!(matches!(
+        next(&rx),
+        ConsoleEvent::Connected {
+            width: 1024,
+            height: 768,
+            ..
+        }
+    ));
+    let end = std::time::Instant::now() + WAIT;
+    let frame = loop {
+        if let Some(f) = console.take_frame() {
+            break f;
+        }
+        assert!(std::time::Instant::now() < end, "no frame");
+        let _ = rx.recv_timeout(Duration::from_millis(50));
+    };
+    assert_eq!((frame.width, frame.height), (1024, 768));
+}
+
+#[test]
+fn a_vm_whose_display_we_cant_show_says_so() {
+    let h = fake().with_domain(
+        &ARCH_BIOS
+            .replace("<name>arch-gpu</name>", "<name>gl</name>")
+            .replace("type='spice'", "type='egl-headless'"),
+        PowerState::Running,
+    );
     assert_eq!(
-        open(&h, "fedora"),
+        open(&h, "gl"),
         HostEvent::NoVncDisplay {
-            name: "fedora".into(),
-            kind: "spice".into(),
+            name: "gl".into(),
+            kind: "egl-headless".into(),
         }
     );
 }

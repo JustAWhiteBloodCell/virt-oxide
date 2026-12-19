@@ -11,7 +11,10 @@ use virt::stream::Stream;
 use vo_model::PowerState;
 
 use crate::tunnel::{self, SshTarget, TunnelError};
-use crate::{DomainInfo, Hypervisor, HypervisorError, Result, Screenshot, SnapshotInfo};
+use crate::{
+    DomainInfo, Graphics, Hypervisor, HypervisorError, Result, Screenshot, SnapshotInfo,
+    SpiceSockets,
+};
 use crate::{HostNic, NetworkDef, NetworkInfo, Notify, PciDevice, PoolInfo, VolumeInfo};
 
 pub struct LibvirtHypervisor {
@@ -299,7 +302,12 @@ impl Hypervisor for LibvirtHypervisor {
             // bhyve: read a frame from the VM's VNC display instead.
             Err(e) if e.code() == Enum::Known(ErrorNumber::NoSupport) => {
                 let _ = stream.abort();
-                return crate::screenshot_over_vnc(self.open_graphics(name)?);
+                return match self.open_graphics(name)? {
+                    Graphics::Vnc(s) => crate::screenshot_over_vnc(s),
+                    Graphics::Spice(_) => Err(HypervisorError::Libvirt(
+                        "this driver can't take screenshots of a SPICE display".into(),
+                    )),
+                };
             }
             Err(e) => return Err(lv(e)),
         };
@@ -319,42 +327,74 @@ impl Hypervisor for LibvirtHypervisor {
         Ok(Screenshot { mime, data })
     }
 
-    fn open_graphics(&self, name: &str) -> Result<UnixStream> {
+    fn open_graphics(&self, name: &str) -> Result<Graphics> {
         let dom = self.lookup(name)?;
         if !matches!(power_state(&dom)?, PowerState::Running | PowerState::Paused) {
             return Err(HypervisorError::NotRunning(name.to_owned()));
         }
-        // libvirt connects to QEMU's display for us and hands over the
-        // socket; SKIPAUTH spares us the VNC password. This needs a local
-        // (UNIX socket) connection: file descriptors can't cross ssh.
-        if let Some(ssh) = SshTarget::from_uri(&self.uri) {
-            // The live XML has the port QEMU picked.
-            let xml = dom.xml_desc(0).map_err(lv)?;
-            let (address, port) = tunnel::vnc_address(&xml).map_err(tunnel_err)?;
-            return tunnel::open_tunnel(&ssh, &address, port).map_err(tunnel_err);
-        }
-        // Open the VNC display by its index: a VM can have SPICE first.
+        // VNC if the VM has it (simplest, and what we know best), else
+        // SPICE. A VM can have SPICE first, so go by index.
         let live = dom.xml_desc(0).map_err(lv)?;
         // bhyve can't hand over the display socket; its VNC server is a
         // TCP port on this machine.
         if self.uri.starts_with("bhyve:") {
             let (address, port) = tunnel::vnc_address(&live).map_err(tunnel_err)?;
-            return tunnel::open_tcp(&address, port).map_err(tunnel_err);
+            return tunnel::open_tcp(&address, port)
+                .map(Graphics::Vnc)
+                .map_err(tunnel_err);
         }
         let displays = vo_model::Domain::parse(&live)
             .map(|d| d.displays())
             .unwrap_or_default();
-        let index = displays.iter().position(|k| k == "vnc").ok_or_else(|| {
-            HypervisorError::NoVncDisplay {
-                name: name.to_owned(),
-                kind: displays.first().cloned().unwrap_or_default(),
+        let pick = |kind: &str| displays.iter().position(|k| k == kind);
+        let (kind, index) = match (pick("vnc"), pick("spice")) {
+            (Some(i), _) => ("vnc", i),
+            (None, Some(i)) => ("spice", i),
+            (None, None) => {
+                return Err(HypervisorError::NoVncDisplay {
+                    name: name.to_owned(),
+                    kind: displays.first().cloned().unwrap_or_default(),
+                });
             }
-        })?;
-        let fd = dom
-            .open_graphics_fd(index as u32, virt::sys::VIR_DOMAIN_OPEN_GRAPHICS_SKIPAUTH)
-            .map_err(lv)?;
-        // SAFETY: libvirt gives us a new descriptor that nothing else owns.
-        Ok(unsafe { UnixStream::from_raw_fd(fd as i32) })
+        };
+        // File descriptors can't cross ssh: tunnel to the port QEMU
+        // picked (it's in the live XML) instead, one tunnel per socket.
+        if let Some(ssh) = SshTarget::from_uri(&self.uri) {
+            let (address, port) = tunnel::display_address(&live, kind).map_err(tunnel_err)?;
+            let open = || tunnel::open_tunnel(&ssh, &address, port).map_err(tunnel_err);
+            return Ok(if kind == "vnc" {
+                Graphics::Vnc(open()?)
+            } else {
+                Graphics::Spice(SpiceSockets {
+                    main: open()?,
+                    display: open()?,
+                    inputs: open()?,
+                    cursor: open()?,
+                    local: false,
+                })
+            });
+        }
+        // libvirt connects to QEMU's display for us and hands over the
+        // socket; SKIPAUTH spares us the password. SPICE wants one
+        // socket per channel, so ask four times.
+        let open = || -> Result<UnixStream> {
+            let fd = dom
+                .open_graphics_fd(index as u32, virt::sys::VIR_DOMAIN_OPEN_GRAPHICS_SKIPAUTH)
+                .map_err(lv)?;
+            // SAFETY: libvirt gives us a new descriptor that nothing else owns.
+            Ok(unsafe { UnixStream::from_raw_fd(fd as i32) })
+        };
+        Ok(if kind == "vnc" {
+            Graphics::Vnc(open()?)
+        } else {
+            Graphics::Spice(SpiceSockets {
+                main: open()?,
+                display: open()?,
+                inputs: open()?,
+                cursor: open()?,
+                local: true,
+            })
+        })
     }
 
     fn networks(&self) -> Result<Vec<NetworkInfo>> {

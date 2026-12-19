@@ -15,6 +15,7 @@ libvirt = ["dep:virt"]
 [dependencies]
 vo-model.workspace = true
 vo-vnc.workspace = true
+vo-spice.workspace = true
 thiserror.workspace = true
 xmltree.workspace = true
 virt = { workspace = true, optional = true }

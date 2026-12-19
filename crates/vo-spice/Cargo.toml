@@ -1,0 +1,15 @@
+[package]
+name = "vo-spice"
+description = "SPICE client for virt-oxide's VM console"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+shakenfist-spice-protocol = "0.4"
+shakenfist-spice-compression = { version = "0.4", default-features = false, features = ["quic", "glz", "lz", "lz4", "jpeg"] }
+tokio = { version = "1", features = ["rt", "time"] }
+flate2 = "1"

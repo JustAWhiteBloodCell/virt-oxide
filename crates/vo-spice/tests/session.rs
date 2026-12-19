@@ -1,0 +1,230 @@
+//! A SPICE console session against the fake server: the picture arrives,
+//! keys become scancodes, and the pointer follows the mouse mode.
+
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use vo_spice::fake::{FakeSpice, Input};
+use vo_spice::{Event, Options, Session};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn start(fake: FakeSpice) -> (Session, mpsc::Receiver<Event>) {
+    let (tx, rx) = mpsc::channel();
+    let s = Session::start(fake.serve(), Options::default(), move |e| {
+        let _ = tx.send(e);
+    });
+    (s, rx)
+}
+
+/// Waits for the picture to show the 2x2 bitmap at (1, 1).
+fn settled(s: &Session, rx: &mpsc::Receiver<Event>) -> vo_spice::Frame {
+    let end = Instant::now() + WAIT;
+    let mut seen = None;
+    loop {
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+        if let Some(f) = s.take_frame() {
+            let i = (2 * f.width as usize + 2) * 4;
+            if f.bgra[i..i + 3] == [255, 255, 255] {
+                seen = Some(f);
+            }
+        }
+        if let Some(f) = &seen
+            && s.inputs_ready()
+        {
+            return f.clone();
+        }
+        assert!(Instant::now() < end, "the picture never arrived");
+    }
+}
+
+fn wait_for(log: &std::sync::Mutex<Vec<Input>>, n: usize) -> Vec<Input> {
+    let end = Instant::now() + WAIT;
+    loop {
+        let got = log.lock().unwrap().clone();
+        if got.len() >= n || Instant::now() > end {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn shows_the_guests_screen() {
+    let (s, rx) = start(FakeSpice::new(64, 48));
+    let first = rx.recv_timeout(WAIT).expect("an event");
+    assert_eq!(
+        first,
+        Event::Connected {
+            width: 64,
+            height: 48
+        }
+    );
+    let f = settled(&s, &rx);
+    assert_eq!((f.width, f.height), (64, 48));
+    let px = |x: usize, y: usize| {
+        let i = (y * 64 + x) * 4;
+        [f.bgra[i], f.bgra[i + 1], f.bgra[i + 2], f.bgra[i + 3]]
+    };
+    assert_eq!(px(0, 0), [0x60, 0x40, 0x20, 255], "background fill");
+    assert_eq!(px(1, 1), [0, 0, 255, 255], "red, top-left of the bitmap");
+    assert_eq!(px(2, 1), [0, 255, 0, 255], "green");
+    assert_eq!(px(1, 2), [255, 0, 0, 255], "blue: rows were bottom-up");
+    assert_eq!(px(3, 3), [0x60, 0x40, 0x20, 255]);
+}
+
+#[test]
+fn keys_become_pc_scancodes() {
+    let fake = FakeSpice::new(16, 16);
+    let log = fake.input_log();
+    let (s, rx) = start(fake);
+    settled(&s, &rx);
+    s.key(true, 'a' as u32);
+    s.key(false, 'a' as u32);
+    s.key(true, 0xff52); // Up: an E0 key
+    s.key(false, 0xff52);
+    s.key(true, 0x10ffff); // nothing on a PC keyboard: dropped
+    let got: Vec<Input> = wait_for(&log, 5)
+        .into_iter()
+        .filter(|i| !matches!(i, Input::MouseModeRequest(_)))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            Input::KeyDown(0x1e),
+            Input::KeyUp(0x9e),
+            Input::KeyDown(0x48e0),
+            Input::KeyUp(0xc8e0),
+        ]
+    );
+}
+
+#[test]
+fn client_mouse_mode_sends_positions_and_buttons() {
+    let fake = FakeSpice::new(16, 16);
+    let log = fake.input_log();
+    let (s, rx) = start(fake);
+    settled(&s, &rx);
+    let end = Instant::now() + WAIT;
+    while !s.client_mouse() {
+        assert!(Instant::now() < end, "never switched to client mouse mode");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    s.pointer(0, 5, 6);
+    s.pointer(1, 5, 6);
+    s.pointer(0, 7, 8);
+    // Wheel down: press and release of button 5.
+    s.pointer(16, 7, 8);
+    s.pointer(0, 7, 8);
+    let got = wait_for(&log, 10);
+    assert_eq!(got[0], Input::MouseModeRequest(2));
+    assert_eq!(
+        got[1..].to_vec(),
+        vec![
+            Input::Position {
+                x: 5,
+                y: 6,
+                buttons: 0
+            },
+            Input::Position {
+                x: 5,
+                y: 6,
+                buttons: 0
+            },
+            Input::Press {
+                button: 1,
+                buttons: 1
+            },
+            Input::Position {
+                x: 7,
+                y: 8,
+                buttons: 1
+            },
+            Input::Release {
+                button: 1,
+                buttons: 0
+            },
+            Input::Position {
+                x: 7,
+                y: 8,
+                buttons: 0
+            },
+            Input::Press {
+                button: 5,
+                buttons: 16
+            },
+            Input::Position {
+                x: 7,
+                y: 8,
+                buttons: 16
+            },
+            Input::Release {
+                button: 5,
+                buttons: 0
+            },
+        ]
+    );
+}
+
+#[test]
+fn server_mouse_mode_sends_relative_motion() {
+    let mut fake = FakeSpice::new(16, 16);
+    fake.mouse_modes = 1;
+    let log = fake.input_log();
+    let (s, rx) = start(fake);
+    settled(&s, &rx);
+    s.pointer(0, 5, 6);
+    s.pointer(0, 3, 6);
+    let got = wait_for(&log, 2);
+    assert_eq!(
+        got,
+        vec![
+            Input::Motion { dx: 5, dy: 6 },
+            Input::Motion { dx: -2, dy: 0 }
+        ]
+    );
+}
+
+#[test]
+fn hanging_up_ends_quietly_and_a_dead_server_says_so() {
+    let (s, rx) = start(FakeSpice::new(16, 16));
+    settled(&s, &rx);
+    s.close();
+    let end = Instant::now() + WAIT;
+    loop {
+        match rx.recv_timeout(WAIT).expect("closed") {
+            Event::Closed(reason) => {
+                assert_eq!(reason, None);
+                break;
+            }
+            _ => assert!(Instant::now() < end),
+        }
+    }
+}
+
+#[test]
+fn a_silent_display_times_out() {
+    let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (c, _d) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let _s = Session::start(
+        vo_spice::Sockets {
+            main: ours,
+            display: a,
+            inputs: c,
+            cursor: None,
+        },
+        Options {
+            handshake: Duration::from_millis(200),
+            local: true,
+        },
+        move |e| {
+            let _ = tx.send(e);
+        },
+    );
+    match rx.recv_timeout(WAIT).expect("an event") {
+        Event::Closed(Some(reason)) => assert!(reason.contains("stopped answering"), "{reason}"),
+        other => panic!("expected a timeout, got {other:?}"),
+    }
+}

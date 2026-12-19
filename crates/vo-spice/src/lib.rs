@@ -1,0 +1,459 @@
+//! A small SPICE client for virt-oxide's VM console.
+//!
+//! libvirt hands over one connected socket per SPICE channel (main,
+//! display, inputs, cursor), already past authentication. A [`Session`]
+//! links them, keeps the screen in memory, and takes keys and pointer
+//! input in the same form as the VNC console: X keysyms and an RFB-style
+//! button mask. Wire types and image codecs come from the
+//! `shakenfist-spice-protocol` and `shakenfist-spice-compression` crates
+//! (Apache-2.0, from the ryll SPICE client).
+
+pub mod cursor;
+pub mod display;
+pub mod fake;
+pub mod keymap;
+pub mod surface;
+mod wire;
+
+use std::io;
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use shakenfist_spice_protocol::constants::{
+    ChannelType, MOUSE_MODE_CLIENT, capabilities, image_compression, inputs_client, main_client,
+    main_server,
+};
+use shakenfist_spice_protocol::messages::MainInit;
+use shakenfist_spice_protocol::messages::WireType;
+use shakenfist_spice_protocol::messages::{KeyEvent, MouseButton, MouseMotion, MousePosition};
+
+use crate::cursor::Cursor;
+use crate::display::{Change, Display};
+use crate::wire::{Channel, Sender};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("the VM's display closed the connection")]
+    Closed,
+    #[error("the VM's display didn't answer as SPICE")]
+    NotSpice,
+    #[error("the VM's display stopped answering")]
+    TimedOut,
+    #[error("the VM's display refused the connection ({0})")]
+    Refused(String),
+    #[error("SPICE protocol error: {0}")]
+    Protocol(String),
+    #[error("connection to the VM's display failed: {0}")]
+    Io(String),
+}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        match e.kind() {
+            io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::NotConnected => Self::Closed,
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => Self::TimedOut,
+            _ => Self::Io(e.to_string()),
+        }
+    }
+}
+
+/// One socket per channel, each connected to the VM's SPICE display.
+pub struct Sockets {
+    pub main: UnixStream,
+    pub display: UnixStream,
+    pub inputs: UnixStream,
+    pub cursor: Option<UnixStream>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// The guest's screen exists; frames follow.
+    Connected { width: u32, height: u32 },
+    /// A new picture is ready for [`Session::take_frame`].
+    Frame,
+    /// The session ended: `None` when we hung up or the VM went away.
+    Closed(Option<String>),
+}
+
+/// A copy of the guest's screen, BGRA, cursor included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Pointer {
+    buttons: u8,
+    x: u16,
+    y: u16,
+}
+
+type Emit = Arc<dyn Fn(Event) + Send + Sync>;
+
+struct Shared {
+    display: Mutex<Display>,
+    cursor: Mutex<Cursor>,
+    dirty: AtomicBool,
+    connected: AtomicBool,
+    inputs: Mutex<Option<Sender>>,
+    client_mouse: AtomicBool,
+    pointer: Mutex<Pointer>,
+    closing: AtomicBool,
+    ended: AtomicBool,
+    sockets: Mutex<Vec<UnixStream>>,
+    emit: Emit,
+}
+
+impl Shared {
+    /// Ends the session once: hangs up every channel and says why.
+    fn end(&self, why: Option<Error>) {
+        if self.ended.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        for s in self.sockets.lock().expect("sockets").iter() {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+        *self.inputs.lock().expect("inputs") = None;
+        let reason = match why {
+            _ if self.closing.load(Ordering::SeqCst) => None,
+            None | Some(Error::Closed) => None,
+            Some(e) => Some(e.to_string()),
+        };
+        (self.emit)(Event::Closed(reason));
+    }
+
+    fn changed(&self) {
+        if !self.dirty.swap(true, Ordering::SeqCst) {
+            (self.emit)(Event::Frame);
+        }
+    }
+}
+
+/// Options for [`Session::start`].
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// How long the server gets to answer the handshake.
+    pub handshake: Duration,
+    /// Ask for uncompressed images: right for a local socket, wasteful
+    /// over a network.
+    pub local: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            handshake: Duration::from_secs(10),
+            local: true,
+        }
+    }
+}
+
+/// A running SPICE console. Dropping it hangs up.
+pub struct Session {
+    shared: Arc<Shared>,
+}
+
+impl Session {
+    pub fn start(
+        sockets: Sockets,
+        options: Options,
+        emit: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Self {
+        let mut all = vec![&sockets.main, &sockets.display, &sockets.inputs];
+        all.extend(sockets.cursor.as_ref());
+        let clones = all.iter().filter_map(|s| s.try_clone().ok()).collect();
+        let shared = Arc::new(Shared {
+            display: Mutex::new(Display::new()),
+            cursor: Mutex::new(Cursor::default()),
+            dirty: AtomicBool::new(false),
+            connected: AtomicBool::new(false),
+            inputs: Mutex::new(None),
+            client_mouse: AtomicBool::new(false),
+            pointer: Mutex::new(Pointer::default()),
+            closing: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+            sockets: Mutex::new(clones),
+            emit: Arc::new(emit),
+        });
+        let s = shared.clone();
+        thread::Builder::new()
+            .name("vo-spice-main".into())
+            .spawn(move || {
+                let end = run_main(sockets, options, &s);
+                s.end(end.err());
+            })
+            .expect("spawn SPICE main thread");
+        Self { shared }
+    }
+
+    /// The newest picture, if it changed since the last call.
+    pub fn take_frame(&self) -> Option<Frame> {
+        if !self.shared.dirty.swap(false, Ordering::SeqCst) {
+            return None;
+        }
+        let display = self.shared.display.lock().expect("display");
+        let p = display.primary()?;
+        let mut frame = Frame {
+            width: p.width,
+            height: p.height,
+            bgra: p.bgra.clone(),
+        };
+        drop(display);
+        // In client mouse mode the host's own pointer is the cursor.
+        if !self.shared.client_mouse.load(Ordering::SeqCst) {
+            self.shared.cursor.lock().expect("cursor").draw_on(
+                &mut frame.bgra,
+                frame.width,
+                frame.height,
+            );
+        }
+        Some(frame)
+    }
+
+    /// Whether a frame is waiting for [`Session::take_frame`].
+    pub fn has_frame(&self) -> bool {
+        self.shared.dirty.load(Ordering::SeqCst)
+    }
+
+    /// Whether keys and pointer moves reach the guest yet (the inputs
+    /// channel has linked). Earlier input is dropped.
+    pub fn inputs_ready(&self) -> bool {
+        self.shared.inputs.lock().expect("inputs").is_some()
+    }
+
+    /// Whether the guest follows the host pointer (a tablet), so the
+    /// view should show its own cursor.
+    pub fn client_mouse(&self) -> bool {
+        self.shared.client_mouse.load(Ordering::SeqCst)
+    }
+
+    /// Sends a key, by X keysym. Keys a PC keyboard doesn't have are
+    /// dropped.
+    pub fn key(&self, down: bool, keysym: u32) {
+        let Some(code) = keymap::scancode(keysym) else {
+            return;
+        };
+        let mut body = Vec::new();
+        KeyEvent {
+            scancode: keymap::wire(code, down),
+        }
+        .write(&mut body);
+        let kind = if down {
+            inputs_client::KEY_DOWN
+        } else {
+            inputs_client::KEY_UP
+        };
+        self.send_input(kind, &body);
+    }
+
+    /// Pointer position in guest pixels and held buttons, as an RFB mask
+    /// (1 left, 2 middle, 4 right, 8 wheel up, 16 wheel down), which is
+    /// also SPICE's button state.
+    pub fn pointer(&self, buttons: u8, x: u16, y: u16) {
+        let mut p = self.shared.pointer.lock().expect("pointer");
+        let old = *p;
+        let mut body = Vec::new();
+        if self.shared.client_mouse.load(Ordering::SeqCst) {
+            MousePosition {
+                x: u32::from(x),
+                y: u32::from(y),
+                buttons_state: u16::from(old.buttons),
+                display_id: 0,
+            }
+            .write(&mut body);
+            self.send_input(inputs_client::MOUSE_POSITION, &body);
+        } else if (x, y) != (old.x, old.y) {
+            MouseMotion {
+                dx: i32::from(x) - i32::from(old.x),
+                dy: i32::from(y) - i32::from(old.y),
+                buttons_state: u16::from(old.buttons),
+            }
+            .write(&mut body);
+            self.send_input(inputs_client::MOUSE_MOTION, &body);
+        }
+        let mut state = old.buttons;
+        for bit in 0..5u8 {
+            let mask = 1 << bit;
+            if (old.buttons ^ buttons) & mask == 0 {
+                continue;
+            }
+            state ^= mask;
+            let mut body = Vec::new();
+            MouseButton {
+                button: bit + 1,
+                buttons_state: u16::from(state),
+            }
+            .write(&mut body);
+            let kind = if buttons & mask != 0 {
+                inputs_client::MOUSE_PRESS
+            } else {
+                inputs_client::MOUSE_RELEASE
+            };
+            self.send_input(kind, &body);
+        }
+        *p = Pointer { buttons, x, y };
+    }
+
+    fn send_input(&self, kind: u16, body: &[u8]) {
+        let inputs = self.shared.inputs.lock().expect("inputs").clone();
+        if let Some(i) = inputs {
+            let _ = i.send(kind, body);
+        }
+    }
+
+    /// Hangs up. The session ends with `Closed(None)`.
+    pub fn close(&self) {
+        self.shared.closing.store(true, Ordering::SeqCst);
+        self.shared.end(None);
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn run_main(sockets: Sockets, options: Options, shared: &Arc<Shared>) -> Result<(), Error> {
+    let Sockets {
+        main,
+        display,
+        inputs,
+        cursor,
+    } = sockets;
+    main.set_read_timeout(Some(options.handshake))?;
+    let timer = main.try_clone()?;
+    let mut ch = Channel::link(main, 0, ChannelType::Main, 0, 0)?;
+    let init = loop {
+        let (kind, body) = ch.next()?;
+        if kind == main_server::INIT {
+            break MainInit::decode(&body).map_err(|e| Error::Protocol(e.to_string()))?;
+        }
+    };
+    timer.set_read_timeout(None)?;
+    let session = init.session_id;
+    if init.supported_mouse_modes & MOUSE_MODE_CLIENT != 0 {
+        ch.send(
+            main_client::MOUSE_MODE_REQUEST,
+            &MOUSE_MODE_CLIENT.to_le_bytes(),
+        )?;
+    }
+    shared.client_mouse.store(
+        init.current_mouse_mode == MOUSE_MODE_CLIENT,
+        Ordering::SeqCst,
+    );
+    ch.send(main_client::ATTACH_CHANNELS, &[])?;
+
+    let compression = if options.local {
+        image_compression::OFF
+    } else {
+        image_compression::AUTO_GLZ
+    };
+    spawn("vo-spice-display", shared, move |s| {
+        run_display(display, session, compression, s)
+    });
+    spawn("vo-spice-inputs", shared, move |s| {
+        run_inputs(inputs, session, s)
+    });
+    if let Some(c) = cursor {
+        // A cursor channel failing is no reason to drop the console.
+        let s = shared.clone();
+        thread::Builder::new()
+            .name("vo-spice-cursor".into())
+            .spawn(move || {
+                let _ = run_cursor(c, session, &s);
+            })
+            .expect("spawn SPICE thread");
+    }
+
+    loop {
+        let (kind, body) = ch.next()?;
+        if kind == main_server::MOUSE_MODE && body.len() >= 4 {
+            let current = u16::from_le_bytes([body[2], body[3]]);
+            shared
+                .client_mouse
+                .store(u32::from(current) == MOUSE_MODE_CLIENT, Ordering::SeqCst);
+            if shared.connected.load(Ordering::SeqCst) {
+                shared.changed();
+            }
+        }
+    }
+}
+
+fn spawn(
+    name: &str,
+    shared: &Arc<Shared>,
+    f: impl FnOnce(&Arc<Shared>) -> Result<(), Error> + Send + 'static,
+) {
+    let s = shared.clone();
+    thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let end = f(&s);
+            s.end(end.err());
+        })
+        .expect("spawn SPICE thread");
+}
+
+fn run_display(
+    stream: UnixStream,
+    session: u32,
+    compression: u8,
+    shared: &Arc<Shared>,
+) -> Result<(), Error> {
+    let caps = capabilities::DISPLAY_SIZED_STREAM
+        | capabilities::DISPLAY_MONITORS_CONFIG
+        | capabilities::DISPLAY_PREF_COMPRESSION
+        | capabilities::DISPLAY_LZ4_COMPRESSION
+        | capabilities::DISPLAY_MULTI_CODEC
+        | capabilities::DISPLAY_CODEC_MJPEG;
+    let mut ch = Channel::link(stream, session, ChannelType::Display, 0, caps)?;
+    Display::greet(&ch, compression)?;
+    loop {
+        let (kind, body) = ch.next()?;
+        let change = shared
+            .display
+            .lock()
+            .expect("display")
+            .handle(kind, &body)?;
+        match change {
+            Change::None => {}
+            Change::Resized(width, height) => {
+                if !shared.connected.swap(true, Ordering::SeqCst) {
+                    (shared.emit)(Event::Connected { width, height });
+                }
+                shared.changed();
+            }
+            Change::Drawn => shared.changed(),
+        }
+    }
+}
+
+fn run_inputs(stream: UnixStream, session: u32, shared: &Arc<Shared>) -> Result<(), Error> {
+    let mut ch = Channel::link(stream, session, ChannelType::Inputs, 0, 0)?;
+    *shared.inputs.lock().expect("inputs") = Some(ch.sender());
+    loop {
+        // INIT, KEY_MODIFIERS and MOUSE_MOTION_ACK need no answer.
+        ch.next()?;
+    }
+}
+
+fn run_cursor(stream: UnixStream, session: u32, shared: &Arc<Shared>) -> Result<(), Error> {
+    let mut ch = Channel::link(stream, session, ChannelType::Cursor, 0, 0)?;
+    loop {
+        let (kind, body) = ch.next()?;
+        let changed = shared.cursor.lock().expect("cursor").handle(kind, &body);
+        if changed && !shared.client_mouse.load(Ordering::SeqCst) {
+            shared.changed();
+        }
+    }
+}

@@ -1,7 +1,7 @@
 //! The same contract runs against the in-memory fake and against libvirt's
 //! built-in test driver, so the fake can't drift from the real thing.
 
-use vo_libvirt::{FakeHypervisor, Hypervisor, HypervisorError};
+use vo_libvirt::{FakeHypervisor, Graphics, Hypervisor, HypervisorError};
 use vo_model::PowerState;
 
 const MINIMAL: &str = "<domain type='test'><name>NAME</name><memory>1048576</memory><vcpu>1</vcpu><os><type arch='x86_64'>hvm</type></os></domain>";
@@ -291,7 +291,9 @@ fn libvirt_test_driver_meets_the_contract() {
 fn fake_hypervisor_serves_a_working_console() {
     use vo_vnc::fake::Input;
     let mut h = FakeHypervisor::new("fake:///").with_domain(&minimal("con"), PowerState::Running);
-    let stream = h.open_graphics("con").unwrap();
+    let Ok(Graphics::Vnc(stream)) = h.open_graphics("con") else {
+        panic!("a VNC display");
+    };
     let c = vo_vnc::Client::connect(stream).unwrap();
     assert_eq!(c.name(), "con");
     assert!(c.width() >= 640);
@@ -376,19 +378,40 @@ fn fake_watchers_hear_changes_made_elsewhere() {
 }
 
 #[test]
-fn a_spice_only_vm_has_no_vnc_console() {
-    let xml = "<domain type='kvm'><name>fedora</name><memory unit='MiB'>512</memory>\
-        <devices><graphics type='spice' autoport='yes'/></devices></domain>";
-    let h = FakeHypervisor::new("test:///default").with_domain(xml, PowerState::Running);
-    match h.open_graphics("fedora") {
+fn a_vm_picks_vnc_then_spice_and_refuses_the_rest() {
+    let vm = |name: &str, graphics: &str| {
+        format!(
+            "<domain type='kvm'><name>{name}</name><memory unit='MiB'>512</memory>\
+             <devices>{graphics}</devices></domain>"
+        )
+    };
+    let h = FakeHypervisor::new("test:///default")
+        .with_domain(
+            &vm("fedora", "<graphics type='spice'/>"),
+            PowerState::Running,
+        )
+        .with_domain(
+            &vm("both", "<graphics type='spice'/><graphics type='vnc'/>"),
+            PowerState::Running,
+        )
+        .with_domain(
+            &vm("gl", "<graphics type='egl-headless'/>"),
+            PowerState::Running,
+        );
+    assert!(matches!(h.open_graphics("fedora"), Ok(Graphics::Spice(_))));
+    assert!(matches!(h.open_graphics("both"), Ok(Graphics::Vnc(_))));
+    match h.open_graphics("gl") {
         Err(HypervisorError::NoVncDisplay { name, kind }) => {
-            assert_eq!((name.as_str(), kind.as_str()), ("fedora", "spice"));
+            assert_eq!((name.as_str(), kind.as_str()), ("gl", "egl-headless"));
         }
         other => panic!("expected NoVncDisplay, got {:?}", other.map(|_| ())),
     }
     let err = HypervisorError::NoVncDisplay {
-        name: "fedora".into(),
-        kind: "spice".into(),
+        name: "gl".into(),
+        kind: "egl-headless".into(),
     };
-    assert_eq!(err.to_string(), "fedora has no VNC display (it has spice)");
+    assert_eq!(
+        err.to_string(),
+        "gl has no display the console can show (it has egl-headless)"
+    );
 }

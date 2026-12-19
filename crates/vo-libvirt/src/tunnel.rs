@@ -85,6 +85,11 @@ impl SshTarget {
 /// The address and port of the first graphics device's VNC server, from the
 /// running VM's live XML, as seen from the remote host itself.
 pub fn vnc_address(live_xml: &str) -> Result<(String, u16), TunnelError> {
+    display_address(live_xml, "vnc")
+}
+
+/// Where the VM's first `kind` (`vnc` or `spice`) display listens.
+pub fn display_address(live_xml: &str, wanted: &str) -> Result<(String, u16), TunnelError> {
     let root = xmltree::Element::parse(live_xml.as_bytes())
         .map_err(|e| TunnelError::Xml(e.to_string()))?;
     let devices = root.get_child("devices").ok_or(TunnelError::NoGraphics)?;
@@ -96,10 +101,10 @@ pub fn vnc_address(live_xml: &str) -> Result<(String, u16), TunnelError> {
         .collect();
     let kind = |g: &xmltree::Element| g.attributes.get("type").cloned().unwrap_or_default();
     let first = graphics.first().ok_or(TunnelError::NoGraphics)?;
-    // SPICE may come first; the console wants the VNC one.
+    // SPICE may come first when the console wants the VNC one.
     let g = *graphics
         .iter()
-        .find(|g| kind(g) == "vnc")
+        .find(|g| kind(g) == wanted)
         .ok_or_else(|| TunnelError::NotVnc(kind(first)))?;
     if let Some(l) = g.get_child("listen")
         && l.attributes.get("type").map(String::as_str) == Some("socket")

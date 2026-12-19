@@ -1,5 +1,6 @@
-//! A VM console session: a thread that speaks VNC to the VM's display while
-//! the UI takes finished frames and sends keys and pointer moves.
+//! A VM console session: a thread that speaks VNC (or a [`vo_spice`]
+//! session that speaks SPICE) to the VM's display while the UI takes
+//! finished frames and sends keys and pointer moves.
 //!
 //! Frames are coalesced. The session keeps one framebuffer and emits
 //! [`ConsoleEvent::Frame`] only when it goes from clean to dirty, so a slow
@@ -18,17 +19,19 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 use vo_vnc::{Client, Framebuffer, InputSender, ServerMessage, VncError};
 
-/// The VM's display socket, handed from the host worker to whoever starts
-/// the console. Taken once.
+pub use vo_libvirt::{Graphics, SpiceSockets};
+
+/// The VM's display connection, handed from the host worker to whoever
+/// starts the console. Taken once.
 #[derive(Clone, Default)]
-pub struct GraphicsSocket(Arc<Mutex<Option<UnixStream>>>);
+pub struct GraphicsSocket(Arc<Mutex<Option<Graphics>>>);
 
 impl GraphicsSocket {
-    pub fn new(stream: UnixStream) -> Self {
-        Self(Arc::new(Mutex::new(Some(stream))))
+    pub fn new(graphics: Graphics) -> Self {
+        Self(Arc::new(Mutex::new(Some(graphics))))
     }
 
-    pub fn take(&self) -> Option<UnixStream> {
+    pub fn take(&self) -> Option<Graphics> {
         self.0.lock().expect("graphics socket").take()
     }
 }
@@ -83,9 +86,52 @@ struct Shared {
 pub struct Console {
     shared: Arc<Shared>,
     socket: Option<UnixStream>,
+    spice: Option<vo_spice::Session>,
 }
 
 impl Console {
+    /// Starts a console on whatever kind of display the VM has.
+    pub fn open(graphics: Graphics, emit: impl Fn(ConsoleEvent) + Send + Sync + 'static) -> Self {
+        match graphics {
+            Graphics::Vnc(stream) => Self::start(stream, emit),
+            Graphics::Spice(s) => Self::start_spice(s, HANDSHAKE_TIMEOUT, emit),
+        }
+    }
+
+    /// A SPICE console. Its events arrive as the VNC console's do.
+    pub fn start_spice(
+        s: SpiceSockets,
+        handshake: Duration,
+        emit: impl Fn(ConsoleEvent) + Send + Sync + 'static,
+    ) -> Self {
+        let sockets = vo_spice::Sockets {
+            main: s.main,
+            display: s.display,
+            inputs: s.inputs,
+            cursor: Some(s.cursor),
+        };
+        let options = vo_spice::Options {
+            handshake,
+            local: s.local,
+        };
+        let session = vo_spice::Session::start(sockets, options, move |ev| {
+            emit(match ev {
+                vo_spice::Event::Connected { width, height } => ConsoleEvent::Connected {
+                    name: String::new(),
+                    width: width.min(u16::MAX as u32) as u16,
+                    height: height.min(u16::MAX as u32) as u16,
+                },
+                vo_spice::Event::Frame => ConsoleEvent::Frame,
+                vo_spice::Event::Closed(reason) => ConsoleEvent::Closed(reason),
+            })
+        });
+        Self {
+            shared: Arc::default(),
+            socket: None,
+            spice: Some(session),
+        }
+    }
+
     pub fn start(stream: UnixStream, emit: impl Fn(ConsoleEvent) + Send + 'static) -> Self {
         Self::start_with_timeout(stream, HANDSHAKE_TIMEOUT, emit)
     }
@@ -118,11 +164,22 @@ impl Console {
                 emit(ConsoleEvent::Closed(reason));
             })
             .expect("spawn console thread");
-        Self { shared, socket }
+        Self {
+            shared,
+            socket,
+            spice: None,
+        }
     }
 
     /// The newest picture, if it changed since the last call.
     pub fn take_frame(&self) -> Option<Frame> {
+        if let Some(s) = &self.spice {
+            return s.take_frame().map(|f| Frame {
+                width: f.width as u16,
+                height: f.height as u16,
+                bgra: f.bgra,
+            });
+        }
         if !self.shared.dirty.swap(false, Ordering::SeqCst) {
             return None;
         }
@@ -136,11 +193,17 @@ impl Console {
 
     /// Whether a frame is waiting for [`Console::take_frame`].
     pub fn has_frame(&self) -> bool {
+        if let Some(s) = &self.spice {
+            return s.has_frame();
+        }
         self.shared.dirty.load(Ordering::SeqCst)
     }
 
     /// Sends a key to the guest. Dropped if the session isn't up.
     pub fn key(&self, down: bool, keysym: u32) {
+        if let Some(s) = &self.spice {
+            return s.key(down, keysym);
+        }
         if let Some(input) = self.input() {
             let _ = input.key(down, keysym);
         }
@@ -148,6 +211,9 @@ impl Console {
 
     /// Sends the pointer position, in guest pixels, and held buttons.
     pub fn pointer(&self, buttons: u8, x: u16, y: u16) {
+        if let Some(s) = &self.spice {
+            return s.pointer(buttons, x, y);
+        }
         if let Some(input) = self.input() {
             let _ = input.pointer(buttons, x, y);
         }
@@ -159,6 +225,9 @@ impl Console {
 
     /// Hangs up. The session thread ends with `Closed(None)`.
     pub fn close(&self) {
+        if let Some(s) = &self.spice {
+            s.close();
+        }
         self.shared.closing.store(true, Ordering::SeqCst);
         if let Some(s) = &self.socket {
             let _ = s.shutdown(Shutdown::Both);

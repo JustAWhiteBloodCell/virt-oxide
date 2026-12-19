@@ -188,7 +188,7 @@ fn polling_picks_up_changes_made_outside_virt_oxide() {
         fn screenshot(&self, n: &str) -> vo_libvirt::Result<vo_libvirt::Screenshot> {
             self.0.lock().unwrap().screenshot(n)
         }
-        fn open_graphics(&self, n: &str) -> vo_libvirt::Result<std::os::unix::net::UnixStream> {
+        fn open_graphics(&self, n: &str) -> vo_libvirt::Result<vo_libvirt::Graphics> {
             self.0.lock().unwrap().open_graphics(n)
         }
         fn networks(&self) -> vo_libvirt::Result<Vec<vo_libvirt::NetworkInfo>> {
@@ -402,7 +402,7 @@ fn define_takes_the_requested_snapshot_first_with_a_unique_name() {
         fn screenshot(&self, n: &str) -> vo_libvirt::Result<vo_libvirt::Screenshot> {
             self.0.lock().unwrap().screenshot(n)
         }
-        fn open_graphics(&self, n: &str) -> vo_libvirt::Result<std::os::unix::net::UnixStream> {
+        fn open_graphics(&self, n: &str) -> vo_libvirt::Result<vo_libvirt::Graphics> {
             self.0.lock().unwrap().open_graphics(n)
         }
         fn networks(&self) -> vo_libvirt::Result<Vec<vo_libvirt::NetworkInfo>> {
@@ -652,7 +652,7 @@ impl Hypervisor for Proxy {
     fn screenshot(&self, n: &str) -> vo_libvirt::Result<vo_libvirt::Screenshot> {
         self.0.lock().unwrap().screenshot(n)
     }
-    fn open_graphics(&self, n: &str) -> vo_libvirt::Result<std::os::unix::net::UnixStream> {
+    fn open_graphics(&self, n: &str) -> vo_libvirt::Result<vo_libvirt::Graphics> {
         self.0.lock().unwrap().open_graphics(n)
     }
     fn networks(&self) -> vo_libvirt::Result<Vec<vo_libvirt::NetworkInfo>> {

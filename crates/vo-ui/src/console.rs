@@ -7,7 +7,6 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -17,7 +16,7 @@ use gpui::{
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, RenderImage, ScrollEvent, Window, canvas, div, point, prelude::*, px, size,
 };
-use vo_core::console::{Console, ConsoleEvent, Frame};
+use vo_core::console::{Console, ConsoleEvent, Frame, Graphics};
 use vo_vnc::keysym;
 
 use crate::theme::Theme;
@@ -60,10 +59,10 @@ pub struct ConsoleView {
 impl EventEmitter<ConsoleViewEvent> for ConsoleView {}
 
 impl ConsoleView {
-    /// Starts a VNC session on `socket` (the VM's display).
-    pub fn new(name: &str, socket: UnixStream, cx: &mut Context<Self>) -> Self {
+    /// Starts a session on `graphics` (the VM's VNC or SPICE display).
+    pub fn new(name: &str, graphics: Graphics, cx: &mut Context<Self>) -> Self {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let console = Console::start(socket, move |ev| {
+        let console = Console::open(graphics, move |ev| {
             let _ = tx.unbounded_send(ev);
         });
         cx.spawn(async move |this, cx| {
@@ -277,10 +276,12 @@ impl ConsoleView {
 
     /// Swaps in the newest frame from the session, if any.
     fn take_frame(&mut self) {
-        if let Some(frame) = self.console.take_frame()
-            && let Some(old) = self.image.replace(Arc::new(frame_image(frame)))
-        {
-            self.stale.push(old);
+        if let Some(frame) = self.console.take_frame() {
+            // The guest can change resolution; pointer mapping follows.
+            self.guest = Some((frame.width, frame.height));
+            if let Some(old) = self.image.replace(Arc::new(frame_image(frame))) {
+                self.stale.push(old);
+            }
         }
     }
 }
