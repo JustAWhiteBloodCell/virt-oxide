@@ -1,0 +1,159 @@
+//! Editing disks, CD/DVD media and network adapters.
+
+use vo_model::{DiskBus, DiskDevice, Domain, Interface, ModelError, NetSource, NewDisk};
+
+const ARCH_BIOS: &str = include_str!("fixtures/arch-gpu-bios.xml");
+const WIN11_UEFI: &str = include_str!("fixtures/win11-uefi.xml");
+
+fn arch() -> Domain {
+    Domain::parse(ARCH_BIOS).unwrap()
+}
+
+#[test]
+fn adding_a_disk_picks_the_next_free_name_on_its_bus() {
+    let mut d = arch();
+    let t = d.add_disk(&NewDisk::file(
+        "/var/lib/libvirt/images/data.qcow2",
+        DiskBus::Virtio,
+    ));
+    assert_eq!(t, "vdb");
+    let t = d.add_disk(&NewDisk::file("/srv/scratch.raw", DiskBus::Sata));
+    assert_eq!(t, "sda");
+    let disks = d.disks();
+    assert_eq!(disks.len(), 4);
+    assert_eq!(disks[2].target, "vdb");
+    assert_eq!(
+        disks[2].source.as_deref(),
+        Some("/var/lib/libvirt/images/data.qcow2")
+    );
+    assert_eq!(disks[2].device, DiskDevice::Disk);
+    // The driver type follows the file: qcow2 or raw.
+    let xml = d.to_xml();
+    assert!(xml.contains("type=\"qcow2\""));
+    assert!(xml.contains("dev=\"sda\""));
+    // And it survives libvirt-style reparsing.
+    assert_eq!(Domain::parse(&xml).unwrap().disks().len(), 4);
+}
+
+#[test]
+fn adding_a_cd_drive_makes_it_read_only_and_empty_if_no_media() {
+    let mut d = Domain::parse(WIN11_UEFI).unwrap();
+    let t = d.add_disk(&NewDisk::cdrom(None, DiskBus::Sata));
+    assert_eq!(t, "sdb", "sda is taken by the system disk");
+    let cd = d.disks().into_iter().find(|x| x.target == "sdb").unwrap();
+    assert_eq!(cd.device, DiskDevice::Cdrom);
+    assert_eq!(cd.source, None);
+    assert!(d.to_xml().contains("<readonly"));
+}
+
+#[test]
+fn inserting_and_ejecting_cd_media() {
+    let mut d = arch();
+    d.set_media("hdc", None).unwrap();
+    assert_eq!(d.disks()[1].source, None, "ejected");
+    d.set_media("hdc", Some("/isos/fedora.iso")).unwrap();
+    assert_eq!(d.disks()[1].source.as_deref(), Some("/isos/fedora.iso"));
+    assert!(matches!(
+        d.set_media("hdz", None),
+        Err(ModelError::NoSuchDisk(_))
+    ));
+}
+
+#[test]
+fn removing_a_disk_keeps_everything_else() {
+    let mut d = arch();
+    d.remove_disk("hdc").unwrap();
+    assert_eq!(d.disks().len(), 1);
+    assert!(d.to_xml().contains("keep-me"), "unknown XML survives");
+    assert!(matches!(
+        d.remove_disk("hdc"),
+        Err(ModelError::NoSuchDisk(_))
+    ));
+}
+
+#[test]
+fn reads_network_adapters() {
+    let d = arch();
+    assert_eq!(
+        d.interfaces(),
+        vec![Interface {
+            source: NetSource::Network("default".into()),
+            model: Some("virtio".into()),
+            mac: None,
+            link_up: true,
+        }]
+    );
+    assert!(Domain::parse(WIN11_UEFI).unwrap().interfaces().is_empty());
+}
+
+#[test]
+fn changing_an_adapters_connection_and_model() {
+    let mut d = arch();
+    d.set_interface(
+        0,
+        &Interface {
+            source: NetSource::Bridge("br0".into()),
+            model: Some("e1000e".into()),
+            mac: None,
+            link_up: false,
+        },
+    )
+    .unwrap();
+    let xml = d.to_xml();
+    let d = Domain::parse(&xml).unwrap();
+    assert_eq!(d.interfaces()[0].source, NetSource::Bridge("br0".into()));
+    assert_eq!(d.interfaces()[0].model.as_deref(), Some("e1000e"));
+    assert!(!d.interfaces()[0].link_up);
+    assert!(xml.contains("type=\"bridge\""));
+    assert!(!xml.contains("network=\"default\""), "old source replaced");
+}
+
+#[test]
+fn adding_and_removing_adapters() {
+    let mut d = Domain::parse(WIN11_UEFI).unwrap();
+    d.add_interface(&Interface::nat());
+    d.add_interface(&Interface {
+        source: NetSource::Direct("enp5s0".into()),
+        model: Some("virtio".into()),
+        mac: None,
+        link_up: true,
+    });
+    let nics = d.interfaces();
+    assert_eq!(nics.len(), 2);
+    assert_eq!(nics[0].source, NetSource::Network("default".into()));
+    assert_eq!(nics[1].source, NetSource::Direct("enp5s0".into()));
+    d.remove_interface(0).unwrap();
+    assert_eq!(d.interfaces().len(), 1);
+    assert!(d.remove_interface(5).is_err());
+}
+
+#[test]
+fn a_user_mode_adapter_and_unknown_kinds_are_kept() {
+    let xml = ARCH_BIOS.replace(
+        "<interface type='network'>\n      <source network='default'/>",
+        "<interface type='user'>\n      <mac address='52:54:00:aa:bb:cc'/>",
+    );
+    let d = Domain::parse(&xml).unwrap();
+    assert_eq!(d.interfaces()[0].source, NetSource::User);
+    assert_eq!(d.interfaces()[0].mac.as_deref(), Some("52:54:00:aa:bb:cc"));
+    let vdpa = ARCH_BIOS.replace("<interface type='network'>", "<interface type='vdpa'>");
+    let d = Domain::parse(&vdpa).unwrap();
+    assert_eq!(d.interfaces()[0].source, NetSource::Other("vdpa".into()));
+}
+
+#[test]
+fn changing_an_adapter_keeps_its_mac() {
+    let xml = ARCH_BIOS.replace(
+        "<source network='default'/>",
+        "<mac address='52:54:00:12:34:56'/><source network='default'/>",
+    );
+    let mut d = Domain::parse(&xml).unwrap();
+    let mut nic = d.interfaces()[0].clone();
+    nic.source = NetSource::Network("isolated".into());
+    d.set_interface(0, &nic).unwrap();
+    assert_eq!(d.interfaces()[0].mac.as_deref(), Some("52:54:00:12:34:56"));
+    assert_eq!(
+        d.interfaces()[0].source,
+        NetSource::Network("isolated".into())
+    );
+}

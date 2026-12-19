@@ -3,11 +3,13 @@
 //! reaches the host until OK; the dialog then emits the new definition.
 
 use gpui::{
-    ClickEvent, Context, EventEmitter, FontWeight, SharedString, Window, div, prelude::*, px,
+    ClickEvent, Context, Entity, EventEmitter, FontWeight, SharedString, Subscription, Window, div,
+    prelude::*, px,
 };
+use gpui_component::input::{InputEvent, InputState};
 use vo_core::firmware::{FirmwareCaps, FirmwarePlan, PlanError, plan_firmware_switch};
 use vo_core::summary::{device_rows, format_kib};
-use vo_model::{Domain, Firmware};
+use vo_model::{DiskBus, DiskDevice, Domain, Firmware, Interface, NetSource, NewDisk};
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, mono, primary_button};
@@ -22,7 +24,19 @@ const MAX_VCPUS: u32 = 512;
 pub enum SettingsPage {
     Memory,
     Processors,
+    /// A hard disk or CD/DVD drive, by position among the VM's disks.
+    Disk(usize),
+    /// A network adapter, by position.
+    Network(usize),
     Firmware,
+}
+
+/// The one text field a page may show (ISO path, bridge name…), made when
+/// the page is first drawn and remade when what it edits changes.
+struct TextField {
+    key: String,
+    input: Entity<InputState>,
+    _sub: Subscription,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +54,9 @@ pub enum SettingsEvent {
 pub struct SettingsDialog {
     theme: Theme,
     domain: Domain,
+    /// `domain` with the disk and network edits made so far.
+    edited: Domain,
+    text: Option<TextField>,
     caps: FirmwareCaps,
     page: SettingsPage,
     memory_kib: u64,
@@ -62,6 +79,8 @@ impl SettingsDialog {
             memory_kib: domain.memory_kib(),
             vcpus: domain.vcpus(),
             selected: domain.firmware(),
+            edited: domain.clone(),
+            text: None,
             domain,
             caps,
         }
@@ -119,9 +138,91 @@ impl SettingsDialog {
         self.vcpus
     }
 
+    /// Disks as they will be saved.
+    pub fn disks(&self) -> Vec<vo_model::Disk> {
+        self.edited.disks()
+    }
+
+    /// Network adapters as they will be saved.
+    pub fn interfaces(&self) -> Vec<Interface> {
+        self.edited.interfaces()
+    }
+
+    /// Adds an empty CD/DVD drive (SATA, or IDE on old i440fx machines
+    /// without a SATA controller) and shows it.
+    pub fn add_cdrom(&mut self, cx: &mut Context<Self>) {
+        let bus = if self.edited.is_q35() {
+            DiskBus::Sata
+        } else {
+            DiskBus::Ide
+        };
+        let target = self.edited.add_disk(&NewDisk::cdrom(None, bus));
+        let i = self.disks().iter().position(|d| d.target == target);
+        self.show(SettingsPage::Disk(i.unwrap_or(0)), cx);
+    }
+
+    /// Adds a NAT network adapter and shows it.
+    pub fn add_network(&mut self, cx: &mut Context<Self>) {
+        self.edited.add_interface(&Interface::nat());
+        let i = self.interfaces().len() - 1;
+        self.show(SettingsPage::Network(i), cx);
+    }
+
+    /// Removes the disk or adapter on the current page.
+    pub fn remove_device(&mut self, cx: &mut Context<Self>) {
+        match self.page {
+            SettingsPage::Disk(i) => {
+                if let Some(d) = self.disks().get(i) {
+                    let _ = self.edited.remove_disk(&d.target);
+                }
+            }
+            SettingsPage::Network(i) => {
+                let _ = self.edited.remove_interface(i);
+            }
+            _ => return,
+        }
+        self.show(SettingsPage::Memory, cx);
+    }
+
+    /// Moves the current page's disk to another bus.
+    pub fn set_disk_bus(&mut self, bus: DiskBus, cx: &mut Context<Self>) {
+        if let SettingsPage::Disk(i) = self.page
+            && let Some(d) = self.disks().get(i)
+        {
+            let _ = self.edited.set_disk_bus(&d.target, bus);
+            cx.notify();
+        }
+    }
+
+    /// Puts an ISO in the current page's drive; `None` or blank ejects.
+    pub fn set_media(&mut self, iso: Option<&str>, cx: &mut Context<Self>) {
+        if let SettingsPage::Disk(i) = self.page
+            && let Some(d) = self.disks().get(i)
+        {
+            let iso = iso.map(str::trim).filter(|p| !p.is_empty());
+            let _ = self.edited.set_media(&d.target, iso);
+            cx.notify();
+        }
+    }
+
+    /// Changes the current page's network adapter.
+    pub fn set_interface(&mut self, nic: Interface, cx: &mut Context<Self>) {
+        if let SettingsPage::Network(i) = self.page {
+            let _ = self.edited.set_interface(i, &nic);
+            cx.notify();
+        }
+    }
+
+    fn current_nic(&self) -> Option<Interface> {
+        match self.page {
+            SettingsPage::Network(i) => self.interfaces().get(i).cloned(),
+            _ => None,
+        }
+    }
+
     /// The definition OK would save, or `None` when nothing changed.
     pub fn pending_xml(&self) -> Option<String> {
-        let mut d = self.domain.clone();
+        let mut d = self.edited.clone();
         if let Ok(plan) = &self.plan {
             plan.apply(&mut d).ok()?;
         }
@@ -191,13 +292,38 @@ impl SettingsDialog {
             ),
         ];
         rows.extend(
-            device_rows(&self.domain)
+            device_rows(&self.edited)
                 .into_iter()
                 .filter(|(k, _)| {
-                    !["Memory", "Processors", "Firmware", "Machine"].contains(&k.as_str())
+                    ![
+                        "Memory",
+                        "Processors",
+                        "Firmware",
+                        "Machine",
+                        "Network adapter",
+                    ]
+                    .contains(&k.as_str())
+                        && !k.starts_with("Hard disk")
+                        && !k.starts_with("CD/DVD")
+                        && !k.starts_with("Floppy")
                 })
                 .map(|(k, v)| (k, v, None)),
         );
+        let at = 2;
+        let mut devices: Vec<(String, String, Option<SettingsPage>)> = self
+            .disks()
+            .into_iter()
+            .enumerate()
+            .map(|(i, d)| (disk_label(&d), disk_value(&d), Some(SettingsPage::Disk(i))))
+            .collect();
+        devices.extend(self.interfaces().into_iter().enumerate().map(|(i, n)| {
+            (
+                "Network adapter".to_owned(),
+                n.source.to_string(),
+                Some(SettingsPage::Network(i)),
+            )
+        }));
+        rows.splice(at..at, devices);
         rows.push((
             "Firmware".into(),
             self.firmware_tag(),
@@ -243,6 +369,420 @@ impl SettingsDialog {
                         d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(p, cx)))
                     })
             }))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .pt(px(8.))
+                    .child(
+                        button(&t, "+ CD/DVD")
+                            .id("add-cdrom")
+                            .debug_selector(|| "add-cdrom".into())
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.add_cdrom(cx)),
+                            ),
+                    )
+                    .child(
+                        button(&t, "+ Network")
+                            .id("add-network")
+                            .debug_selector(|| "add-network".into())
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.add_network(cx)),
+                            ),
+                    ),
+            )
+    }
+
+    /// A chip row: one choice of several, like the bus or adapter model.
+    fn chips<T: Clone + PartialEq + 'static>(
+        &self,
+        slug: &'static str,
+        label: &'static str,
+        options: Vec<(T, &'static str)>,
+        current: &T,
+        on_pick: fn(&mut Self, T, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<T> {
+        let t = self.theme;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .w(px(130.))
+                    .flex_none()
+                    .text_color(t.text_muted)
+                    .child(label),
+            )
+            .children(options.into_iter().map(|(v, name)| {
+                let id = format!("{slug}-{}", name.to_lowercase());
+                let sel = id.clone();
+                let on = &v == current;
+                div()
+                    .id(SharedString::from(id))
+                    .debug_selector(move || sel.clone())
+                    .h(px(28.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(if on { t.accent } else { t.border_strong })
+                    .when(on, |d| d.bg(t.selection).text_color(gpui::white()))
+                    .when(!on, |d| d.text_color(t.text_body).hover(|d| d.bg(t.border)))
+                    .text_size(text_xs())
+                    .child(name)
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            on_pick(this, v.clone(), cx)
+                        }),
+                    )
+            }))
+    }
+
+    /// The page's text field, remade when `key` (what it edits) changes.
+    fn text_field(
+        &mut self,
+        key: String,
+        initial: &str,
+        placeholder: &'static str,
+        on_change: fn(&mut Self, String, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some(f) = &self.text
+            && f.key == key
+        {
+            return f.input.clone();
+        }
+        let input = cx.new(|cx| {
+            let mut i = InputState::new(window, cx).placeholder(placeholder);
+            i.set_value(initial.to_owned(), window, cx);
+            i
+        });
+        let sub = cx.subscribe_in(&input, window, move |this, input, ev, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let text = input.read(cx).value().to_string();
+                on_change(this, text, cx);
+            }
+        });
+        self.text = Some(TextField {
+            key,
+            input: input.clone(),
+            _sub: sub,
+        });
+        input
+    }
+
+    fn field(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        input: Entity<InputState>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .w(px(130.))
+                    .flex_none()
+                    .text_color(t.text_muted)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id(id)
+                    .debug_selector(move || id.to_owned())
+                    .flex_1()
+                    .h(px(32.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .bg(t.bg_sunken)
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .child(input),
+            )
+    }
+
+    fn info_row(&self, label: &'static str, value: String) -> impl IntoElement + use<> {
+        let t = self.theme;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .w(px(130.))
+                    .flex_none()
+                    .text_color(t.text_muted)
+                    .child(label),
+            )
+            .child(mono(value).text_color(t.text))
+    }
+
+    fn remove_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div().flex().child(
+            button(&self.theme, "Remove")
+                .id("device-remove")
+                .debug_selector(|| "device-remove".into())
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.remove_device(cx))),
+        )
+    }
+
+    fn disk_page(
+        &mut self,
+        i: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let Some(disk) = self.disks().get(i).cloned() else {
+            return div().into_any_element();
+        };
+        let cd = disk.device == DiskDevice::Cdrom;
+        let mut buses = if cd {
+            vec![(DiskBus::Sata, "SATA"), (DiskBus::Scsi, "SCSI")]
+        } else {
+            vec![
+                (DiskBus::Virtio, "VirtIO"),
+                (DiskBus::Sata, "SATA"),
+                (DiskBus::Scsi, "SCSI"),
+            ]
+        };
+        if !self.edited.is_q35() {
+            // i440fx has an IDE controller; q35 has none.
+            buses.push((DiskBus::Ide, "IDE"));
+        }
+        let changed = self.edited.disks() != self.domain.disks();
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(page_title(if cd { "CD/DVD drive" } else { "Hard disk" }))
+            .child(self.info_row("Device", disk.target.clone()))
+            .child(self.chips(
+                "disk-bus",
+                "Bus",
+                buses,
+                &disk.bus,
+                |this, bus, cx| this.set_disk_bus(bus, cx),
+                cx,
+            ));
+        if cd {
+            let input = self.text_field(
+                format!("media-{}", disk.target),
+                disk.source.as_deref().unwrap_or(""),
+                "/var/lib/libvirt/images/installer.iso",
+                |this, text, cx| this.set_media(Some(&text), cx),
+                window,
+                cx,
+            );
+            page = page.child(self.field("cd-iso", "ISO image", input)).child(
+                div().flex().gap(px(8.)).child(
+                    button(&self.theme, "Eject")
+                        .id("cd-eject")
+                        .debug_selector(|| "cd-eject".into())
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.set_media(None, cx);
+                            if let Some(f) = &this.text {
+                                f.input.update(cx, |i, cx| i.set_value("", window, cx));
+                            }
+                        })),
+                ),
+            );
+        } else {
+            page = page.child(self.info_row(
+                "Image",
+                disk.source.clone().unwrap_or_else(|| "none".into()),
+            ));
+        }
+        page.child(self.remove_button(cx))
+            .children(self.next_boot_note(changed))
+            .into_any_element()
+    }
+
+    fn network_page(
+        &mut self,
+        i: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let Some(nic) = self.interfaces().get(i).cloned() else {
+            return div().into_any_element();
+        };
+        let t = self.theme;
+        let kind = |s: &NetSource| match s {
+            NetSource::Network(n) if n == "default" => "nat",
+            NetSource::Network(_) => "network",
+            NetSource::Bridge(_) => "bridge",
+            NetSource::Direct(_) => "direct",
+            NetSource::User => "user",
+            NetSource::Other(_) => "other",
+        };
+        let current = kind(&nic.source);
+        let choices: [(&'static str, &'static str, &'static str, NetSource); 5] = [
+            (
+                "nat",
+                "NAT",
+                "share the host's connection (libvirt's default network)",
+                NetSource::Network("default".into()),
+            ),
+            (
+                "bridge",
+                "Bridged",
+                "appear on the host's LAN through a bridge",
+                NetSource::Bridge("br0".into()),
+            ),
+            (
+                "network",
+                "Virtual network",
+                "another libvirt network",
+                NetSource::Network("isolated".into()),
+            ),
+            (
+                "direct",
+                "Direct",
+                "macvtap on a host NIC; the host can't reach the guest",
+                NetSource::Direct("eth0".into()),
+            ),
+            (
+                "user",
+                "User mode",
+                "no setup, no inbound connections",
+                NetSource::User,
+            ),
+        ];
+        let mut radios = div().flex().flex_col().gap(px(2.));
+        for (slug, label, hint, source) in choices {
+            let id = format!("net-{slug}");
+            let sel = id.clone();
+            let nic2 = nic.clone();
+            radios = radios.child(
+                div()
+                    .id(SharedString::from(id))
+                    .debug_selector(move || sel.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(30.))
+                    .child(radio(&t, current == slug))
+                    .child(div().child(label))
+                    .child(
+                        div()
+                            .text_size(text_xs())
+                            .text_color(t.text_muted)
+                            .child(hint),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if kind(&nic2.source) != slug {
+                            this.set_interface(
+                                Interface {
+                                    source: source.clone(),
+                                    ..nic2.clone()
+                                },
+                                cx,
+                            );
+                        }
+                    })),
+            );
+        }
+        let name = match &nic.source {
+            NetSource::Network(n) if n != "default" => Some(("Network name", n.clone())),
+            NetSource::Bridge(b) => Some(("Bridge", b.clone())),
+            NetSource::Direct(d) => Some(("Host interface", d.clone())),
+            _ => None,
+        };
+        let name_field = name.map(|(label, value)| {
+            let input = self.text_field(
+                format!("nic-{i}-{current}"),
+                &value,
+                "",
+                |this, text, cx| {
+                    let Some(mut nic) = this.current_nic() else {
+                        return;
+                    };
+                    let text = text.trim().to_owned();
+                    if text.is_empty() {
+                        return;
+                    }
+                    nic.source = match nic.source {
+                        NetSource::Network(_) => NetSource::Network(text),
+                        NetSource::Bridge(_) => NetSource::Bridge(text),
+                        NetSource::Direct(_) => NetSource::Direct(text),
+                        other => other,
+                    };
+                    this.set_interface(nic, cx);
+                },
+                window,
+                cx,
+            );
+            self.field("nic-name", label, input)
+        });
+        let models = vec![
+            (Some("virtio".to_owned()), "VirtIO"),
+            (Some("e1000e".to_owned()), "e1000e"),
+            (Some("rtl8139".to_owned()), "RTL8139"),
+        ];
+        let connected = nic.link_up;
+        let nic3 = nic.clone();
+        let changed = self.edited.interfaces() != self.domain.interfaces();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(page_title("Network adapter"))
+            .child(
+                div()
+                    .id("nic-connected")
+                    .debug_selector(|| "nic-connected".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(30.))
+                    .child(checkbox(&t, connected))
+                    .child("Connected")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.set_interface(
+                            Interface {
+                                link_up: !connected,
+                                ..nic3.clone()
+                            },
+                            cx,
+                        )
+                    })),
+            )
+            .child(div().text_color(t.text_muted).child("Network connection"))
+            .child(radios)
+            .children(name_field)
+            .child(self.chips(
+                "nic-model",
+                "Adapter model",
+                models,
+                &nic.model,
+                |this, model, cx| {
+                    if let Some(nic) = this.current_nic() {
+                        this.set_interface(Interface { model, ..nic }, cx)
+                    }
+                },
+                cx,
+            ))
+            .child(
+                self.info_row(
+                    "MAC address",
+                    nic.mac
+                        .clone()
+                        .unwrap_or_else(|| "assigned by libvirt on save".into()),
+                ),
+            )
+            .child(self.remove_button(cx))
+            .children(self.next_boot_note(changed))
+            .into_any_element()
     }
 
     /// A row of `−  value  +` and preset chips, shared by Memory and Processors.
@@ -496,12 +1036,29 @@ fn page_title(title: &'static str) -> impl IntoElement {
         .child(title)
 }
 
-fn page_slug(p: SettingsPage) -> &'static str {
+fn page_slug(p: SettingsPage) -> String {
     match p {
-        SettingsPage::Memory => "memory",
-        SettingsPage::Processors => "processors",
-        SettingsPage::Firmware => "firmware",
+        SettingsPage::Memory => "memory".into(),
+        SettingsPage::Processors => "processors".into(),
+        SettingsPage::Disk(i) => format!("disk-{i}"),
+        SettingsPage::Network(i) => format!("network-{i}"),
+        SettingsPage::Firmware => "firmware".into(),
     }
+}
+
+fn disk_label(d: &vo_model::Disk) -> String {
+    match d.device {
+        DiskDevice::Cdrom => format!("CD/DVD ({})", d.bus),
+        DiskDevice::Floppy => "Floppy".to_owned(),
+        _ => format!("Hard disk ({})", d.bus),
+    }
+}
+
+fn disk_value(d: &vo_model::Disk) -> String {
+    d.source
+        .as_deref()
+        .map(|s| s.rsplit('/').next().unwrap_or(s).to_owned())
+        .unwrap_or_else(|| "empty".to_owned())
 }
 
 fn short(f: Firmware) -> &'static str {
@@ -537,7 +1094,7 @@ fn checkbox(t: &Theme, checked: bool) -> impl IntoElement {
 }
 
 impl Render for SettingsDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let uefi = matches!(self.selected, Firmware::Uefi { .. });
         let secure_boot = matches!(self.selected, Firmware::Uefi { secure_boot: true });
@@ -593,6 +1150,8 @@ impl Render for SettingsDialog {
         let page = match self.page {
             SettingsPage::Memory => self.memory_page(cx).into_any_element(),
             SettingsPage::Processors => self.processors_page(cx).into_any_element(),
+            SettingsPage::Disk(i) => self.disk_page(i, window, cx),
+            SettingsPage::Network(i) => self.network_page(i, window, cx),
             SettingsPage::Firmware => div()
                 .flex()
                 .flex_col()

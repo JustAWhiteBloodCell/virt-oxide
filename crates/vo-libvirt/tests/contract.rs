@@ -107,3 +107,36 @@ fn fake_hypervisor_serves_a_working_console() {
         h.console_input("con")
     );
 }
+
+/// Disks and adapters added by the model are XML libvirt accepts and keeps.
+#[cfg(feature = "libvirt")]
+#[test]
+fn libvirt_accepts_edited_devices() {
+    use vo_model::{DiskBus, Domain, Interface, NetSource, NewDisk};
+    let mut h = vo_libvirt::LibvirtHypervisor::open("test:///default").unwrap();
+    let mut d = Domain::parse(&minimal("devices")).unwrap();
+    d.add_disk(&NewDisk::file(
+        "/var/lib/libvirt/images/devices.qcow2",
+        DiskBus::Virtio,
+    ));
+    d.add_disk(&NewDisk::cdrom(None, DiskBus::Sata));
+    d.add_interface(&Interface::nat());
+    d.add_interface(&Interface {
+        source: NetSource::Bridge("br0".into()),
+        model: Some("e1000e".into()),
+        mac: None,
+        link_up: false,
+    });
+    h.define_xml(&d.to_xml()).unwrap();
+    let back = Domain::parse(&h.domain_xml("devices").unwrap()).unwrap();
+    let targets: Vec<_> = back.disks().into_iter().map(|d| d.target).collect();
+    assert!(targets.contains(&"vda".to_owned()) && targets.contains(&"sda".to_owned()));
+    let nics = back.interfaces();
+    assert_eq!(nics.len(), 2);
+    assert_eq!(nics[1].source, NetSource::Bridge("br0".into()));
+    assert!(!nics[1].link_up);
+    assert!(
+        nics.iter().all(|n| n.mac.is_some()),
+        "libvirt assigned MACs"
+    );
+}

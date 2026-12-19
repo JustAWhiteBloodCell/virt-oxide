@@ -50,6 +50,9 @@ pub fn device_rows(domain: &Domain) -> Vec<(String, String)> {
         };
         rows.push((label, source));
     }
+    for nic in domain.interfaces() {
+        rows.push(("Network adapter".to_owned(), nic.source.to_string()));
+    }
     let pci = domain.pci_hostdevs();
     if !pci.is_empty() {
         rows.push(("PCI passthrough".to_owned(), pci.join(", ")));

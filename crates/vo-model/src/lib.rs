@@ -24,6 +24,8 @@ pub enum ModelError {
     Missing(&'static str),
     #[error("no disk with target {0}")]
     NoSuchDisk(String),
+    #[error("no network adapter number {0}")]
+    NoSuchInterface(usize),
 }
 
 /// Boot firmware of a guest.
@@ -125,6 +127,87 @@ pub struct Disk {
     pub bus: DiskBus,
     pub target: String,
     pub source: Option<String>,
+}
+
+/// A disk or drive to add with [`Domain::add_disk`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDisk {
+    pub device: DiskDevice,
+    pub bus: DiskBus,
+    /// Image file, or `None` for an empty CD/DVD drive.
+    pub source: Option<String>,
+}
+
+impl NewDisk {
+    /// A hard disk backed by an image file.
+    pub fn file(path: &str, bus: DiskBus) -> Self {
+        Self {
+            device: DiskDevice::Disk,
+            bus,
+            source: Some(path.to_owned()),
+        }
+    }
+
+    /// A CD/DVD drive, with an ISO in it or empty.
+    pub fn cdrom(iso: Option<&str>, bus: DiskBus) -> Self {
+        Self {
+            device: DiskDevice::Cdrom,
+            bus,
+            source: iso.map(str::to_owned),
+        }
+    }
+}
+
+/// What a network adapter is plugged into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetSource {
+    /// A libvirt virtual network (`default` is NAT).
+    Network(String),
+    /// A host bridge such as `br0`.
+    Bridge(String),
+    /// macvtap on a host NIC.
+    Direct(String),
+    /// QEMU's user-mode networking (passt/slirp).
+    User,
+    /// Any other `<interface type>`; virt-oxide leaves its source alone.
+    Other(String),
+}
+
+impl fmt::Display for NetSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Network(n) if n == "default" => f.write_str("NAT (default)"),
+            Self::Network(n) => write!(f, "Virtual network {n}"),
+            Self::Bridge(b) => write!(f, "Bridged ({b})"),
+            Self::Direct(d) => write!(f, "Direct ({d})"),
+            Self::User => f.write_str("User mode"),
+            Self::Other(k) => f.write_str(k),
+        }
+    }
+}
+
+/// A snapshot of one `<interface>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interface {
+    pub source: NetSource,
+    /// `virtio`, `e1000e`, … `None` lets libvirt choose.
+    pub model: Option<String>,
+    /// Read only: libvirt assigns one; editing keeps it.
+    pub mac: Option<String>,
+    /// VMware's "Connected" checkbox.
+    pub link_up: bool,
+}
+
+impl Interface {
+    /// VMware's default: NAT on libvirt's `default` network, virtio.
+    pub fn nat() -> Self {
+        Self {
+            source: NetSource::Network("default".into()),
+            model: Some("virtio".into()),
+            mac: None,
+            link_up: true,
+        }
+    }
 }
 
 /// A libvirt domain definition.
@@ -408,6 +491,175 @@ impl Domain {
         Ok(())
     }
 
+    /// Adds a disk or CD/DVD drive with the first free target name on its
+    /// bus (`vdb`, `sdb`, …), and returns that name.
+    pub fn add_disk(&mut self, new: &NewDisk) -> String {
+        let taken: Vec<String> = self.disks().into_iter().map(|d| d.target).collect();
+        let prefix = new.bus.target_prefix().unwrap_or("sd");
+        let target = ('a'..='z')
+            .map(|c| format!("{prefix}{c}"))
+            .find(|t| !taken.contains(t))
+            .unwrap_or_else(|| format!("{prefix}aa"));
+        let mut disk = Element::new("disk");
+        disk.attributes.insert("type".into(), "file".into());
+        let device = match &new.device {
+            DiskDevice::Disk => "disk",
+            DiskDevice::Cdrom => "cdrom",
+            DiskDevice::Floppy => "floppy",
+            DiskDevice::Lun => "lun",
+            DiskDevice::Other(s) => s,
+        };
+        disk.attributes.insert("device".into(), device.into());
+        let mut driver = Element::new("driver");
+        driver.attributes.insert("name".into(), "qemu".into());
+        let format = match &new.source {
+            Some(p) if p.ends_with(".qcow2") => "qcow2",
+            _ => "raw",
+        };
+        driver.attributes.insert("type".into(), format.into());
+        disk.children.push(XMLNode::Element(driver));
+        if let Some(path) = &new.source {
+            let mut source = Element::new("source");
+            source.attributes.insert("file".into(), path.clone());
+            disk.children.push(XMLNode::Element(source));
+        }
+        let mut t = Element::new("target");
+        t.attributes.insert("dev".into(), target.clone());
+        t.attributes.insert("bus".into(), new.bus.as_str().into());
+        disk.children.push(XMLNode::Element(t));
+        if matches!(new.device, DiskDevice::Cdrom | DiskDevice::Floppy) {
+            disk.children
+                .push(XMLNode::Element(Element::new("readonly")));
+        }
+        insert_device(&mut self.root, "disk", disk);
+        target
+    }
+
+    /// Removes a disk from the VM. The image file stays on disk.
+    pub fn remove_disk(&mut self, target: &str) -> Result<(), ModelError> {
+        let devices = self
+            .root
+            .get_mut_child("devices")
+            .ok_or_else(|| ModelError::NoSuchDisk(target.to_owned()))?;
+        let before = devices.children.len();
+        devices
+            .children
+            .retain(|n| n.as_element().is_none_or(|e| !is_disk(e, target)));
+        if devices.children.len() == before {
+            return Err(ModelError::NoSuchDisk(target.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Puts an ISO in a CD/DVD drive, or ejects it with `None`.
+    pub fn set_media(&mut self, target: &str, iso: Option<&str>) -> Result<(), ModelError> {
+        let disk = self
+            .root
+            .get_mut_child("devices")
+            .and_then(|d| {
+                d.children
+                    .iter_mut()
+                    .filter_map(XMLNode::as_mut_element)
+                    .find(|e| is_disk(e, target))
+            })
+            .ok_or_else(|| ModelError::NoSuchDisk(target.to_owned()))?;
+        remove_children(disk, "source");
+        if let Some(path) = iso {
+            disk.attributes.insert("type".into(), "file".into());
+            let mut source = Element::new("source");
+            source.attributes.insert("file".into(), path.into());
+            // libvirt wants <source> before <target>.
+            let at = disk
+                .children
+                .iter()
+                .position(|n| n.as_element().is_some_and(|e| e.name == "target"))
+                .unwrap_or(disk.children.len());
+            disk.children.insert(at, XMLNode::Element(source));
+        }
+        Ok(())
+    }
+
+    /// The VM's network adapters, in order.
+    pub fn interfaces(&self) -> Vec<Interface> {
+        let Some(devices) = self.root.get_child("devices") else {
+            return Vec::new();
+        };
+        devices
+            .children
+            .iter()
+            .filter_map(XMLNode::as_element)
+            .filter(|e| e.name == "interface")
+            .map(|e| {
+                let src = |k: &str| {
+                    e.get_child("source")
+                        .and_then(|s| s.attributes.get(k))
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                let kind = e.attributes.get("type").map(String::as_str).unwrap_or("");
+                let source = match kind {
+                    "network" => NetSource::Network(src("network")),
+                    "bridge" => NetSource::Bridge(src("bridge")),
+                    "direct" => NetSource::Direct(src("dev")),
+                    "user" => NetSource::User,
+                    other => NetSource::Other(other.to_owned()),
+                };
+                let attr = |child: &str, k: &str| {
+                    e.get_child(child)
+                        .and_then(|c| c.attributes.get(k))
+                        .cloned()
+                };
+                Interface {
+                    source,
+                    model: attr("model", "type"),
+                    mac: attr("mac", "address"),
+                    link_up: attr("link", "state").as_deref() != Some("down"),
+                }
+            })
+            .collect()
+    }
+
+    /// Adds a network adapter; libvirt assigns its MAC address.
+    pub fn add_interface(&mut self, nic: &Interface) {
+        let mut e = Element::new("interface");
+        write_interface(&mut e, nic);
+        insert_device(&mut self.root, "interface", e);
+    }
+
+    /// Changes adapter `index`'s connection, model and link state.
+    pub fn set_interface(&mut self, index: usize, nic: &Interface) -> Result<(), ModelError> {
+        let e = self
+            .root
+            .get_mut_child("devices")
+            .and_then(|d| {
+                d.children
+                    .iter_mut()
+                    .filter_map(XMLNode::as_mut_element)
+                    .filter(|e| e.name == "interface")
+                    .nth(index)
+            })
+            .ok_or(ModelError::NoSuchInterface(index))?;
+        write_interface(e, nic);
+        Ok(())
+    }
+
+    pub fn remove_interface(&mut self, index: usize) -> Result<(), ModelError> {
+        let devices = self
+            .root
+            .get_mut_child("devices")
+            .ok_or(ModelError::NoSuchInterface(index))?;
+        let pos = devices
+            .children
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.as_element().is_some_and(|e| e.name == "interface"))
+            .nth(index)
+            .map(|(i, _)| i)
+            .ok_or(ModelError::NoSuchInterface(index))?;
+        devices.children.remove(pos);
+        Ok(())
+    }
+
     fn path(&self, path: &[&str]) -> Option<&Element> {
         path.iter()
             .try_fold(&self.root, |el, name| el.get_child(*name))
@@ -415,6 +667,67 @@ impl Domain {
 
     fn child_text(&self, path: &[&str]) -> Option<&str> {
         self.path(path).and_then(text_of)
+    }
+}
+
+fn is_disk(e: &Element, target: &str) -> bool {
+    e.name == "disk"
+        && e.get_child("target")
+            .and_then(|t| t.attributes.get("dev"))
+            .is_some_and(|d| d == target)
+}
+
+/// Appends `el` after the last device of its kind (or at the end).
+fn insert_device(root: &mut Element, kind: &str, el: Element) {
+    let devices = child_or_insert(root, "devices");
+    let at = devices
+        .children
+        .iter()
+        .rposition(|n| n.as_element().is_some_and(|e| e.name == kind))
+        .map_or(devices.children.len(), |i| i + 1);
+    devices.children.insert(at, XMLNode::Element(el));
+}
+
+/// Writes `nic` into an `<interface>`, keeping its MAC, address and
+/// anything else virt-oxide doesn't edit.
+fn write_interface(e: &mut Element, nic: &Interface) {
+    let (kind, key, value) = match &nic.source {
+        NetSource::Network(n) => ("network", Some("network"), n.as_str()),
+        NetSource::Bridge(b) => ("bridge", Some("bridge"), b.as_str()),
+        NetSource::Direct(d) => ("direct", Some("dev"), d.as_str()),
+        NetSource::User => ("user", None, ""),
+        NetSource::Other(k) => (k.as_str(), None, ""),
+    };
+    let other = matches!(nic.source, NetSource::Other(_));
+    e.attributes.insert("type".into(), kind.into());
+    if !other {
+        remove_children(e, "source");
+        if let Some(key) = key {
+            let mut source = Element::new("source");
+            source.attributes.insert(key.into(), value.into());
+            if kind == "direct" {
+                source.attributes.insert("mode".into(), "bridge".into());
+            }
+            // After <mac>, if there is one, as libvirt writes it.
+            let at = e
+                .children
+                .iter()
+                .position(|n| n.as_element().is_some_and(|c| c.name == "mac"))
+                .map_or(0, |i| i + 1);
+            e.children.insert(at, XMLNode::Element(source));
+        }
+    }
+    remove_children(e, "model");
+    if let Some(m) = &nic.model {
+        let mut model = Element::new("model");
+        model.attributes.insert("type".into(), m.clone());
+        e.children.push(XMLNode::Element(model));
+    }
+    remove_children(e, "link");
+    if !nic.link_up {
+        let mut link = Element::new("link");
+        link.attributes.insert("state".into(), "down".into());
+        e.children.push(XMLNode::Element(link));
     }
 }
 
