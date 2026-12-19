@@ -167,7 +167,7 @@ impl OsDb {
         self.oses
             .iter()
             .filter(|os| os.volume_ids.iter().any(|re| re.is_match(volume_id)))
-            .max_by(|a, b| a.release_date.cmp(&b.release_date))
+            .max_by_key(|os| self.recency(os))
     }
 
     /// Best guess from an installer's file name, for ISOs we can't read
@@ -196,8 +196,8 @@ impl OsDb {
         let candidates = || self.oses.iter().filter(|os| os.distro == distro);
         candidates()
             .filter(|os| os.version.as_deref().is_some_and(version_matches))
-            .max_by(|a, b| a.release_date.cmp(&b.release_date))
-            .or_else(|| candidates().max_by(|a, b| a.release_date.cmp(&b.release_date)))
+            .max_by_key(|os| self.recency(os))
+            .or_else(|| candidates().max_by_key(|os| self.recency(os)))
     }
 
     /// Detects the OS on an ISO file: its volume ID when the file can be
@@ -227,8 +227,8 @@ impl OsDb {
             })
             .collect();
         hits.sort_by(|a, b| {
-            b.release_date
-                .cmp(&a.release_date)
+            self.recency(b)
+                .cmp(&self.recency(a))
                 .then_with(|| a.name.cmp(&b.name))
         });
         hits.into_iter()
@@ -300,6 +300,20 @@ impl OsDb {
             vcpus,
             disk_gib: storage.div_ceil(GIB),
         })
+    }
+
+    /// How new an OS is, for "newest first": its release date (or, before
+    /// osinfo-db records one, its nearest ancestor's), then its version.
+    fn recency(&self, os: &OsInfo) -> (Option<String>, Vec<u64>) {
+        let date = self.chain(os).iter().find_map(|o| o.release_date.clone());
+        let version = os
+            .version
+            .as_deref()
+            .unwrap_or_default()
+            .split('.')
+            .map_while(|p| p.parse().ok())
+            .collect();
+        (date, version)
     }
 
     /// The OS and its ancestors, nearest first.

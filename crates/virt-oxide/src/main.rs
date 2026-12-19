@@ -146,6 +146,7 @@ fn main() {
                 let view = cx.new(|cx| {
                     let mut w = build(mode, cx);
                     w.start_screenshot_refresh(cx);
+                    w.load_system_os_db(cx);
                     w
                 });
                 let focus = view.read(cx).focus_handle();

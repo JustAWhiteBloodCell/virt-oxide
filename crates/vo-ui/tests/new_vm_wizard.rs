@@ -1,0 +1,380 @@
+//! The New Virtual Machine wizard (VMware's Typical path): installer ISO,
+//! name and location, disk size, then a summary and Finish.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use vo_core::host::{HostCommand, HostEvent};
+use vo_core::osinfo::OsDb;
+use vo_model::{DiskBus, Domain, Firmware};
+use vo_snap::{SnapContext, assert_snapshot};
+use vo_ui::main_window::{HostLink, MainWindow};
+use vo_ui::wizard::{NewVmWizard, WizardEvent, WizardHost, WizardStep};
+use vo_ui::{fixtures, theme::UI_FONT};
+
+fn local_host() -> WizardHost {
+    WizardHost {
+        index: 0,
+        label: "This computer (qemu:///system)".into(),
+        local: true,
+        caps: fixtures::modern_caps(),
+        resources: fixtures::local_resources(),
+        vm_names: vec!["win11-dev".into(), "arch-gpu".into()],
+    }
+}
+
+fn remote_host() -> WizardHost {
+    WizardHost {
+        index: 2,
+        label: "homelab".into(),
+        local: false,
+        caps: fixtures::modern_caps(),
+        resources: fixtures::local_resources(),
+        vm_names: vec!["truenas".into()],
+    }
+}
+
+fn wizard_with(
+    cx: &mut TestAppContext,
+    hosts: Vec<WizardHost>,
+) -> (
+    Entity<NewVmWizard>,
+    &mut VisualTestContext,
+    Rc<RefCell<Vec<WizardEvent>>>,
+) {
+    cx.update(vo_ui::init_components);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = events.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let w = NewVmWizard::new(Arc::new(OsDb::builtin()), hosts, 0, cx);
+        cx.subscribe_self(move |_, ev: &WizardEvent, _| log.borrow_mut().push(ev.clone()))
+            .detach();
+        w
+    });
+    cx.run_until_parked();
+    (view, cx, events)
+}
+
+fn wizard(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<NewVmWizard>,
+    &mut VisualTestContext,
+    Rc<RefCell<Vec<WizardEvent>>>,
+) {
+    wizard_with(cx, vec![local_host(), remote_host()])
+}
+
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    cx.run_until_parked();
+    let b = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("{id} is drawn"));
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn type_into(cx: &mut VisualTestContext, id: &'static str, text: &str) {
+    click(cx, id);
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.simulate_input(text);
+    cx.run_until_parked();
+}
+
+fn step(view: &Entity<NewVmWizard>, cx: &mut VisualTestContext) -> WizardStep {
+    view.read_with(cx, |w, _| w.step())
+}
+
+#[gpui::test]
+fn choosing_a_windows_11_iso_detects_it(cx: &mut TestAppContext) {
+    let (view, cx, _) = wizard(cx);
+    assert_eq!(step(&view, cx), WizardStep::Install);
+    type_into(cx, "iso-path", "/isos/Win11_24H2_English_x64.iso");
+    let vm = view.read_with(cx, |w, _| w.vm().clone());
+    assert_eq!(vm.os.short_id, "win11");
+    assert_eq!(vm.firmware, Firmware::Uefi { secure_boot: true });
+    assert!(vm.tpm);
+    assert_eq!(vm.disk_bus, DiskBus::Sata);
+    assert_eq!(vm.iso.as_deref(), Some("/isos/Win11_24H2_English_x64.iso"));
+    assert!(cx.debug_bounds("os-detected").is_some(), "detection card");
+}
+
+#[gpui::test]
+fn typical_path_creates_and_powers_on(cx: &mut TestAppContext) {
+    let (view, cx, events) = wizard(cx);
+    type_into(
+        cx,
+        "iso-path",
+        "/isos/Fedora-Workstation-Live-x86_64-41-1.4.iso",
+    );
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Name);
+    assert!(cx.debug_bounds("pool-default").is_some());
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Disk);
+    click(cx, "disk-preset-40");
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Ready);
+    click(cx, "wizard-finish");
+
+    let events = events.borrow();
+    let [
+        WizardEvent::Create {
+            host,
+            name,
+            xml,
+            volumes,
+            power_on,
+        },
+    ] = events.as_slice()
+    else {
+        panic!("one Create event, got {events:?}");
+    };
+    assert_eq!(*host, 0);
+    assert_eq!(name, "fedora41");
+    assert!(power_on);
+    assert_eq!(volumes.len(), 1);
+    assert_eq!(volumes[0].capacity, 40 << 30);
+    let d = Domain::parse(xml).unwrap();
+    assert_eq!(d.name(), "fedora41");
+    assert_eq!(d.disks()[0].bus, DiskBus::Virtio);
+    assert_eq!(
+        d.disks()[0].source.as_deref(),
+        Some("/var/lib/libvirt/images/fedora41.qcow2")
+    );
+    assert_eq!(
+        d.disks()[1].source.as_deref(),
+        Some("/isos/Fedora-Workstation-Live-x86_64-41-1.4.iso")
+    );
+}
+
+#[gpui::test]
+fn an_iso_is_needed_unless_installing_later(cx: &mut TestAppContext) {
+    let (view, cx, _) = wizard(cx);
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Install);
+    assert!(view.read_with(cx, |w, _| w.error().is_some()));
+    click(cx, "install-later");
+    assert!(view.read_with(cx, |w, _| w.error().is_none()));
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Name);
+    assert_eq!(view.read_with(cx, |w, _| w.vm().iso.clone()), None);
+}
+
+#[gpui::test]
+fn picking_the_os_by_hand(cx: &mut TestAppContext) {
+    let (view, cx, _) = wizard(cx);
+    type_into(cx, "iso-path", "/isos/custom-build.iso");
+    assert_eq!(
+        view.read_with(cx, |w, _| w.vm().os.short_id.clone()),
+        "generic"
+    );
+    assert!(cx.debug_bounds("os-unknown").is_some());
+    click(cx, "os-win10");
+    let vm = view.read_with(cx, |w, _| w.vm().clone());
+    assert_eq!(vm.os.short_id, "win10");
+    assert!(!vm.tpm);
+    assert_eq!(vm.name, "win10");
+}
+
+#[gpui::test]
+fn names_must_be_free_on_the_host(cx: &mut TestAppContext) {
+    let (view, cx, _) = wizard(cx);
+    click(cx, "install-later");
+    click(cx, "wizard-next");
+    type_into(cx, "vm-name", "win11-dev");
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Name);
+    let error = view.read_with(cx, |w, _| w.error().map(str::to_owned));
+    assert!(error.unwrap().contains("already exists"));
+    type_into(cx, "vm-name", "win11-lab");
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Disk);
+    // A name typed by hand survives picking another OS.
+    click(cx, "wizard-back");
+    click(cx, "wizard-back");
+    click(cx, "os-fedora41");
+    assert_eq!(view.read_with(cx, |w, _| w.vm().name.clone()), "win11-lab");
+}
+
+#[gpui::test]
+fn remote_hosts_have_no_browse_button(cx: &mut TestAppContext) {
+    let (view, cx, _) = wizard(cx);
+    assert!(cx.debug_bounds("iso-browse").is_some());
+    click(cx, "install-later");
+    click(cx, "wizard-next");
+    click(cx, "host-homelab");
+    assert_eq!(view.read_with(cx, |w, _| w.host().index), 2);
+    click(cx, "wizard-back");
+    click(cx, "install-iso");
+    assert!(cx.debug_bounds("iso-browse").is_none());
+}
+
+#[gpui::test]
+fn ctrl_n_opens_the_wizard(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    cx.update(vo_ui::bind_keys);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(0, Rc::new(Recorder::default()));
+        w
+    });
+    cx.update(|window, cx| {
+        let focus = view.read(cx).focus_handle();
+        window.focus(&focus, cx);
+    });
+    cx.simulate_keystrokes("ctrl-n");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |w, _| w.new_vm_wizard().is_some()));
+}
+
+#[gpui::test]
+fn cancel_closes(cx: &mut TestAppContext) {
+    let (_, cx, events) = wizard(cx);
+    click(cx, "wizard-cancel");
+    assert_eq!(events.borrow().as_slice(), [WizardEvent::Cancel]);
+}
+
+#[derive(Clone, Default)]
+struct Recorder(Rc<RefCell<Vec<HostCommand>>>);
+
+impl HostLink for Recorder {
+    fn send(&self, cmd: HostCommand) {
+        self.0.borrow_mut().push(cmd);
+    }
+}
+
+#[gpui::test]
+fn the_main_window_creates_the_vm_on_its_host(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let sent = Recorder::default();
+    let link = sent.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(0, Rc::new(link));
+        w.set_os_db(Arc::new(OsDb::builtin()));
+        w.apply(0, HostEvent::Resources(fixtures::local_resources()), cx);
+        w
+    });
+    click(cx, "home-new-vm");
+    let wizard = view
+        .read_with(cx, |w, _| w.new_vm_wizard())
+        .expect("wizard open");
+    type_into(cx, "iso-path", "/isos/Win11_24H2_English_x64.iso");
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    assert_eq!(step(&wizard, cx), WizardStep::Ready);
+    sent.0.borrow_mut().clear();
+    click(cx, "wizard-finish");
+    let cmds = sent.0.borrow().clone();
+    match cmds.as_slice() {
+        [
+            HostCommand::Define { xml, volumes, .. },
+            HostCommand::Start(name),
+        ] => {
+            assert_eq!(name, "win11");
+            assert_eq!(Domain::parse(xml).unwrap().name(), "win11");
+            assert_eq!(volumes[0].name, "win11.qcow2");
+        }
+        other => panic!("expected Define then Start, got {other:?}"),
+    }
+    assert!(view.read_with(cx, |w, _| w.new_vm_wizard().is_none()));
+    assert_eq!(
+        view.read_with(cx, |w, _| w.active_tab_title().to_owned()),
+        "win11"
+    );
+}
+
+fn snap() -> SnapContext {
+    SnapContext::new(vo_ui::assets::fonts(), UI_FONT)
+}
+
+#[test]
+fn wizard_install_detected() {
+    let mut s = snap();
+    let image = s.render_view(size(px(920.), px(620.)), |window, cx| {
+        vo_ui::init_components(cx);
+        let mut w = NewVmWizard::new(
+            Arc::new(OsDb::builtin()),
+            vec![local_host(), remote_host()],
+            0,
+            cx,
+        );
+        w.set_iso(
+            "/home/will/Downloads/Win11_24H2_English_x64.iso",
+            window,
+            cx,
+        );
+        w
+    });
+    assert_snapshot!("wizard_install_detected", image);
+}
+
+#[test]
+fn wizard_ready() {
+    let mut s = snap();
+    let image = s.render_view(size(px(920.), px(620.)), |window, cx| {
+        vo_ui::init_components(cx);
+        let mut w = NewVmWizard::new(
+            Arc::new(OsDb::builtin()),
+            vec![local_host(), remote_host()],
+            0,
+            cx,
+        );
+        w.set_iso(
+            "/home/will/Downloads/Win11_24H2_English_x64.iso",
+            window,
+            cx,
+        );
+        w.go_to(WizardStep::Ready, cx);
+        w
+    });
+    assert_snapshot!("wizard_ready", image);
+}
+
+#[test]
+fn wizard_name() {
+    let mut s = snap();
+    let image = s.render_view(size(px(920.), px(620.)), |window, cx| {
+        vo_ui::init_components(cx);
+        let mut w = NewVmWizard::new(
+            Arc::new(OsDb::builtin()),
+            vec![local_host(), remote_host()],
+            0,
+            cx,
+        );
+        w.set_iso(
+            "/home/will/Downloads/Fedora-Workstation-Live-x86_64-41-1.4.iso",
+            window,
+            cx,
+        );
+        w.go_to(WizardStep::Name, cx);
+        w
+    });
+    assert_snapshot!("wizard_name", image);
+}
+
+#[test]
+fn wizard_disk() {
+    let mut s = snap();
+    let image = s.render_view(size(px(920.), px(620.)), |window, cx| {
+        vo_ui::init_components(cx);
+        let mut w = NewVmWizard::new(
+            Arc::new(OsDb::builtin()),
+            vec![local_host(), remote_host()],
+            0,
+            cx,
+        );
+        w.set_iso(
+            "/home/will/Downloads/Fedora-Workstation-Live-x86_64-41-1.4.iso",
+            window,
+            cx,
+        );
+        w.go_to(WizardStep::Disk, cx);
+        w
+    });
+    assert_snapshot!("wizard_disk", image);
+}

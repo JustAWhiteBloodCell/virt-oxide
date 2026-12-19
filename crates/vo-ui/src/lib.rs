@@ -9,6 +9,7 @@ pub mod main_window;
 pub mod settings;
 pub mod theme;
 pub mod widgets;
+pub mod wizard;
 
 use gpui::{App, KeyBinding, actions};
 
@@ -16,6 +17,7 @@ actions!(
     virt_oxide,
     [
         CloseTab,
+        NewVm,
         OpenSettings,
         PowerOn,
         ShutDown,
@@ -44,6 +46,7 @@ pub fn bind_keys(cx: &mut App) {
     let ctx = Some("MainWindow && !ConsoleGrabbed");
     cx.bind_keys([
         KeyBinding::new("ctrl-w", CloseTab, ctx),
+        KeyBinding::new("ctrl-n", NewVm, ctx),
         KeyBinding::new("ctrl-b", PowerOn, ctx),
         KeyBinding::new("ctrl-d", OpenSettings, ctx),
         KeyBinding::new("ctrl-e", ShutDown, ctx),

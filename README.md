@@ -4,7 +4,7 @@ A libvirt manager in Rust that feels like VMware Workstation: library of hosts
 and VMs on the left, a tab per VM, and settings that do the plumbing for you
 (BIOS to UEFI, GPU passthrough, render nodes) instead of sending you to XML.
 
-Status: **Daily driver, in progress.** Each host has its own worker thread
+Status: **Creation, in progress** (Daily driver done). Each host has its own worker thread
 that owns the libvirt connection, so the UI never blocks on libvirt. Opening a
 VM tab reads its real definition, the library follows power state live
 (libvirt lifecycle events, so `virsh` changes show up at once, with a slow
@@ -22,7 +22,20 @@ connection (keys or an agent: there is no password prompt).
 Running VMs show a live screenshot on their Summary page, refreshed every few
 seconds, over local and SSH connections alike. VM Settings (Ctrl+D) edits memory, processors and firmware against the host's
 real capabilities, takes a snapshot before a firmware switch, and saves
-through the host's worker.
+through the host's worker. It also adds and removes hard disks (new qcow2
+images are created in a storage pool), CD/DVD drives with an ISO, and network
+adapters on NAT, a virtual network, a bridge or macvtap.
+
+**Create a New Virtual Machine** (Home tab, or Ctrl+N) follows VMware's
+Typical path: pick the installer ISO, and virt-oxide reads its volume ID and
+looks it up in libosinfo's osinfo-db (a built-in list of common installers
+when the host has none) to pick the defaults: UEFI where the OS supports it,
+Secure Boot and TPM 2.0 for Windows 11, virtio disk and network where the
+guest has drivers (SATA and e1000e for Windows), the guest agent channel, and
+the recommended memory, CPUs and disk size. Name it, choose the host and
+storage pool, set the disk size, and Finish creates the disk image, defines
+the VM and powers it on into its console tab. ISOs on SSH hosts are typed as
+host paths and detected by file name.
 
 ## Build and run
 
@@ -47,6 +60,7 @@ setup (`~/.ssh/config`, ssh-agent, known_hosts).
 
 | Shortcut | Action |
 | --- | --- |
+| Ctrl+N | New virtual machine |
 | Ctrl+B | Power on |
 | Ctrl+D | VM Settings |
 | Ctrl+E | Shut down (ACPI) |

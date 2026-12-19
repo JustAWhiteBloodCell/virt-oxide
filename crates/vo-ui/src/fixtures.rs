@@ -68,3 +68,25 @@ pub fn modern_caps() -> FirmwareCaps {
         efi_vars_template: Some("/usr/share/edk2/x64/OVMF_VARS.4m.fd".into()),
     }
 }
+
+/// What [`local_system`] reports for VM Settings and the New VM wizard.
+pub fn local_resources() -> vo_core::host::HostResources {
+    vo_core::host::HostResources {
+        networks: vec![
+            vo_libvirt::NetworkInfo {
+                name: "default".into(),
+                active: true,
+            },
+            vo_libvirt::NetworkInfo {
+                name: "isolated".into(),
+                active: true,
+            },
+        ],
+        pools: vec![vo_libvirt::PoolInfo {
+            name: "default".into(),
+            active: true,
+            path: Some("/var/lib/libvirt/images".into()),
+            available: 412 << 30,
+        }],
+    }
+}

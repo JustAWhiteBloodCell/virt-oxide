@@ -12,6 +12,7 @@ use vo_core::connection::HostsFile;
 use vo_core::firmware::FirmwareCaps;
 use vo_core::host::{HostCommand, HostEvent, HostResources};
 use vo_core::library::{HostKind, HostNode, HostStatus, host_label_for_uri};
+use vo_core::osinfo::OsDb;
 use vo_core::summary::VmSummary;
 use vo_model::{Domain, PowerState};
 
@@ -20,8 +21,9 @@ use crate::console::{ConsoleView, ConsoleViewEvent};
 use crate::settings::{SettingsDialog, SettingsEvent};
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, caps_heading, dot, kv_row, mono};
+use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
 use crate::{
-    CloseTab, GrabConsole, OpenSettings, Pause, PowerOff, PowerOn, SendCtrlAltDel, ShutDown,
+    CloseTab, GrabConsole, NewVm, OpenSettings, Pause, PowerOff, PowerOn, SendCtrlAltDel, ShutDown,
 };
 
 /// Where the main window sends commands for one host. In the app this is the
@@ -109,6 +111,9 @@ pub struct MainWindow {
     /// The open Settings dialog and the host of the VM it edits.
     settings: Option<(usize, Entity<SettingsDialog>, Subscription)>,
     connect: Option<(Entity<ConnectDialog>, Subscription)>,
+    wizard: Option<(Entity<NewVmWizard>, Subscription)>,
+    /// libosinfo's OS database, for the New VM wizard.
+    os_db: Arc<OsDb>,
     /// Each host's URI, for hosts added by URI (not demo fixtures).
     uris: Vec<Option<String>>,
     connector: Option<Connector>,
@@ -141,6 +146,8 @@ impl MainWindow {
             uris: hosts.iter().map(|_| None).collect(),
             settings: None,
             connect: None,
+            wizard: None,
+            os_db: Arc::new(OsDb::builtin()),
             connector: None,
             hosts_file: None,
             screens: HashMap::new(),
@@ -323,6 +330,91 @@ impl MainWindow {
         });
         self.settings = Some((host, dialog, sub));
         cx.notify();
+    }
+
+    /// The OS database the New VM wizard detects and picks from. The app
+    /// loads the host's osinfo-db in the background and sets it here.
+    pub fn set_os_db(&mut self, db: Arc<OsDb>) {
+        self.os_db = db;
+    }
+
+    /// Loads the host's osinfo-db in the background (it is a few hundred
+    /// XML files); the built-in list serves until it's ready.
+    pub fn load_system_os_db(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_spawn(async { OsDb::system() });
+        cx.spawn(async move |this, cx| {
+            let db = Arc::new(task.await);
+            this.update(cx, |w, _| w.os_db = db).ok();
+        })
+        .detach();
+    }
+
+    /// Opens the New Virtual Machine wizard on the active tab's host, or
+    /// the first connected one.
+    pub fn open_new_vm(&mut self, cx: &mut Context<Self>) {
+        let hosts: Vec<WizardHost> = self
+            .hosts
+            .iter()
+            .enumerate()
+            .filter(|(i, h)| h.status == HostStatus::Connected && self.links[*i].is_some())
+            .map(|(i, h)| WizardHost {
+                index: i,
+                label: host_label(h),
+                local: h.kind != HostKind::Ssh,
+                caps: self.caps[i].clone().unwrap_or_else(FirmwareCaps::unknown),
+                resources: self.resources[i].clone().unwrap_or_default(),
+                vm_names: h.vms.iter().map(|v| v.name.clone()).collect(),
+            })
+            .collect();
+        if hosts.is_empty() {
+            self.notice = Some("Connect to a host before creating a virtual machine".into());
+            cx.notify();
+            return;
+        }
+        let start = self
+            .active
+            .and_then(|i| hosts.iter().position(|h| h.index == self.tabs[i].host))
+            .unwrap_or(0);
+        let db = self.os_db.clone();
+        let wizard = cx.new(|cx| NewVmWizard::new(db, hosts, start, cx));
+        let sub = cx.subscribe(&wizard, |this, _, ev: &WizardEvent, cx| {
+            if let WizardEvent::Create {
+                host,
+                name,
+                xml,
+                volumes,
+                power_on,
+            } = ev
+            {
+                this.notice = None;
+                this.send(
+                    *host,
+                    HostCommand::Define {
+                        xml: xml.clone(),
+                        snapshot_first: None,
+                        volumes: volumes.clone(),
+                    },
+                );
+                if *power_on {
+                    this.send(*host, HostCommand::Start(name.clone()));
+                }
+                if !this.focus_tab(*host, name, cx) {
+                    let config = match Domain::parse(xml) {
+                        Ok(d) => TabConfig::Loaded(Box::new(d)),
+                        Err(_) => TabConfig::Loading,
+                    };
+                    this.push_tab(*host, name, config, cx);
+                }
+            }
+            this.wizard = None;
+            cx.notify();
+        });
+        self.wizard = Some((wizard, sub));
+        cx.notify();
+    }
+
+    pub fn new_vm_wizard(&self) -> Option<Entity<NewVmWizard>> {
+        self.wizard.as_ref().map(|(w, _)| w.clone())
     }
 
     pub fn settings_dialog(&self) -> Option<Entity<SettingsDialog>> {
@@ -1211,7 +1303,14 @@ impl MainWindow {
                 div()
                     .flex()
                     .gap(px(12.))
-                    .child(button(t, "Create a New Virtual Machine"))
+                    .child(
+                        button(t, "Create a New Virtual Machine")
+                            .id("home-new-vm")
+                            .debug_selector(|| "home-new-vm".into())
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.open_new_vm(cx)),
+                            ),
+                    )
                     .child(button(t, "Open a Virtual Machine"))
                     .child(
                         button(t, "Connect to a Host")
@@ -1277,7 +1376,9 @@ impl MainWindow {
     /// The open dialog, drawn as a modal layer over the window (VMware's
     /// dialogs are modal; a layer works the same on X11 and Wayland).
     fn modal(&self) -> Option<impl IntoElement> {
-        let (content, w, h) = if let Some((_, d, _)) = &self.settings {
+        let (content, w, h) = if let Some((d, _)) = &self.wizard {
+            (d.clone().into_any_element(), 920., 620.)
+        } else if let Some((_, d, _)) = &self.settings {
             (d.clone().into_any_element(), 1000., 660.)
         } else if let Some((d, _)) = &self.connect {
             (d.clone().into_any_element(), 720., 560.)
@@ -1339,6 +1440,7 @@ impl Render for MainWindow {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::close_active))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
+            .on_action(cx.listener(|this, _: &NewVm, _, cx| this.open_new_vm(cx)))
             .on_action(cx.listener(|this, _: &SendCtrlAltDel, _, cx| this.send_ctrl_alt_del(cx)))
             .on_action(cx.listener(|this, _: &GrabConsole, window, cx| {
                 if let Some(c) = this.active_console() {

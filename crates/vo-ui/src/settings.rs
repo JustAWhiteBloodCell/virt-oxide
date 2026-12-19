@@ -13,7 +13,7 @@ use vo_core::summary::{device_rows, format_kib};
 use vo_model::{DiskBus, DiskDevice, Domain, Firmware, Interface, NetSource, NewDisk};
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
-use crate::widgets::{button, mono, primary_button};
+use crate::widgets::{button, checkbox, mono, primary_button, radio};
 
 const MIB: u64 = 1024;
 const GIB: u64 = 1024 * 1024;
@@ -1265,31 +1265,6 @@ fn short(f: Firmware) -> &'static str {
         Firmware::Bios => "BIOS",
         Firmware::Uefi { .. } => "UEFI",
     }
-}
-
-fn radio(t: &Theme, checked: bool) -> impl IntoElement {
-    div()
-        .size(px(16.))
-        .flex_none()
-        .rounded_full()
-        .border_1()
-        .border_color(if checked { t.accent } else { t.border_strong })
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(checked, |d| {
-            d.child(div().size(px(8.)).rounded_full().bg(t.accent))
-        })
-}
-
-fn checkbox(t: &Theme, checked: bool) -> impl IntoElement {
-    div()
-        .size(px(16.))
-        .flex_none()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if checked { t.accent } else { t.border_strong })
-        .when(checked, |d| d.bg(t.accent))
 }
 
 impl Render for SettingsDialog {

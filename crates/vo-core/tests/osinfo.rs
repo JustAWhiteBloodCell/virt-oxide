@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use vo_core::osinfo::{OsDb, iso_volume_id};
 use vo_model::{DiskBus, Firmware};
 
-
 fn db() -> OsDb {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/osinfo");
     OsDb::load_dir(&dir).expect("fixtures load")

@@ -1,0 +1,1136 @@
+//! New Virtual Machine wizard, VMware's Typical path: where the OS comes
+//! from (with libosinfo detection), name and location, disk size, then a
+//! summary and Finish. Everything a step decides is a [`NewVm`]; Finish
+//! emits its definition and the disk images to create.
+
+use std::sync::Arc;
+
+use gpui::{
+    ClickEvent, Context, Entity, EventEmitter, FontWeight, PathPromptOptions, SharedString,
+    Subscription, Window, div, prelude::*, px,
+};
+use gpui_component::input::{InputEvent, InputState};
+use vo_core::firmware::FirmwareCaps;
+use vo_core::host::{HostResources, NewVolume};
+use vo_core::new_vm::{NewVm, StorageChoice};
+use vo_core::osinfo::{OsDb, OsProfile};
+
+use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
+use crate::widgets::{button, checkbox, mono, primary_button, radio};
+
+const LABEL_W: f32 = 150.;
+
+/// A host the new VM can go on, with what the wizard needs to know of it.
+#[derive(Debug, Clone)]
+pub struct WizardHost {
+    /// The host's index in the library.
+    pub index: usize,
+    pub label: String,
+    /// Whether ISO paths are on this computer: they can be browsed for and
+    /// read for detection.
+    pub local: bool,
+    pub caps: FirmwareCaps,
+    pub resources: HostResources,
+    pub vm_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WizardStep {
+    Install,
+    Name,
+    Disk,
+    Ready,
+}
+
+const STEPS: [(WizardStep, &str); 4] = [
+    (WizardStep::Install, "Install from"),
+    (WizardStep::Name, "Name and location"),
+    (WizardStep::Disk, "Disk"),
+    (WizardStep::Ready, "Ready to create"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WizardEvent {
+    Create {
+        /// Library index of the host.
+        host: usize,
+        name: String,
+        xml: String,
+        /// Disk images to create first.
+        volumes: Vec<NewVolume>,
+        power_on: bool,
+    },
+    Cancel,
+}
+
+struct TextField {
+    key: &'static str,
+    input: Entity<InputState>,
+    _sub: Subscription,
+}
+
+pub struct NewVmWizard {
+    theme: Theme,
+    db: Arc<OsDb>,
+    hosts: Vec<WizardHost>,
+    host: usize,
+    step: WizardStep,
+    iso: String,
+    later: bool,
+    /// What the ISO was detected as, by short id.
+    detected: Option<String>,
+    /// The guest OS: detected or picked. `None` is "Other".
+    os: Option<String>,
+    /// The OSes offered as chips.
+    common: Vec<(String, String)>,
+    vm: NewVm,
+    name_edited: bool,
+    disk_edited: bool,
+    power_on: bool,
+    error: Option<String>,
+    text: Option<TextField>,
+}
+
+impl EventEmitter<WizardEvent> for NewVmWizard {}
+
+/// Searches for the OS chips, newest match of each.
+const COMMON: &[&str] = &[
+    "windows 11",
+    "windows 10",
+    "ubuntu",
+    "fedora",
+    "debian",
+    "arch linux",
+];
+
+impl NewVmWizard {
+    /// `host` is the position in `hosts` to start on.
+    pub fn new(
+        db: Arc<OsDb>,
+        hosts: Vec<WizardHost>,
+        host: usize,
+        _cx: &mut Context<Self>,
+    ) -> Self {
+        assert!(!hosts.is_empty(), "the wizard needs a host");
+        let mut common: Vec<(String, String)> = Vec::new();
+        for q in COMMON {
+            let hit = db
+                .search(q)
+                .find(|os| os.distro != "win" || !os.name.contains("Server"));
+            if let Some(os) = hit
+                && !common.iter().any(|(id, _)| id == &os.short_id)
+            {
+                common.push((os.short_id.clone(), short_name(&os.name)));
+            }
+        }
+        let host = host.min(hosts.len() - 1);
+        let vm = NewVm::new(&OsDb::generic(), &hosts[host].caps, &[]);
+        let mut w = Self {
+            theme: Theme::dark(),
+            db,
+            hosts,
+            host,
+            step: WizardStep::Install,
+            iso: String::new(),
+            later: false,
+            detected: None,
+            os: None,
+            common,
+            vm,
+            name_edited: false,
+            disk_edited: false,
+            power_on: true,
+            error: None,
+            text: None,
+        };
+        w.rebuild();
+        w
+    }
+
+    pub fn step(&self) -> WizardStep {
+        self.step
+    }
+
+    pub fn vm(&self) -> &NewVm {
+        &self.vm
+    }
+
+    pub fn host(&self) -> &WizardHost {
+        &self.hosts[self.host]
+    }
+
+    /// Why Next didn't move on.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    fn profile(&self) -> OsProfile {
+        self.os
+            .as_deref()
+            .and_then(|id| self.db.profile(id))
+            .unwrap_or_else(OsDb::generic)
+    }
+
+    /// Remakes the VM from the OS's defaults, keeping what the user set.
+    fn rebuild(&mut self) {
+        let host = &self.hosts[self.host];
+        let names: Vec<&str> = host.vm_names.iter().map(String::as_str).collect();
+        let mut vm = NewVm::new(&self.profile(), &host.caps, &names);
+        if self.name_edited {
+            vm.name = self.vm.name.clone();
+        }
+        if self.disk_edited {
+            vm.disk_gib = self.vm.disk_gib;
+        }
+        vm.iso = (!self.later && !self.iso.trim().is_empty()).then(|| self.iso.trim().to_owned());
+        let keep_pool = self.vm.storage.as_ref().map(|s| s.pool.clone());
+        let pools = self.pools();
+        vm.storage = keep_pool
+            .and_then(|p| pools.iter().find(|s| s.pool == p).cloned())
+            .or_else(|| pools.into_iter().next());
+        if let Some(net) = host.resources.networks.iter().find(|n| n.active)
+            && !host
+                .resources
+                .networks
+                .iter()
+                .any(|n| n.name == "default" && n.active)
+        {
+            vm.network = vo_model::NetSource::Network(net.name.clone());
+        }
+        self.vm = vm;
+    }
+
+    /// Active pools with a directory, `default` first.
+    fn pools(&self) -> Vec<StorageChoice> {
+        let mut pools: Vec<StorageChoice> = self.hosts[self.host]
+            .resources
+            .pools
+            .iter()
+            .filter(|p| p.active)
+            .filter_map(|p| {
+                Some(StorageChoice {
+                    pool: p.name.clone(),
+                    dir: p.path.clone()?,
+                })
+            })
+            .collect();
+        pools.sort_by_key(|p| p.pool != "default");
+        pools
+    }
+
+    /// Sets the installer ISO and detects its OS. Updates the text field
+    /// too, for paths that come from the file picker.
+    pub fn set_iso(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = &self.text
+            && f.key == "iso"
+        {
+            let input = f.input.clone();
+            input.update(cx, |i, cx| i.set_value(path.to_owned(), window, cx));
+        }
+        self.iso_changed(path.to_owned(), cx);
+    }
+
+    fn iso_changed(&mut self, path: String, cx: &mut Context<Self>) {
+        if path == self.iso {
+            return;
+        }
+        self.iso = path;
+        self.later = false;
+        self.error = None;
+        let trimmed = self.iso.trim();
+        let found = if trimmed.is_empty() {
+            None
+        } else if self.hosts[self.host].local {
+            self.db.detect_iso(std::path::Path::new(trimmed))
+        } else {
+            let name = trimmed.rsplit('/').next().unwrap_or(trimmed);
+            self.db.guess_from_file_name(name)
+        };
+        self.detected = found.map(|os| os.short_id.clone());
+        if self.detected.is_some() || !trimmed.is_empty() {
+            self.os = self.detected.clone();
+        }
+        self.rebuild();
+        cx.notify();
+    }
+
+    pub fn set_install_later(&mut self, later: bool, cx: &mut Context<Self>) {
+        self.later = later;
+        self.error = None;
+        self.rebuild();
+        cx.notify();
+    }
+
+    pub fn pick_os(&mut self, short_id: Option<String>, cx: &mut Context<Self>) {
+        self.os = short_id;
+        self.rebuild();
+        cx.notify();
+    }
+
+    pub fn set_name(&mut self, name: String, cx: &mut Context<Self>) {
+        if name == self.vm.name {
+            return;
+        }
+        self.vm.name = name;
+        self.name_edited = true;
+        self.error = None;
+        cx.notify();
+    }
+
+    pub fn pick_host(&mut self, position: usize, cx: &mut Context<Self>) {
+        if position == self.host || position >= self.hosts.len() {
+            return;
+        }
+        self.host = position;
+        self.vm.storage = None;
+        self.error = None;
+        self.rebuild();
+        cx.notify();
+    }
+
+    pub fn pick_pool(&mut self, pool: String, cx: &mut Context<Self>) {
+        self.vm.storage = self.pools().into_iter().find(|p| p.pool == pool);
+        cx.notify();
+    }
+
+    pub fn set_disk_gib(&mut self, gib: u64, cx: &mut Context<Self>) {
+        self.vm.disk_gib = gib.clamp(1, 64 * 1024);
+        self.disk_edited = true;
+        cx.notify();
+    }
+
+    pub fn set_power_on(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.power_on = on;
+        cx.notify();
+    }
+
+    /// Jumps to a step without checking the ones before (screenshots).
+    pub fn go_to(&mut self, step: WizardStep, cx: &mut Context<Self>) {
+        self.step = step;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn check(&self) -> Result<(), String> {
+        match self.step {
+            WizardStep::Install if !self.later && self.iso.trim().is_empty() => Err(
+                "Choose an installer disc image, or pick “I will install the operating system later”.".into(),
+            ),
+            WizardStep::Name | WizardStep::Ready => {
+                let names: Vec<&str> = self.hosts[self.host]
+                    .vm_names
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                self.vm.validate(&names).map_err(|e| e.to_string())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn next(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = self.check() {
+            self.error = Some(e);
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        self.step = match self.step {
+            WizardStep::Install => WizardStep::Name,
+            WizardStep::Name => WizardStep::Disk,
+            WizardStep::Disk | WizardStep::Ready => WizardStep::Ready,
+        };
+        cx.notify();
+    }
+
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.step = match self.step {
+            WizardStep::Install | WizardStep::Name => WizardStep::Install,
+            WizardStep::Disk => WizardStep::Name,
+            WizardStep::Ready => WizardStep::Disk,
+        };
+        cx.notify();
+    }
+
+    pub fn finish(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = self.check() {
+            self.error = Some(e);
+            cx.notify();
+            return;
+        }
+        let mut vm = self.vm.clone();
+        vm.name = vm.name.trim().to_owned();
+        cx.emit(WizardEvent::Create {
+            host: self.hosts[self.host].index,
+            name: vm.name.clone(),
+            xml: vm.to_xml(),
+            volumes: vm.volumes(),
+            power_on: self.power_on,
+        });
+    }
+
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        cx.emit(WizardEvent::Cancel);
+    }
+
+    fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await
+                && let Some(path) = paths.first()
+            {
+                let path = path.to_string_lossy().into_owned();
+                this.update_in(cx, |w, window, cx| w.set_iso(&path, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn text_field(
+        &mut self,
+        key: &'static str,
+        initial: &str,
+        placeholder: &'static str,
+        on_change: fn(&mut Self, String, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some(f) = &self.text
+            && f.key == key
+        {
+            return f.input.clone();
+        }
+        let input = cx.new(|cx| {
+            let mut i = InputState::new(window, cx).placeholder(placeholder);
+            i.set_value(initial.to_owned(), window, cx);
+            i
+        });
+        let sub = cx.subscribe_in(&input, window, move |this, input, ev, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let text = input.read(cx).value().to_string();
+                on_change(this, text, cx);
+            }
+        });
+        self.text = Some(TextField {
+            key,
+            input: input.clone(),
+            _sub: sub,
+        });
+        input
+    }
+
+    fn input_box(&self, id: &'static str, input: Entity<InputState>) -> gpui::Stateful<gpui::Div> {
+        let t = self.theme;
+        div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .flex_1()
+            .min_w_0()
+            .h(px(32.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .bg(t.bg_sunken)
+            .border_1()
+            .border_color(t.border_strong)
+            .child(input)
+    }
+
+    fn chip(&self, id: String, label: String, on: bool) -> gpui::Stateful<gpui::Div> {
+        let t = self.theme;
+        let sel = id.clone();
+        div()
+            .id(SharedString::from(id))
+            .debug_selector(move || sel.clone())
+            .h(px(28.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(if on { t.accent } else { t.border_strong })
+            .when(on, |d| d.bg(t.selection).text_color(gpui::white()))
+            .when(!on, |d| d.text_color(t.text_body).hover(|d| d.bg(t.border)))
+            .text_size(text_xs())
+            .child(label)
+    }
+
+    fn label(&self, text: impl Into<SharedString>) -> gpui::Div {
+        div()
+            .w(px(LABEL_W))
+            .flex_none()
+            .text_color(self.theme.text_muted)
+            .child(text.into())
+    }
+
+    fn radio_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        checked: bool,
+        later: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .h(px(28.))
+            .child(radio(&t, checked))
+            .child(label)
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.set_install_later(later, cx)),
+            )
+    }
+
+    fn os_chips(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut options = self.common.clone();
+        if let Some(id) = &self.os
+            && !options.iter().any(|(o, _)| o == id)
+            && let Some(os) = self.db.get(id)
+        {
+            options.insert(0, (os.short_id.clone(), short_name(&os.name)));
+        }
+        let current = self.os.clone();
+        div()
+            .flex()
+            .items_start()
+            .gap(px(6.))
+            .child(self.label("Guest operating system").pt(px(5.)))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(options.into_iter().map(|(id, name)| {
+                        let on = current.as_deref() == Some(id.as_str());
+                        self.chip(format!("os-{id}"), name, on)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.pick_os(Some(id.clone()), cx)
+                            }))
+                    }))
+                    .child(
+                        self.chip("os-other".into(), "Other".into(), current.is_none())
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.pick_os(None, cx)),
+                            ),
+                    ),
+            )
+    }
+
+    /// What the chosen OS gets, as VMware shows it under the ISO field.
+    fn defaults_rows(&self) -> Vec<(&'static str, String)> {
+        let vm = &self.vm;
+        let mut extras = vec!["guest agent channel"];
+        if vm.tpm {
+            extras.insert(0, "TPM 2.0");
+        }
+        if vm.os.family == "linux" {
+            extras.push("virtio-rng");
+        }
+        vec![
+            ("Firmware", vm.firmware.to_string()),
+            ("Machine", vm.machine.clone()),
+            (
+                "Recommended",
+                format!(
+                    "{} vCPU · {} RAM · {} GiB {} disk",
+                    vm.vcpus,
+                    mib_label(vm.memory_mib),
+                    vm.os.disk_gib,
+                    bus_label(&vm.disk_bus),
+                ),
+            ),
+            ("Network", format!("{} · {}", vm.network, vm.nic_model)),
+            ("Extras", extras.join(", ")),
+        ]
+    }
+
+    fn card(&self, id: &'static str, good: bool) -> gpui::Div {
+        let t = self.theme;
+        let (bg, border) = if good {
+            (t.ok.opacity(0.10), t.ok.opacity(0.35))
+        } else {
+            (t.warn_bg, t.warn_border)
+        };
+        div()
+            .debug_selector(move || id.to_owned())
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .px(px(16.))
+            .py(px(14.))
+            .rounded(px(10.))
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+    }
+
+    fn def_rows(&self, rows: Vec<(&'static str, String)>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .children(rows.into_iter().map(|(k, v)| {
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .flex_none()
+                            .text_size(text_xs())
+                            .text_color(t.text_muted)
+                            .child(k),
+                    )
+                    .child(div().flex_1().min_w_0().text_color(t.text).child(v))
+            }))
+    }
+
+    fn install_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let iso_now = self.iso.clone();
+        let input = self.text_field(
+            "iso",
+            &iso_now,
+            "Path to an .iso on the host",
+            |this, text, cx| this.iso_changed(text, cx),
+            window,
+            cx,
+        );
+        let local = self.hosts[self.host].local;
+        let iso_row = div()
+            .flex()
+            .gap(px(8.))
+            .pl(px(26.))
+            .child(self.input_box("iso-path", input))
+            .when(local, |d| {
+                d.child(
+                    button(&t, "Browse…")
+                        .id("iso-browse")
+                        .debug_selector(|| "iso-browse".into())
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, window, cx| this.browse(window, cx)),
+                        ),
+                )
+            });
+        let detection = if self.later || self.iso.trim().is_empty() {
+            None
+        } else if self.detected.is_some() {
+            let os = self.profile();
+            Some(
+                self.card("os-detected", true)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.ok)
+                            .child(format!("{} detected", os.name))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(t.text_muted)
+                                    .text_size(text_xs())
+                                    .child(format!("· libosinfo: {}", os.short_id)),
+                            ),
+                    )
+                    .child(self.def_rows(self.defaults_rows()))
+                    .child(
+                        div()
+                            .text_size(text_xs())
+                            .text_color(t.text_muted)
+                            .child("You can change all of this in VM Settings after it's created."),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            Some(
+                self.card("os-unknown", false)
+                    .text_color(t.warn_text)
+                    .line_height(px(19.))
+                    .child(if local {
+                        "virt-oxide couldn't tell which operating system is on this disc. Pick it below."
+                    } else {
+                        "The disc is on a remote host, so virt-oxide went by its file name and couldn't tell which operating system it is. Pick it below."
+                    })
+                    .into_any_element(),
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(page_title("Where is the operating system?"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(self.radio_row(
+                        "install-iso",
+                        "Installer disc image (ISO)",
+                        !self.later,
+                        false,
+                        cx,
+                    ))
+                    .child(iso_row.when(self.later, |d| d.opacity(0.5)))
+                    .child(self.radio_row(
+                        "install-later",
+                        "I will install the operating system later",
+                        self.later,
+                        true,
+                        cx,
+                    )),
+            )
+            .children(detection)
+            .child(self.os_chips(cx))
+    }
+
+    fn name_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let name_now = self.vm.name.clone();
+        let input = self.text_field(
+            "name",
+            &name_now,
+            "Virtual machine name",
+            |this, text, cx| this.set_name(text, cx),
+            window,
+            cx,
+        );
+        let hosts = (self.hosts.len() > 1).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(self.label("Host"))
+                .children(self.hosts.iter().enumerate().map(|(i, h)| {
+                    let slug = h
+                        .label
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("host")
+                        .to_lowercase();
+                    let label = h.label.clone();
+                    self.chip(format!("host-{slug}"), label, i == self.host)
+                        .on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_host(i, cx)),
+                        )
+                }))
+        });
+        let pools = self.pools();
+        let current_pool = self.vm.storage.as_ref().map(|s| s.pool.clone());
+        let location = if pools.is_empty() {
+            div()
+                .text_color(t.warn_text)
+                .child("This host has no active storage pool with a directory. Add one with virsh pool-define-as, or set the disk size to 0 on the next step.")
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(self.label("Storage pool"))
+                        .children(pools.into_iter().map(|p| {
+                            let on = current_pool.as_deref() == Some(p.pool.as_str());
+                            let name = p.pool.clone();
+                            self.chip(format!("pool-{}", p.pool), p.pool, on)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.pick_pool(name.clone(), cx)
+                                }))
+                        })),
+                )
+                .children(self.vm.disk_path().map(|path| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(self.label("Disk image"))
+                        .child(mono(path).text_color(t.text_body))
+                }))
+                .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(page_title("Name the virtual machine"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(self.label("Virtual machine name"))
+                    .child(self.input_box("vm-name", input)),
+            )
+            .children(hosts)
+            .child(location)
+    }
+
+    fn disk_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let gib = self.vm.disk_gib;
+        let step_button = |id: &'static str,
+                           glyph: &'static str,
+                           target: u64,
+                           cx: &mut Context<Self>| {
+            button(&t, glyph)
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .w(px(32.))
+                .px(px(0.))
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.set_disk_gib(target, cx)),
+                )
+        };
+        let step = if gib >= 128 { 16 } else { 4 };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(page_title("Specify disk capacity"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(self.label("Maximum disk size"))
+                    .child(step_button("disk-minus", "−", gib.saturating_sub(step), cx))
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .h(px(32.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .bg(t.bg_sunken)
+                            .border_1()
+                            .border_color(t.border_strong)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{gib} GiB")),
+                    )
+                    .child(step_button("disk-plus", "+", gib + step, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(self.label("Quick picks").text_size(text_xs()))
+                    .children([20u64, 40, 64, 128, 256].map(|v| {
+                        self.chip(format!("disk-preset-{v}"), format!("{v}"), v == gib)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.set_disk_gib(v, cx)
+                            }))
+                    })),
+            )
+            .child(
+                div()
+                    .text_color(t.text_muted)
+                    .child(format!(
+                        "Recommended size for {}: {} GiB.",
+                        self.vm.os.name, self.vm.os.disk_gib
+                    )),
+            )
+            .child(
+                div()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .rounded(px(10.))
+                    .bg(t.info_bg)
+                    .border_1()
+                    .border_color(t.info_border)
+                    .text_color(t.info_text)
+                    .line_height(px(19.))
+                    .child(format!(
+                        "Stored as one growable qcow2 file on a {} bus. It only takes the space the guest writes, and supports snapshots.",
+                        bus_label(&self.vm.disk_bus)
+                    )),
+            )
+    }
+
+    fn ready_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let vm = &self.vm;
+        let host = &self.hosts[self.host];
+        let disk = match vm.disk_path() {
+            Some(path) => format!("{} GiB {} · {}", vm.disk_gib, bus_label(&vm.disk_bus), path),
+            None => "None".into(),
+        };
+        let rows = vec![
+            ("Name", vm.name.trim().to_owned()),
+            ("Host", host.label.clone()),
+            ("Guest OS", vm.os.name.clone()),
+            ("Memory", mib_label(vm.memory_mib)),
+            ("Processors", vm.vcpus.to_string()),
+            (
+                "Firmware",
+                match (vm.firmware, vm.tpm) {
+                    (f, true) => format!("{f} · TPM 2.0"),
+                    (f, false) => f.to_string(),
+                },
+            ),
+            ("Hard disk", disk),
+            (
+                "CD/DVD",
+                vm.iso.clone().unwrap_or_else(|| "Empty drive".into()),
+            ),
+            ("Network", format!("{} · {}", vm.network, vm.nic_model)),
+            ("Console", "VNC, opens in the VM's tab".into()),
+        ];
+        let power_on = self.power_on;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(page_title("Ready to create the virtual machine"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(t.border)
+                    .children(rows.into_iter().enumerate().map(|(i, (k, v))| {
+                        div()
+                            .flex()
+                            .gap(px(12.))
+                            .px(px(14.))
+                            .py(px(7.))
+                            .when(i > 0, |d| d.border_t_1().border_color(t.border))
+                            .child(
+                                div()
+                                    .w(px(110.))
+                                    .flex_none()
+                                    .text_color(t.text_muted)
+                                    .child(k),
+                            )
+                            .child(div().flex_1().min_w_0().overflow_hidden().child(v))
+                    })),
+            )
+            .children(vm.warnings().into_iter().map(|w| {
+                div()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .rounded(px(10.))
+                    .bg(t.warn_bg)
+                    .border_1()
+                    .border_color(t.warn_border)
+                    .text_color(t.warn_text)
+                    .child(w)
+            }))
+            .child(
+                div()
+                    .id("power-on")
+                    .debug_selector(|| "power-on".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(28.))
+                    .child(checkbox(&t, power_on))
+                    .child("Power on this virtual machine after creation")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.set_power_on(!power_on, cx)
+                    })),
+            )
+    }
+
+    fn steps_list(&self) -> impl IntoElement {
+        let t = self.theme;
+        let current = STEPS.iter().position(|(s, _)| *s == self.step).unwrap_or(0);
+        div()
+            .w(px(210.))
+            .flex_none()
+            .px(px(12.))
+            .py(px(20.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .bg(t.panel)
+            .border_r_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .px(px(10.))
+                    .pb(px(14.))
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("New Virtual Machine"),
+            )
+            .children(STEPS.iter().enumerate().map(|(i, (_, label))| {
+                let done = i < current;
+                let here = i == current;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(6.))
+                    .when(here, |d| d.bg(t.selection).text_color(gpui::white()))
+                    .when(!here, |d| d.text_color(t.text_muted))
+                    .child(
+                        div()
+                            .size(px(20.))
+                            .flex_none()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(if done || here {
+                                t.accent
+                            } else {
+                                t.border_strong
+                            })
+                            .when(done, |d| d.bg(t.accent_strong).text_color(gpui::white()))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(11.))
+                            .child(if done {
+                                "✓".to_string()
+                            } else {
+                                (i + 1).to_string()
+                            }),
+                    )
+                    .child(*label)
+            }))
+    }
+}
+
+impl Render for NewVmWizard {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let page = match self.step {
+            WizardStep::Install => self.install_page(window, cx).into_any_element(),
+            WizardStep::Name => self.name_page(window, cx).into_any_element(),
+            WizardStep::Disk => self.disk_page(cx).into_any_element(),
+            WizardStep::Ready => self.ready_page(cx).into_any_element(),
+        };
+        let last = self.step == WizardStep::Ready;
+        div()
+            .size_full()
+            .font_family(UI_FONT)
+            .text_size(text_sm())
+            .text_color(t.text)
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(12.))
+                    .bg(t.surface)
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .child(self.steps_list())
+                            .child(div().flex_1().min_w_0().px(px(28.)).py(px(24.)).child(page)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(16.))
+                            .py(px(12.))
+                            .border_t_1()
+                            .border_color(t.border)
+                            .child(button(&t, "Help"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(8.))
+                                    .text_size(text_xs())
+                                    .text_color(t.warn_text)
+                                    .children(self.error.clone().map(|e| {
+                                        div().debug_selector(|| "wizard-error".into()).child(e)
+                                    })),
+                            )
+                            .when(self.step != WizardStep::Install, |d| {
+                                d.child(
+                                    button(&t, "Back")
+                                        .id("wizard-back")
+                                        .debug_selector(|| "wizard-back".into())
+                                        .on_click(
+                                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                this.back(cx)
+                                            }),
+                                        ),
+                                )
+                            })
+                            .child(if last {
+                                primary_button(&t, "Finish")
+                                    .id("wizard-finish")
+                                    .debug_selector(|| "wizard-finish".into())
+                                    .on_click(
+                                        cx.listener(|this, _: &ClickEvent, _, cx| this.finish(cx)),
+                                    )
+                            } else {
+                                primary_button(&t, "Next")
+                                    .id("wizard-next")
+                                    .debug_selector(|| "wizard-next".into())
+                                    .on_click(
+                                        cx.listener(|this, _: &ClickEvent, _, cx| this.next(cx)),
+                                    )
+                            })
+                            .child(
+                                button(&t, "Cancel")
+                                    .id("wizard-cancel")
+                                    .debug_selector(|| "wizard-cancel".into())
+                                    .on_click(
+                                        cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx)),
+                                    ),
+                            ),
+                    ),
+            )
+    }
+}
+
+fn page_title(title: &'static str) -> impl IntoElement {
+    div()
+        .text_size(px(18.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title)
+}
+
+/// "Microsoft Windows 11" reads as "Windows 11" on a chip.
+fn short_name(name: &str) -> String {
+    name.strip_prefix("Microsoft ").unwrap_or(name).to_owned()
+}
+
+fn mib_label(mib: u64) -> String {
+    if mib.is_multiple_of(1024) {
+        format!("{} GiB", mib / 1024)
+    } else {
+        format!("{mib} MiB")
+    }
+}
+
+fn bus_label(bus: &vo_model::DiskBus) -> String {
+    match bus {
+        vo_model::DiskBus::Virtio => "virtio".into(),
+        other => other.to_string(),
+    }
+}

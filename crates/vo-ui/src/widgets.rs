@@ -1,6 +1,8 @@
 //! Small building blocks shared by views.
 
-use gpui::{Div, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui::{
+    Div, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px,
+};
 
 use crate::theme::{MONO_FONT, Theme, text_caps};
 
@@ -68,4 +70,31 @@ pub fn kv_row(
                 .child(label.into()),
         )
         .child(div().flex_1().min_w_0().child(value))
+}
+
+/// A radio button's circle.
+pub fn radio(t: &Theme, checked: bool) -> impl IntoElement {
+    div()
+        .size(px(16.))
+        .flex_none()
+        .rounded_full()
+        .border_1()
+        .border_color(if checked { t.accent } else { t.border_strong })
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(checked, |d| {
+            d.child(div().size(px(8.)).rounded_full().bg(t.accent))
+        })
+}
+
+/// A checkbox's square.
+pub fn checkbox(t: &Theme, checked: bool) -> impl IntoElement {
+    div()
+        .size(px(16.))
+        .flex_none()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(if checked { t.accent } else { t.border_strong })
+        .when(checked, |d| d.bg(t.accent))
 }
