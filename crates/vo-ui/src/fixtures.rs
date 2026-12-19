@@ -66,6 +66,7 @@ pub fn modern_caps() -> FirmwareCaps {
         q35_machine: "pc-q35-10.1".into(),
         efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
         efi_vars_template: Some("/usr/share/edk2/x64/OVMF_VARS.4m.fd".into()),
+        kvm: true,
     }
 }
 

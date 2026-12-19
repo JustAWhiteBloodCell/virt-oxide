@@ -196,8 +196,13 @@ impl Hypervisor for LibvirtHypervisor {
     }
 
     fn domain_capabilities(&self) -> Result<String> {
+        // KVM's capabilities when the host has it, else emulation's (TCG).
         self.conn
             .domain_capabilities(None, Some("x86_64"), Some("q35"), Some("kvm"), 0)
+            .or_else(|_| {
+                self.conn
+                    .domain_capabilities(None, Some("x86_64"), Some("q35"), None, 0)
+            })
             .map_err(lv)
     }
 

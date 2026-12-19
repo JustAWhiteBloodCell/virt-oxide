@@ -218,7 +218,11 @@ impl NewVmWizard {
         vm.storage = keep_pool
             .and_then(|p| pools.iter().find(|s| s.pool == p).cloned())
             .or_else(|| pools.into_iter().next());
-        if let Some(net) = host.resources.networks.iter().find(|n| n.active)
+        if !host.resources.networks.iter().any(|n| n.active) {
+            // No virtual network to join: QEMU's user-mode networking still
+            // gets the guest online.
+            vm.network = vo_model::NetSource::User;
+        } else if let Some(net) = host.resources.networks.iter().find(|n| n.active)
             && !host
                 .resources
                 .networks

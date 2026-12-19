@@ -86,13 +86,16 @@ impl NewVm {
             nic_model: os.nic_model.clone(),
             extra_nics: Vec::new(),
             machine: caps.q35_machine.clone(),
-            domain_type: "kvm".into(),
+            domain_type: if caps.kvm { "kvm" } else { "qemu" }.into(),
         }
     }
 
     /// Things the user should know before creating the VM.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
+        if self.domain_type == "qemu" {
+            out.push("This host has no KVM, so the VM runs emulated and will be very slow.".into());
+        }
         match (self.os.firmware, self.firmware) {
             (Firmware::Uefi { .. }, Firmware::Bios) => out.push(format!(
                 "This host has no UEFI firmware (OVMF), so {} gets BIOS and may not install.",
@@ -270,7 +273,13 @@ impl NewVm {
             xml += "    <hyperv mode=\"custom\">\n      <relaxed state=\"on\"/>\n      <vapic state=\"on\"/>\n      <spinlocks state=\"on\" retries=\"8191\"/>\n    </hyperv>\n";
         }
         xml += "  </features>\n";
-        xml += "  <cpu mode=\"host-passthrough\"/>\n";
+        // The host's own CPU with KVM; under emulation (TCG) every feature
+        // QEMU can emulate, which modern guests (Windows 11) need.
+        xml += if self.domain_type == "kvm" {
+            "  <cpu mode=\"host-passthrough\" check=\"none\" migratable=\"on\"/>\n"
+        } else {
+            "  <cpu mode=\"maximum\" check=\"none\"/>\n"
+        };
         xml += &format!(
             "  <clock offset=\"{}\">\n    <timer name=\"rtc\" tickpolicy=\"catchup\"/>\n    <timer name=\"pit\" tickpolicy=\"delay\"/>\n    <timer name=\"hpet\" present=\"no\"/>\n",
             if windows { "localtime" } else { "utc" }

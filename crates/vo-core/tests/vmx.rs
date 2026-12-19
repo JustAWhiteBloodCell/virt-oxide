@@ -20,6 +20,7 @@ fn caps() -> FirmwareCaps {
         q35_machine: "pc-q35-10.1".into(),
         efi_code: None,
         efi_vars_template: None,
+        kvm: true,
     }
 }
 

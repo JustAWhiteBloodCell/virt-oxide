@@ -13,6 +13,7 @@ fn caps() -> FirmwareCaps {
         q35_machine: "pc-q35-10.1".into(),
         efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
         efi_vars_template: None,
+        kvm: true,
     }
 }
 
@@ -211,4 +212,24 @@ fn booting_an_existing_disk_image() {
     // No pool needed.
     vm.storage = None;
     assert_eq!(vm.validate(&[]), Ok(()));
+}
+
+#[test]
+fn a_host_without_kvm_gets_emulated_vms() {
+    let xml = include_str!("fixtures/domcaps-ubuntu-tcg.xml");
+    let caps = FirmwareCaps::from_domcaps_xml(xml).unwrap();
+    assert!(!caps.kvm);
+    assert!(caps.uefi);
+    let db = OsDb::builtin();
+    let vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps, &[]);
+    assert_eq!(vm.domain_type, "qemu");
+    let xml = vm.to_xml();
+    assert!(xml.starts_with("<domain type=\"qemu\""));
+    assert!(xml.contains("<cpu mode=\"maximum\""), "{xml}");
+    assert!(vm.warnings().iter().any(|w| w.contains("KVM")));
+    assert!(caps_with_kvm().kvm);
+}
+
+fn caps_with_kvm() -> FirmwareCaps {
+    FirmwareCaps::from_domcaps_xml(include_str!("fixtures/domcaps-arch-q35.xml")).unwrap()
 }

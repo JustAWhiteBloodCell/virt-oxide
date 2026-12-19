@@ -15,6 +15,9 @@ pub struct FirmwareCaps {
     pub efi_code: Option<String>,
     /// NVRAM template that will be copied for the guest.
     pub efi_vars_template: Option<String>,
+    /// Hardware acceleration (`<domain>kvm</domain>`). Without it new VMs
+    /// are `type='qemu'` (emulated, slow).
+    pub kvm: bool,
 }
 
 impl FirmwareCaps {
@@ -26,6 +29,7 @@ impl FirmwareCaps {
             q35_machine: "q35".into(),
             efi_code: None,
             efi_vars_template: None,
+            kvm: true,
         }
     }
 
@@ -78,6 +82,10 @@ impl FirmwareCaps {
                 .unwrap_or_else(|| "q35".into()),
             efi_code,
             efi_vars_template,
+            kvm: root
+                .get_child("domain")
+                .and_then(text)
+                .is_none_or(|d| d == "kvm"),
         })
     }
 }
