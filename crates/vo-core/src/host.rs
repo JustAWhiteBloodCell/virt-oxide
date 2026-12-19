@@ -52,6 +52,25 @@ pub enum HostCommand {
     Screenshot(String),
     /// Open the running VM's display; answered by [`HostEvent::Console`].
     OpenConsole(String),
+    /// List a VM's snapshots; answered by [`HostEvent::Snapshots`], as are
+    /// the three snapshot actions below.
+    FetchSnapshots(String),
+    TakeSnapshot {
+        name: String,
+        snapshot: String,
+        description: String,
+    },
+    /// Go back to a snapshot. Also answered with the restored definition.
+    RevertSnapshot {
+        name: String,
+        snapshot: String,
+    },
+    DeleteSnapshot {
+        name: String,
+        snapshot: String,
+        /// Delete its children too, rather than handing them to its parent.
+        children: bool,
+    },
 }
 
 impl HostCommand {
@@ -92,6 +111,10 @@ impl HostCommand {
             Self::Refresh | Self::FetchCaps | Self::FetchResources => None,
             Self::Screenshot(n) | Self::OpenConsole(n) => Some(n.clone()),
             Self::Define { xml, .. } => Domain::parse(xml).ok().map(|d| d.name().to_owned()),
+            Self::FetchSnapshots(n)
+            | Self::TakeSnapshot { name: n, .. }
+            | Self::RevertSnapshot { name: n, .. }
+            | Self::DeleteSnapshot { name: n, .. } => Some(n.clone()),
             Self::FetchXml(n)
             | Self::Start(n)
             | Self::Shutdown(n)
@@ -116,6 +139,10 @@ impl HostCommand {
             Self::Pause(_) => "pause",
             Self::Resume(_) => "resume",
             Self::Define { .. } => "save the settings of",
+            Self::FetchSnapshots(_) => "list the snapshots of",
+            Self::TakeSnapshot { .. } => "take a snapshot of",
+            Self::RevertSnapshot { .. } => "revert to a snapshot of",
+            Self::DeleteSnapshot { .. } => "delete a snapshot of",
         }
     }
 }
@@ -146,6 +173,13 @@ pub enum HostEvent {
     },
     /// Networks and storage pools; empty lists if the host could not say.
     Resources(HostResources),
+    /// A VM's snapshots, oldest first, and the one "You are here" hangs
+    /// off.
+    Snapshots {
+        name: String,
+        list: Vec<vo_libvirt::SnapshotInfo>,
+        current: Option<String>,
+    },
     /// The VM's display, ready for [`crate::console::Console::start`].
     Console {
         name: String,
@@ -372,6 +406,33 @@ where
                 (self.emit)(HostEvent::Resources(resources));
                 Ok(())
             }
+            HostCommand::FetchSnapshots(name) => self.snapshots(name),
+            HostCommand::TakeSnapshot {
+                name,
+                snapshot,
+                description,
+            } => hv
+                .create_snapshot(name, snapshot, description)
+                .and_then(|()| self.snapshots(name)),
+            HostCommand::RevertSnapshot { name, snapshot } => hv
+                .revert_snapshot(name, snapshot)
+                .and_then(|()| self.snapshots(name))
+                .and_then(|()| {
+                    let hv = self.hv.as_deref().expect("connected");
+                    let xml = hv.domain_xml(name)?;
+                    (self.emit)(HostEvent::Xml {
+                        name: name.clone(),
+                        xml,
+                    });
+                    Ok(())
+                }),
+            HostCommand::DeleteSnapshot {
+                name,
+                snapshot,
+                children,
+            } => hv
+                .delete_snapshot(name, snapshot, *children)
+                .and_then(|()| self.snapshots(name)),
             HostCommand::Define {
                 xml,
                 snapshot_first,
@@ -411,9 +472,23 @@ where
                 | HostCommand::FetchResources
                 | HostCommand::Screenshot(_)
                 | HostCommand::OpenConsole(_)
+                | HostCommand::FetchSnapshots(_)
         ) {
             self.refresh();
         }
+    }
+
+    /// Emits the VM's snapshot tree.
+    fn snapshots(&self, name: &str) -> Result<()> {
+        let hv = self.hv.as_deref().expect("connected");
+        let list = hv.snapshots(name)?;
+        let current = hv.current_snapshot(name)?;
+        (self.emit)(HostEvent::Snapshots {
+            name: name.to_owned(),
+            list,
+            current,
+        });
+        Ok(())
     }
 
     fn refresh(&mut self) {

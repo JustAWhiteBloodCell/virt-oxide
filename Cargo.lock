@@ -6593,6 +6593,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "image",
+ "libc",
  "tar",
  "vo-core",
  "vo-libvirt",

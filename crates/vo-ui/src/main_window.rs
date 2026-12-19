@@ -19,11 +19,13 @@ use vo_model::{Domain, PowerState};
 use crate::connect::{ConnectDialog, ConnectEvent, TestStatus};
 use crate::console::{ConsoleView, ConsoleViewEvent};
 use crate::settings::{SettingsDialog, SettingsEvent};
+use crate::snapshots::{SnapshotEvent, SnapshotManager};
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, caps_heading, dot, kv_row, mono};
 use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
 use crate::{
-    CloseTab, GrabConsole, NewVm, OpenSettings, Pause, PowerOff, PowerOn, SendCtrlAltDel, ShutDown,
+    CloseTab, GrabConsole, NewVm, OpenSettings, OpenSnapshots, Pause, PowerOff, PowerOn,
+    SendCtrlAltDel, ShutDown,
 };
 
 /// Where the main window sends commands for one host. In the app this is the
@@ -112,6 +114,8 @@ pub struct MainWindow {
     settings: Option<(usize, Entity<SettingsDialog>, Subscription)>,
     connect: Option<(Entity<ConnectDialog>, Subscription)>,
     wizard: Option<(Entity<NewVmWizard>, Subscription)>,
+    /// The open Snapshot Manager and the VM it shows.
+    snapshots: Option<(VmKey, Entity<SnapshotManager>, Subscription)>,
     /// Folders .ova disks were unpacked to, removed once their VM is
     /// defined (or failed to be).
     unpacked: HashMap<VmKey, String>,
@@ -130,6 +134,9 @@ pub struct MainWindow {
     /// Running VMs whose console closed or failed: not reopened by itself
     /// until the VM stops, or the user asks.
     console_off: HashSet<VmKey>,
+    /// VMs going back to a snapshot: libvirt restarts QEMU, so their
+    /// console drops and should reconnect rather than stay closed.
+    reverting: HashSet<VmKey>,
     /// Open VM tabs. Index 0 in the tab strip is always Home.
     tabs: Vec<VmTab>,
     /// `None` means Home.
@@ -150,6 +157,7 @@ impl MainWindow {
             settings: None,
             connect: None,
             wizard: None,
+            snapshots: None,
             unpacked: HashMap::new(),
             os_db: Arc::new(OsDb::builtin()),
             connector: None,
@@ -158,6 +166,7 @@ impl MainWindow {
             consoles: HashMap::new(),
             console_pending: HashSet::new(),
             console_off: HashSet::new(),
+            reverting: HashSet::new(),
             hosts,
             tabs: Vec::new(),
             active: None,
@@ -334,6 +343,68 @@ impl MainWindow {
         });
         self.settings = Some((host, dialog, sub));
         cx.notify();
+    }
+
+    /// Opens the Snapshot Manager for the active tab's VM (VMware's
+    /// Ctrl+M), on the Take Snapshot form with `take`.
+    pub fn open_snapshots(&mut self, take: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        let key = (self.tabs[i].host, self.tabs[i].name.clone());
+        let running = matches!(
+            self.vm_state(key.0, &key.1),
+            Some(PowerState::Running | PowerState::Paused)
+        );
+        let manager = cx.new(|cx| {
+            let mut m = SnapshotManager::new(&key.1, running, window, cx).with_local_time();
+            if take {
+                m.start_take(window, cx);
+            }
+            m
+        });
+        let k = key.clone();
+        let sub = cx.subscribe(&manager, move |this, _, ev: &SnapshotEvent, cx| {
+            let (host, name) = k.clone();
+            let cmd = match ev.clone() {
+                SnapshotEvent::Take {
+                    snapshot,
+                    description,
+                } => HostCommand::TakeSnapshot {
+                    name,
+                    snapshot,
+                    description,
+                },
+                SnapshotEvent::Revert(snapshot) => {
+                    this.reverting.insert((host, name.clone()));
+                    HostCommand::RevertSnapshot { name, snapshot }
+                }
+                SnapshotEvent::Delete { snapshot, children } => HostCommand::DeleteSnapshot {
+                    name,
+                    snapshot,
+                    children,
+                },
+                SnapshotEvent::Close => {
+                    this.snapshots = None;
+                    cx.notify();
+                    return;
+                }
+            };
+            this.send(host, cmd);
+        });
+        self.send(key.0, HostCommand::FetchSnapshots(key.1.clone()));
+        self.snapshots = Some((key, manager, sub));
+        cx.notify();
+    }
+
+    pub fn snapshot_manager(&self) -> Option<Entity<SnapshotManager>> {
+        self.snapshots.as_ref().map(|(_, m, _)| m.clone())
+    }
+
+    /// The open Snapshot Manager, if it shows `name` on `host`.
+    fn manager_for(&self, host: usize, name: &str) -> Option<Entity<SnapshotManager>> {
+        self.snapshots
+            .as_ref()
+            .filter(|((h, n), _, _)| *h == host && n == name)
+            .map(|(_, m, _)| m.clone())
     }
 
     /// The OS database the New VM wizard detects and picks from. The app
@@ -580,6 +651,10 @@ impl MainWindow {
         let k = key.clone();
         let sub = cx.subscribe(&view, move |this, _, ev: &ConsoleViewEvent, cx| {
             match ev {
+                ConsoleViewEvent::Closed(_) if this.reverting.remove(&k) => {
+                    this.consoles.remove(&k);
+                    this.sync_consoles(cx);
+                }
                 ConsoleViewEvent::Closed(reason) => {
                     this.consoles.remove(&k);
                     // Don't reopen by itself while the VM runs on. If the
@@ -665,9 +740,27 @@ impl MainWindow {
             HostEvent::Domains(vms) => {
                 node.status = HostStatus::Connected;
                 node.vms = vms;
+                if let Some(((h, n), m, _)) = &self.snapshots
+                    && *h == host
+                {
+                    let running = self.hosts[host].vms.iter().any(|v| {
+                        &v.name == n && matches!(v.state, PowerState::Running | PowerState::Paused)
+                    });
+                    m.update(cx, |m, cx| m.set_running(running, cx));
+                }
                 self.sync_consoles(cx);
             }
             HostEvent::Console { name, socket } => self.console_opened(host, name, socket, cx),
+            HostEvent::Snapshots {
+                name,
+                list,
+                current,
+            } => {
+                if let Some(m) = self.manager_for(host, &name) {
+                    let tree = vo_core::snapshots::SnapshotTree::new(list, current);
+                    m.update(cx, |m, cx| m.set_tree(tree, cx));
+                }
+            }
             HostEvent::Xml { name, xml } => {
                 if let Some(dir) = self.unpacked.remove(&(host, name.clone())) {
                     let _ = std::fs::remove_dir_all(dir);
@@ -707,6 +800,20 @@ impl MainWindow {
                     && matches!(tab.config, TabConfig::Loading)
                 {
                     tab.config = TabConfig::Failed(error.clone());
+                }
+                let snapshot_action = [
+                    HostCommand::FetchSnapshots(String::new()).verb(),
+                    "take a snapshot of",
+                    "revert to a snapshot of",
+                    "delete a snapshot of",
+                ]
+                .contains(&action);
+                if action == "revert to a snapshot of" {
+                    self.reverting.remove(&(host, name.clone()));
+                }
+                if snapshot_action && let Some(m) = self.manager_for(host, &name) {
+                    let msg = format!("Could not {action} {name}: {error}");
+                    m.update(cx, |m, cx| m.set_error(msg, cx));
                 }
                 self.notice = Some(format!("Could not {action} {name}: {error}"));
             }
@@ -902,6 +1009,18 @@ impl MainWindow {
                 .child(label)
         };
         let sep = || div().w(px(1.)).h(px(22.)).mx(px(6.)).bg(t.border_strong);
+        let has_vm = self.active.is_some();
+        let vm_tool = |id: &'static str, label: &'static str, take: bool| {
+            plain(label)
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .rounded(px(6.))
+                .when(!has_vm, |d| d.text_color(t.off))
+                .when(has_vm, |d| d.hover(|d| d.bg(t.border)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.open_snapshots(take, window, cx)
+                }))
+        };
         // Console and Summary are the two views of a running VM's tab.
         let view_toggle = self.active.and_then(|i| {
             let running = matches!(state, Some(PowerState::Running | PowerState::Paused));
@@ -943,8 +1062,8 @@ impl MainWindow {
             .child(shut_down)
             .child(power_off)
             .child(sep())
-            .child(plain("Snapshot"))
-            .child(plain("Snapshot manager"))
+            .child(vm_tool("tool-snapshot", "Snapshot", true))
+            .child(vm_tool("tool-snapshot-manager", "Snapshot manager", false))
             .child(sep())
             .children(view_toggle)
             .children(self.active_console().map(|_| {
@@ -1427,6 +1546,8 @@ impl MainWindow {
             (d.clone().into_any_element(), 920., 620.)
         } else if let Some((_, d, _)) = &self.settings {
             (d.clone().into_any_element(), 1000., 660.)
+        } else if let Some((_, d, _)) = &self.snapshots {
+            (d.clone().into_any_element(), 920., 600.)
         } else if let Some((d, _)) = &self.connect {
             (d.clone().into_any_element(), 720., 560.)
         } else {
@@ -1488,6 +1609,9 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::close_active))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .on_action(cx.listener(|this, _: &NewVm, _, cx| this.open_new_vm(cx)))
+            .on_action(cx.listener(|this, _: &OpenSnapshots, window, cx| {
+                this.open_snapshots(false, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &SendCtrlAltDel, _, cx| this.send_ctrl_alt_del(cx)))
             .on_action(cx.listener(|this, _: &GrabConsole, window, cx| {
                 if let Some(c) = this.active_console() {

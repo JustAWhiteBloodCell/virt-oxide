@@ -304,3 +304,35 @@ fn main_window_console() {
     });
     assert_snapshot!("main_window_console", image);
 }
+
+#[gpui::test]
+fn going_to_a_snapshot_reconnects_the_console(cx: &mut TestAppContext) {
+    let mut h = fixtures::local_system();
+    h.create_snapshot("win11-dev", "Clean install", "").unwrap();
+    cx.update(vo_ui::init_components);
+    let (view, cx) = window(h, cx);
+    open_console(&view, cx);
+    let first = view
+        .read_with(cx, |w, _| w.active_console())
+        .unwrap()
+        .entity_id();
+    view.update_in(cx, |w, window, cx| w.open_snapshots(false, window, cx));
+    wait_until(&view, cx, "the tree", |w, cx| {
+        w.snapshot_manager()
+            .is_some_and(|m| m.read(cx).tree().is_some())
+    });
+    let m = view.read_with(cx, |w, _| w.snapshot_manager()).unwrap();
+    m.update(cx, |m, cx| {
+        m.select(Some("Clean install".into()), cx);
+        m.ask_revert(cx);
+        m.confirm(cx);
+    });
+    wait_until(&view, cx, "a fresh console", |w, cx| {
+        w.active_console()
+            .is_some_and(|c| c.entity_id() != first && c.read(cx).has_picture())
+    });
+    assert_eq!(
+        view.read_with(cx, |w, _| w.notice().map(str::to_owned)),
+        None
+    );
+}

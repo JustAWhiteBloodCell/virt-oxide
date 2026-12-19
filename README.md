@@ -4,7 +4,7 @@ A libvirt manager in Rust that feels like VMware Workstation: library of hosts
 and VMs on the left, a tab per VM, and settings that do the plumbing for you
 (BIOS to UEFI, GPU passthrough, render nodes) instead of sending you to XML.
 
-Status: **Creation, in progress** (Daily driver done). Each host has its own worker thread
+Status: **Power features, in progress** (Daily driver and Creation done). Each host has its own worker thread
 that owns the libvirt connection, so the UI never blocks on libvirt. Opening a
 VM tab reads its real definition, the library follows power state live
 (libvirt lifecycle events, so `virsh` changes show up at once, with a slow
@@ -45,6 +45,17 @@ through libvirt (the VMware files are left alone). OVF appliances (`.ova`)
 work the same way: the appliance is unpacked to a cache folder, its disks are
 converted into the pool, and the unpacked copy is removed afterwards.
 
+The **Snapshot Manager** (toolbar, or Ctrl+M) draws a VM's snapshots as a
+tree with "You are here", like VMware's. Take a snapshot (a running VM's
+memory is saved too), go to any snapshot, or delete one (its data is merged
+into what came after it) or a whole branch. Going to or deleting a snapshot
+asks first. BIOS VMs get internal snapshots inside their qcow2 files; UEFI VMs,
+which QEMU can't snapshot internally, get external ones: `<disk>.<snapshot>.qcow2`
+overlays and a `.mem` file beside the disk, which libvirt 10 can revert and
+merge back. On libvirt 10.0, going to an external snapshot also puts an overlay
+next to an inserted ISO, so keep ISOs in a folder QEMU can write to, or eject
+them first.
+
 ## Build and run
 
 Needs Rust 1.100+ (pinned in `rust-toolchain.toml`) and, on Debian/Ubuntu:
@@ -71,6 +82,7 @@ setup (`~/.ssh/config`, ssh-agent, known_hosts).
 | Ctrl+N | New virtual machine |
 | Ctrl+B | Power on |
 | Ctrl+D | VM Settings |
+| Ctrl+M | Snapshot Manager |
 | Ctrl+E | Shut down (ACPI) |
 | Ctrl+Alt+E | Power off (pull the plug) |
 | Ctrl+Shift+P | Pause / resume |

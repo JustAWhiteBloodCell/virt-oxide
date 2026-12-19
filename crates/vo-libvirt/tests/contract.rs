@@ -62,9 +62,60 @@ fn contract(h: &mut dyn Hypervisor, prefix: &str) {
     assert!(h.list_domains().unwrap().iter().all(|d| d.name != name));
 }
 
+/// Snapshots form a tree: each new one hangs off the current one, revert
+/// moves "you are here", and deleting keeps or drops the children.
+fn snapshot_tree(h: &mut dyn Hypervisor, prefix: &str) {
+    let name = format!("{prefix}-snaps");
+    h.define_xml(&minimal(&name)).unwrap();
+    assert!(h.snapshots(&name).unwrap().is_empty());
+    assert!(h.current_snapshot(&name).unwrap().is_none());
+
+    h.start(&name).unwrap();
+    h.create_snapshot(&name, "a", "first one").unwrap();
+    h.destroy(&name).unwrap();
+    h.create_snapshot(&name, "b", "").unwrap();
+    let find = |h: &dyn Hypervisor, s: &str| {
+        h.snapshots(&name)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.name == s)
+            .unwrap_or_else(|| panic!("no snapshot {s}"))
+    };
+    let a = find(h, "a");
+    assert_eq!(a.description, "first one");
+    assert_eq!(a.parent, None);
+    assert_eq!(a.state, PowerState::Running);
+    let b = find(h, "b");
+    assert_eq!(b.parent.as_deref(), Some("a"));
+    assert_eq!(b.state, PowerState::ShutOff);
+    assert_eq!(h.current_snapshot(&name).unwrap().as_deref(), Some("b"));
+
+    // Going back to a running snapshot leaves the VM running.
+    h.revert_snapshot(&name, "a").unwrap();
+    assert_eq!(h.state(&name).unwrap(), PowerState::Running);
+    assert_eq!(h.current_snapshot(&name).unwrap().as_deref(), Some("a"));
+    h.create_snapshot(&name, "c", "").unwrap();
+    assert_eq!(find(h, "c").parent.as_deref(), Some("a"));
+    assert!(h.revert_snapshot(&name, "nope").is_err());
+
+    // Deleting a snapshot hands its children to its parent.
+    h.delete_snapshot(&name, "a", false).unwrap();
+    assert_eq!(find(h, "b").parent, None);
+    assert_eq!(find(h, "c").parent, None);
+    h.create_snapshot(&name, "d", "").unwrap();
+    assert_eq!(find(h, "d").parent.as_deref(), Some("c"));
+    // ...or takes them with it.
+    h.delete_snapshot(&name, "c", true).unwrap();
+    assert_eq!(h.snapshot_names(&name).unwrap(), ["b"]);
+
+    h.destroy(&name).ok();
+    h.undefine(&name).unwrap();
+}
+
 #[test]
 fn fake_hypervisor_meets_the_contract() {
     contract(&mut FakeHypervisor::new("fake:///"), "fake");
+    snapshot_tree(&mut FakeHypervisor::new("fake:///"), "fake");
     resources(
         &mut FakeHypervisor::new("fake:///")
             .with_network("default", true)
@@ -127,6 +178,7 @@ fn libvirt_test_driver_meets_the_contract() {
             .any(|d| d.name == "test" && d.state == PowerState::Running)
     );
     contract(&mut h, "real");
+    snapshot_tree(&mut h, "real");
     resources(&mut h);
 }
 

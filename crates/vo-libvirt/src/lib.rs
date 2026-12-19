@@ -67,6 +67,154 @@ pub struct PoolInfo {
     pub available: u64,
 }
 
+/// One snapshot of a VM, as the snapshot manager shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotInfo {
+    pub name: String,
+    pub description: String,
+    /// The snapshot this one was taken on top of; `None` for a root.
+    pub parent: Option<String>,
+    /// Seconds since the epoch.
+    pub created: i64,
+    /// What the VM was doing when it was taken, so what reverting gives.
+    pub state: PowerState,
+    /// Kept in overlay files next to the disks (UEFI VMs, whose NVRAM
+    /// QEMU can't snapshot internally) rather than inside the qcow2.
+    pub external: bool,
+}
+
+impl SnapshotInfo {
+    /// Reads `virDomainSnapshotGetXMLDesc` output.
+    pub fn from_xml(xml: &str) -> Result<Self> {
+        let root = xmltree::Element::parse(xml.as_bytes())
+            .map_err(|e| HypervisorError::InvalidXml(e.to_string()))?;
+        let text = |el: Option<&xmltree::Element>| {
+            el.and_then(|e| e.get_text())
+                .map(|t| t.trim().to_owned())
+                .unwrap_or_default()
+        };
+        let name = text(root.get_child("name"));
+        if name.is_empty() {
+            return Err(HypervisorError::InvalidXml(
+                "snapshot without a name".into(),
+            ));
+        }
+        let parent = root
+            .get_child("parent")
+            .map(|p| text(p.get_child("name")))
+            .filter(|p| !p.is_empty());
+        let state = match text(root.get_child("state")).as_str() {
+            "running" => PowerState::Running,
+            "paused" | "pmsuspended" => PowerState::Paused,
+            _ => PowerState::ShutOff,
+        };
+        let external_mem = root
+            .get_child("memory")
+            .and_then(|m| m.attributes.get("snapshot"))
+            .is_some_and(|v| v == "external");
+        let external_disk = root.get_child("disks").is_some_and(|d| {
+            d.children.iter().any(|c| {
+                c.as_element()
+                    .and_then(|e| e.attributes.get("snapshot"))
+                    .is_some_and(|v| v == "external")
+            })
+        });
+        Ok(Self {
+            name,
+            description: text(root.get_child("description")),
+            parent,
+            created: text(root.get_child("creationTime")).parse().unwrap_or(0),
+            state,
+            external: external_mem || external_disk,
+        })
+    }
+}
+
+/// `<domainsnapshot>` XML for an external snapshot of a VM whose live
+/// definition is `domain_xml`: each hard disk gets an overlay next to it,
+/// CD/DVD drives are left out, and a running VM's memory is saved to
+/// `<vm>.<snapshot>.mem` beside its first disk.
+pub fn external_snapshot_xml(
+    domain_xml: &str,
+    snapshot: &str,
+    description: &str,
+    running: bool,
+) -> Result<String> {
+    let domain = vo_model::Domain::parse(domain_xml)
+        .map_err(|e| HypervisorError::InvalidXml(e.to_string()))?;
+    let disks = domain.disks();
+    let mut out = format!(
+        "<domainsnapshot><name>{}</name><description>{}</description>",
+        esc(snapshot),
+        esc(description)
+    );
+    let dir = disks
+        .iter()
+        .filter(|d| d.device == vo_model::DiskDevice::Disk)
+        .find_map(|d| d.source.as_deref())
+        .and_then(|p| std::path::Path::new(p).parent())
+        .map(|p| p.display().to_string());
+    match (running, dir) {
+        (true, Some(dir)) => out.push_str(&format!(
+            "<memory snapshot='external' file='{}'/>",
+            esc(&format!(
+                "{dir}/{}.{}.mem",
+                domain.name(),
+                file_safe(snapshot)
+            ))
+        )),
+        (true, None) => {
+            return Err(HypervisorError::Libvirt(
+                "a running VM without disks has nowhere to keep a snapshot".into(),
+            ));
+        }
+        (false, _) => out.push_str("<memory snapshot='no'/>"),
+    }
+    out.push_str("<disks>");
+    for d in &disks {
+        match (&d.device, &d.source) {
+            (vo_model::DiskDevice::Disk, Some(src)) => {
+                // "win11.qcow2" gets "win11.<snapshot>.qcow2" beside it.
+                let path = std::path::Path::new(src);
+                let stem = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| domain.name().to_owned());
+                let overlay = path.with_file_name(format!("{stem}.{}.qcow2", file_safe(snapshot)));
+                out.push_str(&format!(
+                    "<disk name='{}' snapshot='external'><source file='{}'/></disk>",
+                    esc(&d.target),
+                    esc(&overlay.display().to_string())
+                ));
+            }
+            _ => out.push_str(&format!("<disk name='{}' snapshot='no'/>", esc(&d.target))),
+        }
+    }
+    out.push_str("</disks></domainsnapshot>");
+    Ok(out)
+}
+
+/// A snapshot name as part of a file name: letters, digits, `.`, `_` and
+/// `-` stay, anything else becomes `-`.
+fn file_safe(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\'', "&apos;")
+}
+
 /// Called from libvirt's event thread when something on the host changed.
 pub type Notify = Box<dyn Fn() + Send + Sync>;
 
@@ -96,8 +244,21 @@ pub trait Hypervisor: Send {
     fn domain_capabilities(&self) -> Result<String>;
     /// Takes a snapshot named `snapshot` of domain `name`.
     fn create_snapshot(&mut self, name: &str, snapshot: &str, description: &str) -> Result<()>;
+    /// The domain's snapshots, oldest first.
+    fn snapshots(&self, name: &str) -> Result<Vec<SnapshotInfo>>;
+    /// The snapshot the VM's current state descends from ("You are here"
+    /// hangs off it), if any.
+    fn current_snapshot(&self, name: &str) -> Result<Option<String>>;
+    /// Puts the VM back to `snapshot`: disks, and memory if it was taken
+    /// running. What happened since is lost.
+    fn revert_snapshot(&mut self, name: &str, snapshot: &str) -> Result<()>;
+    /// Deletes `snapshot`, merging its data into what came after. Its
+    /// children move up to its parent, or are deleted too with `children`.
+    fn delete_snapshot(&mut self, name: &str, snapshot: &str, children: bool) -> Result<()>;
     /// Names of the domain's snapshots, oldest first.
-    fn snapshot_names(&self, name: &str) -> Result<Vec<String>>;
+    fn snapshot_names(&self, name: &str) -> Result<Vec<String>> {
+        Ok(self.snapshots(name)?.into_iter().map(|s| s.name).collect())
+    }
     /// The running VM's first screen.
     fn screenshot(&self, name: &str) -> Result<Screenshot>;
     /// A socket to the running VM's first graphics device, already past its
@@ -141,7 +302,10 @@ pub trait Hypervisor: Send {
 pub struct FakeHypervisor {
     uri: String,
     domains: BTreeMap<String, (String, PowerState)>,
-    snapshots: BTreeMap<String, Vec<String>>,
+    /// Each domain's snapshots, oldest first, with the XML they saved.
+    snapshots: BTreeMap<String, Vec<(SnapshotInfo, String)>>,
+    current: BTreeMap<String, String>,
+    clock: i64,
     domcaps: Option<String>,
     screens: BTreeMap<String, Screenshot>,
     consoles: Arc<Mutex<BTreeMap<String, vo_vnc::fake::InputLog>>>,
@@ -302,6 +466,7 @@ impl Hypervisor for FakeHypervisor {
 
     fn undefine(&mut self, name: &str) -> Result<()> {
         self.snapshots.remove(name);
+        self.current.remove(name);
         self.domains
             .remove(name)
             .map(|_| ())
@@ -351,21 +516,93 @@ impl Hypervisor for FakeHypervisor {
         })
     }
 
-    fn create_snapshot(&mut self, name: &str, snapshot: &str, _description: &str) -> Result<()> {
-        self.get(name)?;
+    fn create_snapshot(&mut self, name: &str, snapshot: &str, description: &str) -> Result<()> {
+        let (xml, state) = self.get(name)?.clone();
         let list = self.snapshots.entry(name.to_owned()).or_default();
-        if list.iter().any(|s| s == snapshot) {
+        if list.iter().any(|(s, _)| s.name == snapshot) {
             return Err(HypervisorError::Libvirt(format!(
                 "snapshot {snapshot} already exists"
             )));
         }
-        list.push(snapshot.to_owned());
+        self.clock += 1;
+        let info = SnapshotInfo {
+            name: snapshot.to_owned(),
+            description: description.to_owned(),
+            parent: self.current.get(name).cloned(),
+            created: 1_766_000_000 + self.clock * 60,
+            state: match state {
+                PowerState::Running | PowerState::Paused => state,
+                _ => PowerState::ShutOff,
+            },
+            external: false,
+        };
+        list.push((info, xml));
+        self.current.insert(name.to_owned(), snapshot.to_owned());
         Ok(())
     }
 
-    fn snapshot_names(&self, name: &str) -> Result<Vec<String>> {
+    fn snapshots(&self, name: &str) -> Result<Vec<SnapshotInfo>> {
         self.get(name)?;
-        Ok(self.snapshots.get(name).cloned().unwrap_or_default())
+        Ok(self
+            .snapshots
+            .get(name)
+            .map(|l| l.iter().map(|(s, _)| s.clone()).collect())
+            .unwrap_or_default())
+    }
+
+    fn current_snapshot(&self, name: &str) -> Result<Option<String>> {
+        self.get(name)?;
+        Ok(self.current.get(name).cloned())
+    }
+
+    fn revert_snapshot(&mut self, name: &str, snapshot: &str) -> Result<()> {
+        self.get(name)?;
+        let (info, xml) = self
+            .snapshots
+            .get(name)
+            .and_then(|l| l.iter().find(|(s, _)| s.name == snapshot))
+            .cloned()
+            .ok_or_else(|| HypervisorError::Libvirt(format!("no snapshot named {snapshot}")))?;
+        // libvirt restarts QEMU to load a snapshot, so open consoles drop.
+        if self.state(name)? != PowerState::ShutOff {
+            self.destroy(name)?;
+        }
+        self.domains.get_mut(name).expect("checked above").0 = xml;
+        self.set_state(name, info.state)?;
+        self.current.insert(name.to_owned(), snapshot.to_owned());
+        Ok(())
+    }
+
+    fn delete_snapshot(&mut self, name: &str, snapshot: &str, children: bool) -> Result<()> {
+        self.get(name)?;
+        let list = self.snapshots.entry(name.to_owned()).or_default();
+        let parent = list
+            .iter()
+            .find(|(s, _)| s.name == snapshot)
+            .map(|(s, _)| s.parent.clone())
+            .ok_or_else(|| HypervisorError::Libvirt(format!("no snapshot named {snapshot}")))?;
+        let mut gone = vec![snapshot.to_owned()];
+        if children {
+            // Snapshots are kept oldest first, so descendants follow parents.
+            for (s, _) in list.iter() {
+                if s.parent.as_ref().is_some_and(|p| gone.contains(p)) {
+                    gone.push(s.name.clone());
+                }
+            }
+        }
+        list.retain(|(s, _)| !gone.contains(&s.name));
+        for (s, _) in list.iter_mut() {
+            if s.parent.as_deref() == Some(snapshot) {
+                s.parent = parent.clone();
+            }
+        }
+        if self.current.get(name).is_some_and(|c| gone.contains(c)) {
+            match parent {
+                Some(p) => self.current.insert(name.to_owned(), p),
+                None => self.current.remove(name),
+            };
+        }
+        Ok(())
     }
 
     fn screenshot(&self, name: &str) -> Result<Screenshot> {

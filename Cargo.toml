@@ -30,6 +30,7 @@ env_logger = "0.11"
 futures = "0.3"
 regex = "1"
 tar = { version = "0.4", default-features = false }
+libc = "0.2"
 
 # Test binaries link all of GPUI and gpui-component; full debug info makes
 # each one hundreds of MB and filled CI's disk. Keep line tables for our own

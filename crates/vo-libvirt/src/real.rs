@@ -11,7 +11,7 @@ use virt::stream::Stream;
 use vo_model::PowerState;
 
 use crate::tunnel::{self, SshTarget, TunnelError};
-use crate::{DomainInfo, Hypervisor, HypervisorError, Result, Screenshot};
+use crate::{DomainInfo, Hypervisor, HypervisorError, Result, Screenshot, SnapshotInfo};
 use crate::{NetworkInfo, Notify, PoolInfo};
 
 pub struct LibvirtHypervisor {
@@ -207,15 +207,81 @@ impl Hypervisor for LibvirtHypervisor {
     }
 
     fn create_snapshot(&mut self, name: &str, snapshot: &str, description: &str) -> Result<()> {
-        let xml = format!(
+        let dom = self.lookup(name)?;
+        // Internal snapshots live inside the qcow2 files, like VMware's.
+        // QEMU can't take them of UEFI VMs (the NVRAM is a raw pflash) or
+        // raw disks, so those get external overlays instead.
+        let internal = format!(
             "<domainsnapshot><name>{}</name><description>{}</description></domainsnapshot>",
             xml_escape(snapshot),
             xml_escape(description)
         );
-        self.lookup(name)?
-            .create_snapshot_xml(&xml, 0)
+        let live = dom.xml_desc(0).map_err(lv)?;
+        let pflash = live.contains("type='pflash'") || live.contains("type=\"pflash\"");
+        let first = if pflash {
+            HypervisorError::Libvirt("internal snapshots of UEFI VMs are not supported".into())
+        } else {
+            match dom.create_snapshot_xml(&internal, 0) {
+                Ok(_) => return Ok(()),
+                Err(e) => lv(e),
+            }
+        };
+        let running = matches!(power_state(&dom)?, PowerState::Running | PowerState::Paused);
+        let external = crate::external_snapshot_xml(&live, snapshot, description, running)
+            .map_err(|_| first.clone())?;
+        dom.create_snapshot_xml(&external, 0)
             .map(|_| ())
-            .map_err(lv)
+            .map_err(|e| match first {
+                HypervisorError::Libvirt(f) => {
+                    HypervisorError::Libvirt(format!("{f}; external snapshot: {}", e.message()))
+                }
+                other => other,
+            })
+    }
+
+    fn snapshots(&self, name: &str) -> Result<Vec<SnapshotInfo>> {
+        let dom = self.lookup(name)?;
+        let mut out = dom
+            .list_all_snapshots(0)
+            .map_err(lv)?
+            .iter()
+            .map(|s| SnapshotInfo::from_xml(&s.xml_desc(0).map_err(lv)?))
+            .collect::<Result<Vec<_>>>()?;
+        out.sort_by(|a, b| (a.created, &a.name).cmp(&(b.created, &b.name)));
+        Ok(out)
+    }
+
+    fn current_snapshot(&self, name: &str) -> Result<Option<String>> {
+        let dom = self.lookup(name)?;
+        // libvirt reports "no current snapshot" as an error.
+        if dom.num_snapshots(0).map_err(lv)? == 0 {
+            return Ok(None);
+        }
+        Ok(dom.current_snapshot(0).and_then(|s| s.name()).ok())
+    }
+
+    fn revert_snapshot(&mut self, name: &str, snapshot: &str) -> Result<()> {
+        let dom = self.lookup(name)?;
+        let snap = VirtDomain::lookup_snapshot_by_name(&dom, snapshot, 0).map_err(lv)?;
+        snap.revert(0).map_err(lv)
+    }
+
+    fn delete_snapshot(&mut self, name: &str, snapshot: &str, children: bool) -> Result<()> {
+        let dom = self.lookup(name)?;
+        let snap = VirtDomain::lookup_snapshot_by_name(&dom, snapshot, 0).map_err(lv)?;
+        if children {
+            // libvirt can't delete external snapshots with DELETE_CHILDREN,
+            // so go one at a time, deepest first.
+            let all = self.snapshots(name)?;
+            let mut order = Vec::new();
+            descendants_deepest_first(&all, snapshot, &mut order);
+            for child in order {
+                VirtDomain::lookup_snapshot_by_name(&dom, &child, 0)
+                    .and_then(|s| s.delete(0))
+                    .map_err(lv)?;
+            }
+        }
+        snap.delete(0).map_err(lv)
     }
 
     fn screenshot(&self, name: &str) -> Result<Screenshot> {
@@ -440,23 +506,12 @@ impl Hypervisor for LibvirtHypervisor {
         }
         true
     }
+}
 
-    fn snapshot_names(&self, name: &str) -> Result<Vec<String>> {
-        let dom = self.lookup(name)?;
-        let snaps = dom.list_all_snapshots(0).map_err(lv)?;
-        let mut out = Vec::new();
-        for s in snaps {
-            let xml = s.xml_desc(0).map_err(lv)?;
-            let created = xml
-                .split("<creationTime>")
-                .nth(1)
-                .and_then(|r| r.split('<').next())
-                .and_then(|t| t.trim().parse::<i64>().ok())
-                .unwrap_or(0);
-            out.push((created, s.name().map_err(lv)?));
-        }
-        out.sort();
-        Ok(out.into_iter().map(|(_, n)| n).collect())
+fn descendants_deepest_first(all: &[SnapshotInfo], parent: &str, out: &mut Vec<String>) {
+    for s in all.iter().filter(|s| s.parent.as_deref() == Some(parent)) {
+        descendants_deepest_first(all, &s.name, out);
+        out.push(s.name.clone());
     }
 }
 

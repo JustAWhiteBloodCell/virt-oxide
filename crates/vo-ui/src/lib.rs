@@ -7,6 +7,7 @@ pub mod console;
 pub mod fixtures;
 pub mod main_window;
 pub mod settings;
+pub mod snapshots;
 pub mod theme;
 pub mod widgets;
 pub mod wizard;
@@ -24,7 +25,8 @@ actions!(
         PowerOff,
         Pause,
         GrabConsole,
-        SendCtrlAltDel
+        SendCtrlAltDel,
+        OpenSnapshots
     ]
 );
 
@@ -53,6 +55,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-alt-e", PowerOff, ctx),
         KeyBinding::new("ctrl-shift-p", Pause, ctx),
         KeyBinding::new("ctrl-g", GrabConsole, ctx),
+        KeyBinding::new("ctrl-m", OpenSnapshots, ctx),
         // Ctrl+Alt already took input back from the guest by now.
         KeyBinding::new("ctrl-alt-insert", SendCtrlAltDel, Some("MainWindow")),
     ]);

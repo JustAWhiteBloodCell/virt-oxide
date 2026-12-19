@@ -91,3 +91,54 @@ pub fn local_resources() -> vo_core::host::HostResources {
         }],
     }
 }
+
+/// win11-dev's snapshots as the Snapshot Manager mockup shows them: a
+/// chain from a clean install, a branch for GPU testing, and "You are here"
+/// after the snapshot Settings took before switching to UEFI.
+pub fn win11_snapshots() -> vo_core::snapshots::SnapshotTree {
+    use vo_libvirt::SnapshotInfo;
+    let snap = |name: &str, parent: Option<&str>, day: i64, state, description: &str| {
+        SnapshotInfo {
+            name: name.into(),
+            description: description.into(),
+            parent: parent.map(Into::into),
+            // 1 Dec 2026 10:00 UTC, plus `day` days.
+            created: 1_796_119_200 + day * 86_400,
+            state,
+            external: true,
+        }
+    };
+    vo_core::snapshots::SnapshotTree::new(
+        vec![
+            snap(
+                "Clean install",
+                None,
+                0,
+                PowerState::ShutOff,
+                "Windows 11 24H2, local account, no updates",
+            ),
+            snap(
+                "Drivers installed",
+                Some("Clean install"),
+                1,
+                PowerState::ShutOff,
+                "virtio-win 0.1.266, guest agent, SPICE tools",
+            ),
+            snap(
+                "Testing GPU",
+                Some("Drivers installed"),
+                3,
+                PowerState::Running,
+                "RX 7800 XT passed through, Adrenalin 25.12",
+            ),
+            snap(
+                "before-uefi-switch",
+                Some("Drivers installed"),
+                6,
+                PowerState::ShutOff,
+                "Taken by virt-oxide before changing settings",
+            ),
+        ],
+        Some("before-uefi-switch".into()),
+    )
+}

@@ -10,7 +10,7 @@ repository.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui-component.workspace = true
-tar.workspace = true
+libc.workspace = true
 vo-model.workspace = true
 vo-core = { workspace = true, default-features = false }
 vo-libvirt = { workspace = true, default-features = false }

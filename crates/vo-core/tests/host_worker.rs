@@ -173,8 +173,17 @@ fn polling_picks_up_changes_made_outside_virt_oxide() {
         fn create_snapshot(&mut self, n: &str, s: &str, d: &str) -> vo_libvirt::Result<()> {
             self.0.lock().unwrap().create_snapshot(n, s, d)
         }
-        fn snapshot_names(&self, n: &str) -> vo_libvirt::Result<Vec<String>> {
-            self.0.lock().unwrap().snapshot_names(n)
+        fn snapshots(&self, n: &str) -> vo_libvirt::Result<Vec<vo_libvirt::SnapshotInfo>> {
+            self.0.lock().unwrap().snapshots(n)
+        }
+        fn current_snapshot(&self, n: &str) -> vo_libvirt::Result<Option<String>> {
+            self.0.lock().unwrap().current_snapshot(n)
+        }
+        fn revert_snapshot(&mut self, n: &str, s: &str) -> vo_libvirt::Result<()> {
+            self.0.lock().unwrap().revert_snapshot(n, s)
+        }
+        fn delete_snapshot(&mut self, n: &str, s: &str, c: bool) -> vo_libvirt::Result<()> {
+            self.0.lock().unwrap().delete_snapshot(n, s, c)
         }
         fn screenshot(&self, n: &str) -> vo_libvirt::Result<vo_libvirt::Screenshot> {
             self.0.lock().unwrap().screenshot(n)
@@ -378,8 +387,17 @@ fn define_takes_the_requested_snapshot_first_with_a_unique_name() {
         fn create_snapshot(&mut self, n: &str, s: &str, d: &str) -> vo_libvirt::Result<()> {
             self.0.lock().unwrap().create_snapshot(n, s, d)
         }
-        fn snapshot_names(&self, n: &str) -> vo_libvirt::Result<Vec<String>> {
-            self.0.lock().unwrap().snapshot_names(n)
+        fn snapshots(&self, n: &str) -> vo_libvirt::Result<Vec<vo_libvirt::SnapshotInfo>> {
+            self.0.lock().unwrap().snapshots(n)
+        }
+        fn current_snapshot(&self, n: &str) -> vo_libvirt::Result<Option<String>> {
+            self.0.lock().unwrap().current_snapshot(n)
+        }
+        fn revert_snapshot(&mut self, n: &str, s: &str) -> vo_libvirt::Result<()> {
+            self.0.lock().unwrap().revert_snapshot(n, s)
+        }
+        fn delete_snapshot(&mut self, n: &str, s: &str, c: bool) -> vo_libvirt::Result<()> {
+            self.0.lock().unwrap().delete_snapshot(n, s, c)
         }
         fn screenshot(&self, n: &str) -> vo_libvirt::Result<vo_libvirt::Screenshot> {
             self.0.lock().unwrap().screenshot(n)
@@ -619,8 +637,17 @@ impl Hypervisor for Proxy {
     fn create_snapshot(&mut self, n: &str, s: &str, d: &str) -> vo_libvirt::Result<()> {
         self.0.lock().unwrap().create_snapshot(n, s, d)
     }
-    fn snapshot_names(&self, n: &str) -> vo_libvirt::Result<Vec<String>> {
-        self.0.lock().unwrap().snapshot_names(n)
+    fn snapshots(&self, n: &str) -> vo_libvirt::Result<Vec<vo_libvirt::SnapshotInfo>> {
+        self.0.lock().unwrap().snapshots(n)
+    }
+    fn current_snapshot(&self, n: &str) -> vo_libvirt::Result<Option<String>> {
+        self.0.lock().unwrap().current_snapshot(n)
+    }
+    fn revert_snapshot(&mut self, n: &str, s: &str) -> vo_libvirt::Result<()> {
+        self.0.lock().unwrap().revert_snapshot(n, s)
+    }
+    fn delete_snapshot(&mut self, n: &str, s: &str, c: bool) -> vo_libvirt::Result<()> {
+        self.0.lock().unwrap().delete_snapshot(n, s, c)
     }
     fn screenshot(&self, n: &str) -> vo_libvirt::Result<vo_libvirt::Screenshot> {
         self.0.lock().unwrap().screenshot(n)
@@ -700,4 +727,86 @@ fn dropping_the_handle_stops_a_watching_worker() {
             Err(mpsc::RecvTimeoutError::Timeout) => panic!("worker thread kept running"),
         }
     }
+}
+
+#[test]
+fn snapshot_commands_answer_with_the_tree() {
+    let (w, rx) = spawn(fake());
+    next(&rx);
+    next(&rx);
+    let win = || "win11-dev".to_owned();
+    w.send(HostCommand::FetchSnapshots(win()));
+    assert_eq!(
+        next(&rx),
+        HostEvent::Snapshots {
+            name: win(),
+            list: vec![],
+            current: None
+        }
+    );
+
+    w.send(HostCommand::TakeSnapshot {
+        name: win(),
+        snapshot: "Clean install".into(),
+        description: "fresh".into(),
+    });
+    let HostEvent::Snapshots { list, current, .. } = next(&rx) else {
+        panic!("expected the tree")
+    };
+    assert_eq!(list[0].name, "Clean install");
+    assert_eq!(list[0].description, "fresh");
+    assert_eq!(current.as_deref(), Some("Clean install"));
+
+    w.send(HostCommand::PowerOff(win()));
+    assert!(matches!(next(&rx), HostEvent::Domains(_)));
+    w.send(HostCommand::TakeSnapshot {
+        name: win(),
+        snapshot: "Powered off".into(),
+        description: String::new(),
+    });
+    let HostEvent::Snapshots { list, .. } = next(&rx) else {
+        panic!("expected the tree")
+    };
+    assert_eq!(list[1].parent.as_deref(), Some("Clean install"));
+
+    // Reverting changes the tree's "here", the definition and the state.
+    w.send(HostCommand::RevertSnapshot {
+        name: win(),
+        snapshot: "Clean install".into(),
+    });
+    let HostEvent::Snapshots { current, .. } = next(&rx) else {
+        panic!("expected the tree")
+    };
+    assert_eq!(current.as_deref(), Some("Clean install"));
+    assert!(matches!(next(&rx), HostEvent::Xml { name, .. } if name == "win11-dev"));
+    let HostEvent::Domains(d) = next(&rx) else {
+        panic!("expected domains")
+    };
+    assert_eq!(d[1].state, PowerState::Running);
+
+    w.send(HostCommand::DeleteSnapshot {
+        name: win(),
+        snapshot: "Clean install".into(),
+        children: true,
+    });
+    assert_eq!(
+        next(&rx),
+        HostEvent::Snapshots {
+            name: win(),
+            list: vec![],
+            current: None
+        }
+    );
+
+    w.send(HostCommand::RevertSnapshot {
+        name: win(),
+        snapshot: "nope".into(),
+    });
+    let HostEvent::Failed { name, action, .. } = next(&rx) else {
+        panic!("expected a failure")
+    };
+    assert_eq!(
+        (name.as_str(), action),
+        ("win11-dev", "revert to a snapshot of")
+    );
 }
