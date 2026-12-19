@@ -1,7 +1,7 @@
 //! The Library sidebar: hosts and the VMs on them.
 
 use vo_libvirt::{Hypervisor, HypervisorError};
-use vo_model::{Domain, PowerState};
+use vo_model::PowerState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostKind {
@@ -34,8 +34,25 @@ impl HostKind {
     }
 }
 
+/// What the Library calls a host given only its URI: "This computer" for
+/// local QEMU, the host name for remote ones.
+pub fn host_label_for_uri(uri: &str) -> String {
+    if uri == "qemu:///system" || uri == "qemu:///session" {
+        return "This computer".to_owned();
+    }
+    match uri.split_once("://") {
+        Some((_, rest)) if !rest.starts_with('/') => {
+            let authority = rest.split(['/', '?']).next().unwrap_or(rest);
+            let host = authority.rsplit('@').next().unwrap_or(authority);
+            host.split(':').next().unwrap_or(host).to_owned()
+        }
+        _ => uri.to_owned(),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostStatus {
+    Connecting,
     Connected,
     Offline,
 }
@@ -62,26 +79,20 @@ impl HostNode {
         kind: HostKind,
         h: &dyn Hypervisor,
     ) -> Result<Self, HypervisorError> {
-        let mut vms = Vec::new();
-        for info in h.list_domains()? {
-            let gpu = h
-                .domain_xml(&info.name)
-                .ok()
-                .and_then(|xml| Domain::parse(&xml).ok())
-                .is_some_and(|d| !d.pci_hostdevs().is_empty());
-            vms.push(VmNode {
-                name: info.name,
-                state: info.state,
-                gpu,
-            });
-        }
-        vms.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(Self {
             label: label.to_owned(),
             kind,
             status: HostStatus::Connected,
-            vms,
+            vms: crate::host::list_vms(h, &mut Default::default())?,
         })
+    }
+
+    /// A host whose worker is still opening the connection.
+    pub fn connecting(label: &str, kind: HostKind) -> Self {
+        Self {
+            status: HostStatus::Connecting,
+            ..Self::offline(label, kind)
+        }
     }
 
     pub fn offline(label: &str, kind: HostKind) -> Self {

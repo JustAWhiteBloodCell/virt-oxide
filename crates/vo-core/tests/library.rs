@@ -38,3 +38,16 @@ fn host_kind_labels_match_the_mockup() {
         HostKind::Ssh
     );
 }
+
+#[test]
+fn host_labels_are_short_like_the_mockup() {
+    use vo_core::library::host_label_for_uri as l;
+    assert_eq!(l("qemu:///system"), "This computer");
+    assert_eq!(l("qemu:///session"), "This computer");
+    assert_eq!(l("qemu+ssh://will@homelab.lan/system"), "homelab.lan");
+    assert_eq!(
+        l("qemu+ssh://root@10.0.0.5:2222/system?keyfile=/k"),
+        "10.0.0.5"
+    );
+    assert_eq!(l("test:///default"), "test:///default");
+}

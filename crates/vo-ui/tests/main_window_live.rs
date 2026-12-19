@@ -1,0 +1,295 @@
+//! The main window driven by host events: live XML, live state, power
+//! actions and errors.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use vo_core::host::{HostCommand, HostEvent};
+use vo_core::library::{HostKind, HostNode, HostStatus, VmNode};
+use vo_libvirt::{Hypervisor, HypervisorError};
+use vo_model::PowerState;
+use vo_snap::{SnapContext, assert_snapshot};
+use vo_ui::main_window::{HostLink, MainWindow};
+use vo_ui::{fixtures, theme::UI_FONT};
+
+#[derive(Clone, Default)]
+struct Recorder(Rc<RefCell<Vec<HostCommand>>>);
+
+impl Recorder {
+    fn take(&self) -> Vec<HostCommand> {
+        std::mem::take(&mut self.0.borrow_mut())
+    }
+}
+
+impl HostLink for Recorder {
+    fn send(&self, cmd: HostCommand) {
+        self.0.borrow_mut().push(cmd);
+    }
+}
+
+fn window(cx: &mut TestAppContext) -> (Entity<MainWindow>, &mut VisualTestContext, Recorder) {
+    cx.update(vo_ui::bind_keys);
+    let sent = Recorder::default();
+    let link = sent.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(0, Rc::new(link));
+        w
+    });
+    cx.update(|window, cx| {
+        let focus = view.read(cx).focus_handle();
+        window.focus(&focus, cx);
+    });
+    (view, cx, sent)
+}
+
+fn open_arch(view: &Entity<MainWindow>, cx: &mut VisualTestContext) {
+    view.update(cx, |w, cx| {
+        w.request_open(0, "arch-gpu", cx);
+        w.apply(
+            0,
+            HostEvent::Xml {
+                name: "arch-gpu".into(),
+                xml: fixtures::ARCH_GPU_XML.into(),
+            },
+            cx,
+        );
+    });
+}
+
+#[gpui::test]
+fn ctrl_b_powers_on_the_selected_vm(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx);
+    sent.take();
+    cx.simulate_keystrokes("ctrl-b");
+    assert_eq!(sent.take(), vec![HostCommand::Start("arch-gpu".into())]);
+    // Shutting down a VM that is off does nothing.
+    cx.simulate_keystrokes("ctrl-e");
+    assert_eq!(sent.take(), vec![]);
+}
+
+#[gpui::test]
+fn ctrl_e_shuts_down_and_ctrl_shift_p_pauses_then_resumes(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| w.open_vm("win11-dev", fixtures::WIN11_XML, cx));
+    cx.simulate_keystrokes("ctrl-e");
+    cx.simulate_keystrokes("ctrl-shift-p");
+    assert_eq!(
+        sent.take(),
+        vec![
+            HostCommand::Shutdown("win11-dev".into()),
+            HostCommand::Pause("win11-dev".into())
+        ]
+    );
+    let mut vms = view.read_with(cx, |w, _| w.hosts()[0].vms.clone());
+    vms.iter_mut()
+        .find(|v| v.name == "win11-dev")
+        .unwrap()
+        .state = PowerState::Paused;
+    view.update(cx, |w, cx| w.apply(0, HostEvent::Domains(vms), cx));
+    cx.simulate_keystrokes("ctrl-shift-p");
+    assert_eq!(sent.take(), vec![HostCommand::Resume("win11-dev".into())]);
+}
+
+#[gpui::test]
+fn toolbar_and_summary_link_send_power_actions(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx);
+    sent.take();
+    cx.run_until_parked();
+    let link = cx
+        .debug_bounds("summary-primary")
+        .expect("primary link drawn");
+    cx.simulate_click(link.center(), Modifiers::none());
+    let tool = cx.debug_bounds("tool-power-on").expect("toolbar drawn");
+    cx.simulate_click(tool.center(), Modifiers::none());
+    // Greyed out while the VM is off.
+    let off = cx.debug_bounds("tool-power-off").expect("toolbar drawn");
+    cx.simulate_click(off.center(), Modifiers::none());
+    assert_eq!(
+        sent.take(),
+        vec![
+            HostCommand::Start("arch-gpu".into()),
+            HostCommand::Start("arch-gpu".into())
+        ]
+    );
+}
+
+#[gpui::test]
+fn domains_event_updates_library_and_tab_state(cx: &mut TestAppContext) {
+    let (view, cx, _sent) = window(cx);
+    open_arch(&view, cx);
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Domains(vec![VmNode {
+                name: "arch-gpu".into(),
+                state: PowerState::Running,
+                gpu: true,
+            }]),
+            cx,
+        )
+    });
+    view.read_with(cx, |w, _| {
+        assert_eq!(w.hosts()[0].vms.len(), 1);
+        assert_eq!(w.hosts()[0].vms[0].state, PowerState::Running);
+    });
+}
+
+#[gpui::test]
+fn failures_show_in_the_status_bar(cx: &mut TestAppContext) {
+    let (view, cx, _sent) = window(cx);
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Failed {
+                name: "arch-gpu".into(),
+                action: "power on",
+                error:
+                    "libvirt: Requested operation is not valid: PCI device 0000:03:00.0 is in use"
+                        .into(),
+            },
+            cx,
+        );
+        w.apply(
+            2,
+            HostEvent::Disconnected("libvirt: Cannot recv data: Connection reset by peer".into()),
+            cx,
+        );
+    });
+    view.read_with(cx, |w, _| {
+        assert_eq!(w.hosts()[2].status, HostStatus::Offline);
+        assert!(w.hosts()[2].vms.is_empty());
+        assert_eq!(
+            w.notice(),
+            Some("homelab: libvirt: Cannot recv data: Connection reset by peer")
+        );
+    });
+}
+
+/// End to end through a real worker thread over the fake hypervisor.
+#[gpui::test]
+fn worker_thread_feeds_the_window(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut w = MainWindow::new(
+            vec![HostNode::connecting("This computer", HostKind::System)],
+            cx,
+        );
+        w.attach_worker(
+            0,
+            || Ok(Box::new(fixtures::local_system()) as Box<dyn Hypervisor>),
+            None,
+            cx,
+        );
+        w
+    });
+    let wait_for = |cx: &mut VisualTestContext, what: &str, f: &dyn Fn(&MainWindow) -> bool| {
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if view.read_with(cx, |w, _| f(w)) {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "timed out waiting for {what}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_for(cx, "domains", &|w| w.hosts()[0].vms.len() == 4);
+    assert_eq!(
+        view.read_with(cx, |w, _| w.hosts()[0].status),
+        HostStatus::Connected
+    );
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    cx.run_until_parked();
+    wait_for(cx, "xml", &|w| w.summary_loaded());
+    view.update(cx, |w, cx| w.power(vo_ui::main_window::Power::On, cx));
+    wait_for(cx, "power on", &|w| {
+        w.hosts()[0]
+            .vms
+            .iter()
+            .any(|v| v.name == "arch-gpu" && v.state == PowerState::Running)
+    });
+}
+
+#[gpui::test]
+fn unreachable_host_goes_offline(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut w = MainWindow::new(vec![HostNode::connecting("nas-box", HostKind::Ssh)], cx);
+        w.attach_worker(
+            0,
+            || {
+                Err(HypervisorError::Libvirt(
+                    "Cannot recv data: ssh: connect to host nas-box port 22: No route to host"
+                        .into(),
+                ))
+            },
+            None,
+            cx,
+        );
+        w
+    });
+    let start = Instant::now();
+    while view.read_with(cx, |w, _| w.hosts()[0].status) != HostStatus::Offline {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+}
+
+fn snap() -> SnapContext {
+    SnapContext::new(vo_ui::assets::fonts(), UI_FONT)
+}
+
+/// A VM tab whose XML is still on its way from a slow remote host.
+#[test]
+fn main_window_tab_loading() {
+    let mut s = snap();
+    let image = s.render_view(size(px(1280.), px(800.)), |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(2, Rc::new(Recorder::default()));
+        w.request_open(2, "truenas", cx);
+        w
+    });
+    assert_snapshot!("main_window_tab_loading", image);
+}
+
+/// Power on failed; the host told us why.
+#[test]
+fn main_window_power_on_failed() {
+    let mut s = snap();
+    let image = s.render_view(size(px(1280.), px(800.)), |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("arch-gpu", fixtures::ARCH_GPU_XML, cx);
+        w.apply(
+            0,
+            HostEvent::Failed {
+                name: "arch-gpu".into(),
+                action: "power on",
+                error: "PCI device 0000:03:00.0 is in use by driver amdgpu".into(),
+            },
+            cx,
+        );
+        w
+    });
+    assert_snapshot!("main_window_power_on_failed", image);
+}
+
+/// The running Windows VM: Power on greyed, Pause and Shut down live.
+#[test]
+fn main_window_win11_running() {
+    let mut s = snap();
+    let image = s.render_view(size(px(1280.), px(800.)), |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("win11-dev", fixtures::WIN11_XML, cx);
+        w
+    });
+    assert_snapshot!("main_window_win11_running", image);
+}

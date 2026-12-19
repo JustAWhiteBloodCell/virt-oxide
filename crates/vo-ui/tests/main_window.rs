@@ -1,5 +1,10 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{Modifiers, TestAppContext, px, size};
+use vo_core::host::HostCommand;
 use vo_snap::{SnapContext, assert_snapshot};
+use vo_ui::main_window::HostLink;
 use vo_ui::{fixtures, main_window::MainWindow, theme::UI_FONT};
 
 fn snap() -> SnapContext {
@@ -30,7 +35,12 @@ fn main_window_empty_shows_home() {
 
 #[gpui::test]
 fn clicking_a_vm_in_the_library_opens_its_tab(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|_, cx| MainWindow::new(fixtures::demo_hosts(), cx));
+    let sent = Recorder::default();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(0, Rc::new(sent.clone()));
+        w
+    });
     cx.run_until_parked();
     let row = cx
         .debug_bounds("library-vm-fedora-41")
@@ -41,12 +51,15 @@ fn clicking_a_vm_in_the_library_opens_its_tab(cx: &mut TestAppContext) {
         assert_eq!(w.active_tab_title(), "fedora-41");
         assert_eq!(w.selected_vm(), Some("fedora-41"));
     });
+    // The tab asks the host's worker for the live XML.
+    assert_eq!(sent.take(), vec![HostCommand::FetchXml("fedora-41".into())]);
 
     // Clicking it again focuses the existing tab instead of opening another.
     cx.simulate_click(row.center(), Modifiers::none());
     view.read_with(cx, |w, _| {
         assert_eq!(w.tab_titles(), vec!["Home", "fedora-41"])
     });
+    assert_eq!(sent.take(), vec![]);
 }
 
 #[gpui::test]
@@ -69,4 +82,20 @@ fn ctrl_w_closes_the_active_vm_tab(cx: &mut TestAppContext) {
     // Home cannot be closed.
     cx.simulate_keystrokes("ctrl-w");
     view.read_with(cx, |w, _| assert_eq!(w.tab_titles(), vec!["Home"]));
+}
+
+/// A host link that records what the window sent.
+#[derive(Clone, Default)]
+pub struct Recorder(Rc<RefCell<Vec<HostCommand>>>);
+
+impl Recorder {
+    pub fn take(&self) -> Vec<HostCommand> {
+        std::mem::take(&mut self.0.borrow_mut())
+    }
+}
+
+impl HostLink for Recorder {
+    fn send(&self, cmd: HostCommand) {
+        self.0.borrow_mut().push(cmd);
+    }
 }

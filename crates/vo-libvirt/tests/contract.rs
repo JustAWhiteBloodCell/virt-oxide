@@ -28,8 +28,13 @@ fn contract(h: &mut dyn Hypervisor, prefix: &str) {
 
     h.start(&name).unwrap();
     assert_eq!(h.state(&name).unwrap(), PowerState::Running);
+    h.pause(&name).unwrap();
+    assert_eq!(h.state(&name).unwrap(), PowerState::Paused);
+    h.resume(&name).unwrap();
+    assert_eq!(h.state(&name).unwrap(), PowerState::Running);
     h.destroy(&name).unwrap();
     assert_eq!(h.state(&name).unwrap(), PowerState::ShutOff);
+    assert!(h.pause(&name).is_err());
 
     assert!(matches!(
         h.domain_xml("does-not-exist"),

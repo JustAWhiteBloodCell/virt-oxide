@@ -52,6 +52,10 @@ pub trait Hypervisor: Send {
     fn shutdown(&mut self, name: &str) -> Result<()>;
     /// Pulls the plug.
     fn destroy(&mut self, name: &str) -> Result<()>;
+    /// Freezes the guest's vCPUs in memory (libvirt `suspend`).
+    fn pause(&mut self, name: &str) -> Result<()>;
+    /// Unfreezes a paused guest.
+    fn resume(&mut self, name: &str) -> Result<()>;
 }
 
 /// In-memory hypervisor. Domains keep their XML exactly as defined.
@@ -156,5 +160,20 @@ impl Hypervisor for FakeHypervisor {
             return Err(HypervisorError::NotRunning(name.to_owned()));
         }
         self.set_state(name, PowerState::ShutOff)
+    }
+
+    fn pause(&mut self, name: &str) -> Result<()> {
+        if self.state(name)? != PowerState::Running {
+            return Err(HypervisorError::NotRunning(name.to_owned()));
+        }
+        self.set_state(name, PowerState::Paused)
+    }
+
+    fn resume(&mut self, name: &str) -> Result<()> {
+        match self.state(name)? {
+            PowerState::Paused => self.set_state(name, PowerState::Running),
+            PowerState::Running => Err(HypervisorError::AlreadyRunning(name.to_owned())),
+            _ => Err(HypervisorError::NotRunning(name.to_owned())),
+        }
     }
 }

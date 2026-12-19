@@ -100,4 +100,12 @@ impl Hypervisor for LibvirtHypervisor {
     fn destroy(&mut self, name: &str) -> Result<()> {
         self.lookup(name)?.destroy().map(|_| ()).map_err(lv)
     }
+
+    fn pause(&mut self, name: &str) -> Result<()> {
+        self.lookup(name)?.suspend().map(|_| ()).map_err(lv)
+    }
+
+    fn resume(&mut self, name: &str) -> Result<()> {
+        self.lookup(name)?.resume().map(|_| ()).map_err(lv)
+    }
 }

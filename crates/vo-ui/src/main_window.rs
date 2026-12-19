@@ -1,29 +1,89 @@
 //! The main window: menu bar, toolbar, Library, VM tabs, Summary, status bar.
 
+use std::rc::Rc;
+
 use gpui::{
     ClickEvent, Context, FocusHandle, FontWeight, Hsla, SharedString, Window, div, prelude::*, px,
 };
+use vo_core::host::{HostCommand, HostEvent};
 use vo_core::library::{HostKind, HostNode, HostStatus};
 use vo_core::summary::VmSummary;
 use vo_model::{Domain, PowerState};
 
-use crate::CloseTab;
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, caps_heading, dot, kv_row, mono};
+use crate::{CloseTab, Pause, PowerOff, PowerOn, ShutDown};
+
+/// Where the main window sends commands for one host. In the app this is the
+/// host's worker thread; tests pass a recorder.
+pub trait HostLink {
+    fn send(&self, cmd: HostCommand);
+}
+
+impl HostLink for vo_core::host::HostWorker {
+    fn send(&self, cmd: HostCommand) {
+        vo_core::host::HostWorker::send(self, cmd);
+    }
+}
+
+/// A VM tab's configuration, as far as the host has told us.
+enum TabConfig {
+    Loading,
+    Loaded(Box<Domain>),
+    Failed(String),
+}
 
 struct VmTab {
+    host: usize,
     name: String,
-    state: PowerState,
-    summary: VmSummary,
+    config: TabConfig,
+}
+
+/// One power action the toolbar, the Summary page or a shortcut can ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    On,
+    Pause,
+    Resume,
+    ShutDown,
+    Off,
+}
+
+impl Power {
+    fn command(self, name: &str) -> HostCommand {
+        let n = name.to_owned();
+        match self {
+            Self::On => HostCommand::Start(n),
+            Self::Pause => HostCommand::Pause(n),
+            Self::Resume => HostCommand::Resume(n),
+            Self::ShutDown => HostCommand::Shutdown(n),
+            Self::Off => HostCommand::PowerOff(n),
+        }
+    }
+
+    /// Whether the action makes sense for a VM in `state`.
+    pub fn allowed(self, state: PowerState) -> bool {
+        use PowerState::*;
+        match self {
+            Self::On => matches!(state, ShutOff | Crashed | Suspended),
+            Self::Pause => state == Running,
+            Self::Resume => state == Paused,
+            Self::ShutDown => state == Running,
+            Self::Off => matches!(state, Running | Paused | Crashed),
+        }
+    }
 }
 
 pub struct MainWindow {
     theme: Theme,
     hosts: Vec<HostNode>,
+    links: Vec<Option<Rc<dyn HostLink>>>,
     /// Open VM tabs. Index 0 in the tab strip is always Home.
     tabs: Vec<VmTab>,
     /// `None` means Home.
     active: Option<usize>,
+    /// Last error from a host, shown in the status bar until the next action.
+    notice: Option<String>,
     focus: FocusHandle,
 }
 
@@ -31,9 +91,11 @@ impl MainWindow {
     pub fn new(hosts: Vec<HostNode>, cx: &mut Context<Self>) -> Self {
         Self {
             theme: Theme::dark(),
+            links: hosts.iter().map(|_| None).collect(),
             hosts,
             tabs: Vec::new(),
             active: None,
+            notice: None,
             focus: cx.focus_handle(),
         }
     }
@@ -42,26 +104,129 @@ impl MainWindow {
         self.focus.clone()
     }
 
-    /// Opens (or switches to) the tab for `name`, built from its domain XML.
+    /// Routes commands for host `host` (an index into the library) to `link`.
+    pub fn set_link(&mut self, host: usize, link: Rc<dyn HostLink>) {
+        self.links[host] = Some(link);
+    }
+
+    /// Starts a worker thread for host `host` and feeds its events into this
+    /// window. `connect` runs on the worker thread. The window keeps the
+    /// worker alive; dropping the window stops it.
+    pub fn attach_worker(
+        &mut self,
+        host: usize,
+        connect: impl FnMut() -> vo_libvirt::Result<Box<dyn vo_libvirt::Hypervisor>> + Send + 'static,
+        poll: Option<std::time::Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        use futures::StreamExt;
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let worker = vo_core::host::HostWorker::spawn(connect, poll, move |ev| {
+            let _ = tx.unbounded_send(ev);
+        });
+        self.set_link(host, Rc::new(worker));
+        cx.spawn(async move |this, cx| {
+            while let Some(ev) = rx.next().await {
+                if this.update(cx, |w, cx| w.apply(host, ev, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn hosts(&self) -> &[HostNode] {
+        &self.hosts
+    }
+
+    /// Opens (or switches to) the tab for `name`, built from domain XML the
+    /// caller already has. Fixtures and screenshot tests use this.
     pub fn open_vm(&mut self, name: &str, xml: &str, cx: &mut Context<Self>) {
-        if let Some(i) = self.tabs.iter().position(|t| t.name == name) {
-            self.active = Some(i);
-            cx.notify();
+        let Some(host) = self.host_of(name) else {
+            return;
+        };
+        if !self.focus_tab(host, name, cx) {
+            self.push_tab(host, name, TabConfig::Loading, cx);
+        }
+        self.apply(
+            host,
+            HostEvent::Xml {
+                name: name.into(),
+                xml: xml.into(),
+            },
+            cx,
+        );
+    }
+
+    /// Opens (or switches to) the tab for `name` on `host` and asks the host
+    /// for its live XML. The tab shows "loading" until it arrives.
+    pub fn request_open(&mut self, host: usize, name: &str, cx: &mut Context<Self>) {
+        if self.focus_tab(host, name, cx) {
             return;
         }
-        let Some((host, state)) = self.find_vm(name) else {
+        self.push_tab(host, name, TabConfig::Loading, cx);
+        self.send(host, HostCommand::FetchXml(name.into()));
+    }
+
+    /// Applies an event from host `host`'s worker.
+    pub fn apply(&mut self, host: usize, event: HostEvent, cx: &mut Context<Self>) {
+        let node = &mut self.hosts[host];
+        match event {
+            HostEvent::Connected => node.status = HostStatus::Connected,
+            HostEvent::Disconnected(err) => {
+                node.status = HostStatus::Offline;
+                node.vms.clear();
+                self.notice = Some(format!("{}: {err}", host_label(node)));
+            }
+            HostEvent::Domains(vms) => {
+                node.status = HostStatus::Connected;
+                node.vms = vms;
+            }
+            HostEvent::Xml { name, xml } => {
+                if let Some(tab) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.host == host && t.name == name)
+                {
+                    tab.config = match Domain::parse(&xml) {
+                        Ok(d) => TabConfig::Loaded(Box::new(d)),
+                        Err(e) => TabConfig::Failed(format!(
+                            "The host sent XML virt-oxide cannot read: {e}"
+                        )),
+                    };
+                }
+            }
+            HostEvent::Failed {
+                name,
+                action,
+                error,
+            } => {
+                if let Some(tab) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.host == host && t.name == name)
+                    && matches!(tab.config, TabConfig::Loading)
+                {
+                    tab.config = TabConfig::Failed(error.clone());
+                }
+                self.notice = Some(format!("Could not {action} {name}: {error}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Sends a power action for the active tab's VM, if it makes sense now.
+    pub fn power(&mut self, action: Power, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        let (host, name) = (self.tabs[i].host, self.tabs[i].name.clone());
+        if !self
+            .vm_state(host, &name)
+            .is_some_and(|s| action.allowed(s))
+        {
             return;
-        };
-        let Ok(domain) = Domain::parse(xml) else {
-            return;
-        };
-        let host_label = host_label(host);
-        self.tabs.push(VmTab {
-            name: name.to_owned(),
-            state,
-            summary: VmSummary::new(&domain, state, &host_label),
-        });
-        self.active = Some(self.tabs.len() - 1);
+        }
+        self.notice = None;
+        self.send(host, action.command(&name));
         cx.notify();
     }
 
@@ -79,10 +244,70 @@ impl MainWindow {
         self.active.map(|i| self.tabs[i].name.as_str())
     }
 
-    fn find_vm(&self, name: &str) -> Option<(&HostNode, PowerState)> {
+    /// Whether the active tab has its configuration from the host.
+    pub fn summary_loaded(&self) -> bool {
+        self.active
+            .is_some_and(|i| matches!(self.tabs[i].config, TabConfig::Loaded(_)))
+    }
+
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    fn send(&mut self, host: usize, cmd: HostCommand) {
+        match &self.links[host] {
+            Some(link) => link.send(cmd),
+            None => {
+                self.notice = Some(format!(
+                    "{} is not connected",
+                    host_label(&self.hosts[host])
+                ))
+            }
+        }
+    }
+
+    fn focus_tab(&mut self, host: usize, name: &str, cx: &mut Context<Self>) -> bool {
+        match self
+            .tabs
+            .iter()
+            .position(|t| t.host == host && t.name == name)
+        {
+            Some(i) => {
+                self.active = Some(i);
+                cx.notify();
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn push_tab(&mut self, host: usize, name: &str, config: TabConfig, cx: &mut Context<Self>) {
+        self.tabs.push(VmTab {
+            host,
+            name: name.to_owned(),
+            config,
+        });
+        self.active = Some(self.tabs.len() - 1);
+        cx.notify();
+    }
+
+    fn host_of(&self, name: &str) -> Option<usize> {
         self.hosts
             .iter()
-            .find_map(|h| h.vms.iter().find(|v| v.name == name).map(|v| (h, v.state)))
+            .position(|h| h.vms.iter().any(|v| v.name == name))
+    }
+
+    fn vm_state(&self, host: usize, name: &str) -> Option<PowerState> {
+        self.hosts[host]
+            .vms
+            .iter()
+            .find(|v| v.name == name)
+            .map(|v| v.state)
+    }
+
+    fn active_state(&self) -> Option<PowerState> {
+        let tab = &self.tabs[self.active?];
+        self.vm_state(tab.host, &tab.name)
     }
 
     fn close_active(&mut self, _: &CloseTab, _: &mut Window, cx: &mut Context<Self>) {
@@ -124,15 +349,45 @@ impl MainWindow {
             .children(["File", "Edit", "View", "VM", "Tabs", "Help"].map(|m| div().child(m)))
     }
 
-    fn toolbar(&self) -> impl IntoElement {
-        let t = &self.theme;
-        let tool = |label: &'static str| {
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let state = self.active_state();
+        let tool = |id: &'static str, label: &'static str, action: Power, color: Option<Hsla>| {
+            let enabled = state.is_some_and(|s| action.allowed(s));
             div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
                 .h(px(32.))
                 .px(px(10.))
                 .flex()
                 .items_center()
                 .rounded(px(6.))
+                .text_color(match (enabled, color) {
+                    (false, _) => t.off,
+                    (true, Some(c)) => c,
+                    (true, None) => t.text_body,
+                })
+                .when(color.is_some() && enabled, |d| {
+                    d.font_weight(FontWeight::MEDIUM)
+                })
+                .when(enabled, |d| d.hover(|d| d.bg(t.border)))
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.power(action, cx)))
+        };
+        let pause = if state == Some(PowerState::Paused) {
+            tool("tool-resume", "Resume", Power::Resume, None)
+        } else {
+            tool("tool-pause", "Pause", Power::Pause, None)
+        };
+        let power_on = tool("tool-power-on", "Power on", Power::On, Some(t.ok));
+        let shut_down = tool("tool-shut-down", "Shut down", Power::ShutDown, None);
+        let power_off = tool("tool-power-off", "Power off", Power::Off, None);
+        let plain = |label: &'static str| {
+            div()
+                .h(px(32.))
+                .px(px(10.))
+                .flex()
+                .items_center()
                 .text_color(t.text_body)
                 .child(label)
         };
@@ -146,18 +401,15 @@ impl MainWindow {
             .bg(t.surface)
             .border_b_1()
             .border_color(t.border)
-            .child(
-                tool("Power on")
-                    .text_color(t.ok)
-                    .font_weight(FontWeight::MEDIUM),
-            )
-            .child(tool("Suspend"))
-            .child(tool("Shut down"))
+            .child(power_on)
+            .child(pause)
+            .child(shut_down)
+            .child(power_off)
             .child(sep())
-            .child(tool("Snapshot"))
-            .child(tool("Snapshot manager"))
+            .child(plain("Snapshot"))
+            .child(plain("Snapshot manager"))
             .child(sep())
-            .child(tool("Full screen"))
+            .child(plain("Full screen"))
             .child(div().flex_1())
             .child(
                 div()
@@ -186,7 +438,9 @@ impl MainWindow {
 
     fn library(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let selected = self.selected_vm().map(str::to_owned);
+        let selected = self
+            .active
+            .map(|i| (self.tabs[i].host, self.tabs[i].name.as_str()));
         let mut list = div()
             .w(px(260.))
             .flex_none()
@@ -214,8 +468,12 @@ impl MainWindow {
                     ),
             );
         for (hi, host) in self.hosts.iter().enumerate() {
-            let offline = host.status == HostStatus::Offline;
-            let tag = if offline { "offline" } else { host.kind.tag() };
+            let offline = host.status != HostStatus::Connected;
+            let tag = match host.status {
+                HostStatus::Offline => "offline",
+                HostStatus::Connecting => "connecting",
+                HostStatus::Connected => host.kind.tag(),
+            };
             list = list.child(
                 div()
                     .h(px(30.))
@@ -236,9 +494,8 @@ impl MainWindow {
                     ),
             );
             for vm in &host.vms {
-                let is_sel = selected.as_deref() == Some(vm.name.as_str());
+                let is_sel = selected == Some((hi, vm.name.as_str()));
                 let name = vm.name.clone();
-                let xml = xml_for(&host.kind, &vm.name);
                 let right: Option<gpui::AnyElement> = if vm.gpu {
                     Some(
                         div()
@@ -280,7 +537,7 @@ impl MainWindow {
                         .child(div().flex_1().child(vm.name.clone()))
                         .children(right)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.open_vm(&name, &xml, cx)
+                            this.request_open(hi, &name, cx)
                         })),
                 );
             }
@@ -320,15 +577,97 @@ impl MainWindow {
             .children(self.tabs.iter().enumerate().map(|(i, vm)| {
                 tab(
                     vm.name.clone(),
-                    Some(self.state_color(vm.state)),
+                    Some(
+                        self.state_color(
+                            self.vm_state(vm.host, &vm.name)
+                                .unwrap_or(PowerState::ShutOff),
+                        ),
+                    ),
                     self.active == Some(i),
                 )
             }))
     }
 
-    fn summary(&self, vm: &VmTab) -> impl IntoElement {
+    fn summary(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
-        let s = &vm.summary;
+        let vm = &self.tabs[i];
+        let host = &self.hosts[vm.host];
+        let state = self
+            .vm_state(vm.host, &vm.name)
+            .unwrap_or(PowerState::ShutOff);
+        let label = host_label(host);
+        let (title, subtitle, primary, body): (String, String, &'static str, gpui::AnyElement) =
+            match &vm.config {
+                TabConfig::Loaded(domain) => {
+                    let s = VmSummary::new(domain, state, &label);
+                    let devices = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(caps_heading(t, "DEVICES").px(px(16.)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .p(px(4.))
+                                .rounded(px(10.))
+                                .border_1()
+                                .border_color(t.border)
+                                .bg(t.panel)
+                                .children(s.devices.iter().map(|(k, v)| {
+                                    kv_row(
+                                        t,
+                                        150.,
+                                        k.clone(),
+                                        div().text_color(t.text).child(v.clone()),
+                                    )
+                                    .py(px(9.))
+                                    .px(px(12.))
+                                })),
+                        );
+                    (
+                        s.title,
+                        s.subtitle,
+                        s.primary_action,
+                        devices.into_any_element(),
+                    )
+                }
+                TabConfig::Loading => (
+                    vm.name.clone(),
+                    format!("{} · {label}", state.label()),
+                    VmSummary::primary_action_for(state),
+                    div()
+                        .debug_selector(|| "summary-loading".into())
+                        .p(px(16.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.panel)
+                        .text_color(t.text_muted)
+                        .child(format!("Reading configuration from {label}…"))
+                        .into_any_element(),
+                ),
+                TabConfig::Failed(err) => (
+                    vm.name.clone(),
+                    format!("{} · {label}", state.label()),
+                    VmSummary::primary_action_for(state),
+                    div()
+                        .p(px(14.))
+                        .rounded(px(10.))
+                        .bg(t.warn_bg)
+                        .border_1()
+                        .border_color(t.warn_border)
+                        .text_color(t.warn_text)
+                        .line_height(px(19.))
+                        .child(format!("Could not read this VM's configuration: {err}"))
+                        .into_any_element(),
+                ),
+            };
+        let primary_power = match state {
+            PowerState::Running => None,
+            PowerState::Paused => Some(Power::Resume),
+            _ => Some(Power::On),
+        };
         let action = |label: &'static str| {
             div()
                 .py(px(8.))
@@ -338,6 +677,7 @@ impl MainWindow {
                 .text_color(t.link)
                 .child(label)
         };
+        let has_pci = matches!(&vm.config, TabConfig::Loaded(d) if !d.pci_hostdevs().is_empty());
         div()
             .flex_1()
             .flex()
@@ -351,32 +691,25 @@ impl MainWindow {
                     .gap(px(18.))
                     .child(
                         div()
-                            .child(div().text_size(px(24.)).font_weight(FontWeight::BOLD).child(s.title.clone()))
-                            .child(div().mt(px(4.)).text_size(text_xs()).text_color(t.text_muted).child(s.subtitle.clone())),
+                            .child(div().text_size(px(24.)).font_weight(FontWeight::BOLD).child(title))
+                            .child(div().mt(px(4.)).text_size(text_xs()).text_color(t.text_muted).child(subtitle)),
                     )
-                    .child(div().child(action(s.primary_action)).child(action("Edit virtual machine settings")))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .child(caps_heading(t, "DEVICES").px(px(16.)))
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .p(px(4.))
-                                    .rounded(px(10.))
-                                    .border_1()
-                                    .border_color(t.border)
-                                    .bg(t.panel)
-                                    .children(s.devices.iter().map(|(k, v)| {
-                                        kv_row(t, 150., k.clone(), div().text_color(t.text).child(v.clone()))
-                                            .py(px(9.))
-                                            .px(px(12.))
+                                action(primary)
+                                    .id("summary-primary")
+                                    .debug_selector(|| "summary-primary".into())
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        if let Some(p) = primary_power {
+                                            this.power(p, cx)
+                                        }
                                     })),
-                            ),
-                    ),
+                            )
+                            .child(action("Edit virtual machine settings")),
+                    )
+                    .child(body),
             )
             .child(
                 div()
@@ -398,7 +731,7 @@ impl MainWindow {
                             .text_color(t.off)
                             .child("No screenshot yet"),
                     )
-                    .when(vm.summary.devices.iter().any(|(k, _)| k == "PCI passthrough"), |d| {
+                    .when(has_pci, |d| {
                         d.child(
                             div()
                                 .p(px(14.))
@@ -452,12 +785,16 @@ impl MainWindow {
 
     fn status_bar(&self) -> impl IntoElement {
         let t = &self.theme;
-        let online = self
-            .hosts
-            .iter()
-            .filter(|h| h.status == HostStatus::Connected)
-            .count();
-        let offline = self.hosts.len() - online;
+        let count = |st: HostStatus| self.hosts.iter().filter(|h| h.status == st).count();
+        let mut hosts = format!(
+            "{} hosts connected · {} offline",
+            count(HostStatus::Connected),
+            count(HostStatus::Offline)
+        );
+        let connecting = count(HostStatus::Connecting);
+        if connecting > 0 {
+            hosts.push_str(&format!(" · {connecting} connecting"));
+        }
         div()
             .h(px(28.))
             .px(px(14.))
@@ -469,7 +806,14 @@ impl MainWindow {
             .border_color(t.border)
             .text_size(text_xs())
             .text_color(t.text_muted)
-            .child(format!("{online} hosts connected · {offline} offline"))
+            .child(hosts)
+            .children(self.notice.clone().map(|n| {
+                div()
+                    .debug_selector(|| "status-notice".into())
+                    .text_color(t.warn_text)
+                    .overflow_hidden()
+                    .child(n)
+            }))
     }
 }
 
@@ -481,27 +825,28 @@ fn host_label(host: &HostNode) -> String {
     }
 }
 
-/// Spike shortcut: library rows look their XML up in the demo fixtures.
-/// The real app asks the host's worker thread instead.
-fn xml_for(_kind: &HostKind, name: &str) -> String {
-    match name {
-        "arch-gpu" => crate::fixtures::ARCH_GPU_XML.to_owned(),
-        "win11-dev" => crate::fixtures::WIN11_XML.to_owned(),
-        other => crate::fixtures::minimal_domain(other),
-    }
-}
-
 impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let content = match self.active {
-            Some(i) => self.summary(&self.tabs[i]).into_any_element(),
+            Some(i) => self.summary(i, cx).into_any_element(),
             None => self.home().into_any_element(),
         };
         div()
             .key_context("MainWindow")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::close_active))
+            .on_action(cx.listener(|this, _: &PowerOn, _, cx| this.power(Power::On, cx)))
+            .on_action(cx.listener(|this, _: &ShutDown, _, cx| this.power(Power::ShutDown, cx)))
+            .on_action(cx.listener(|this, _: &PowerOff, _, cx| this.power(Power::Off, cx)))
+            .on_action(cx.listener(|this, _: &Pause, _, cx| {
+                let action = if this.active_state() == Some(PowerState::Paused) {
+                    Power::Resume
+                } else {
+                    Power::Pause
+                };
+                this.power(action, cx)
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -510,7 +855,7 @@ impl Render for MainWindow {
             .font_family(UI_FONT)
             .text_size(text_sm())
             .child(self.menu_bar())
-            .child(self.toolbar())
+            .child(self.toolbar(cx))
             .child(
                 div()
                     .flex_1()

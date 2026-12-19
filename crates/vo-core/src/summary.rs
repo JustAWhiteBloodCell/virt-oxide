@@ -13,16 +13,20 @@ pub struct VmSummary {
 
 impl VmSummary {
     pub fn new(domain: &Domain, state: PowerState, host_label: &str) -> Self {
-        let primary_action = match state {
-            PowerState::Running | PowerState::Paused => "Open console",
-            PowerState::Suspended => "Resume this virtual machine",
-            PowerState::ShutOff | PowerState::Crashed => "Power on this virtual machine",
-        };
         Self {
             title: domain.name().to_owned(),
             subtitle: format!("{} · {host_label}", state.label()),
-            primary_action,
+            primary_action: Self::primary_action_for(state),
             devices: device_rows(domain),
+        }
+    }
+
+    /// The big link under the title, as VMware words it.
+    pub fn primary_action_for(state: PowerState) -> &'static str {
+        match state {
+            PowerState::Running => "Open console",
+            PowerState::Paused | PowerState::Suspended => "Resume this virtual machine",
+            PowerState::ShutOff | PowerState::Crashed => "Power on this virtual machine",
         }
     }
 }

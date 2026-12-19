@@ -10,9 +10,16 @@ pub mod widgets;
 
 use gpui::{App, KeyBinding, actions};
 
-actions!(virt_oxide, [CloseTab]);
+actions!(virt_oxide, [CloseTab, PowerOn, ShutDown, PowerOff, Pause]);
 
 /// VMware Workstation's shortcuts where they exist.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("ctrl-w", CloseTab, Some("MainWindow"))]);
+    let ctx = Some("MainWindow");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-w", CloseTab, ctx),
+        KeyBinding::new("ctrl-b", PowerOn, ctx),
+        KeyBinding::new("ctrl-e", ShutDown, ctx),
+        KeyBinding::new("ctrl-alt-e", PowerOff, ctx),
+        KeyBinding::new("ctrl-shift-p", Pause, ctx),
+    ]);
 }

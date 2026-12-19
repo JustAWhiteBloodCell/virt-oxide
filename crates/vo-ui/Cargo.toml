@@ -10,8 +10,9 @@ repository.workspace = true
 [dependencies]
 gpui.workspace = true
 vo-model.workspace = true
-vo-core.workspace = true
+vo-core = { workspace = true, default-features = false }
 vo-libvirt = { workspace = true, default-features = false }
+futures.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

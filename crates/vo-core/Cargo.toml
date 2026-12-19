@@ -7,6 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+default = ["libvirt"]
+# Runs the host-worker tests against libvirt's test driver too.
+libvirt = ["vo-libvirt/libvirt"]
+
 [dependencies]
 vo-model.workspace = true
 vo-libvirt = { workspace = true, default-features = false }

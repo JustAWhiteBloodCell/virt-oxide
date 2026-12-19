@@ -22,4 +22,6 @@ fn summary_subtitle_names_state_and_host() {
     assert_eq!(s.primary_action, "Power on this virtual machine");
     let running = VmSummary::new(&d, PowerState::Running, "homelab");
     assert_eq!(running.primary_action, "Open console");
+    let paused = VmSummary::new(&d, PowerState::Paused, "homelab");
+    assert_eq!(paused.primary_action, "Resume this virtual machine");
 }
