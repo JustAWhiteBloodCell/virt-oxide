@@ -23,10 +23,16 @@ sudo apt install libvirt-dev pkg-config clang libxkbcommon-dev libxkbcommon-x11-
 ```
 
 ```sh
-cargo run -p virt-oxide                         # demo hosts from the mockups (in memory)
-cargo run -p virt-oxide -- --uri qemu:///system # your real VMs
-cargo run -p virt-oxide -- --uri qemu:///system --uri qemu+ssh://you@homelab/system
+cargo run -p virt-oxide                         # your saved hosts (qemu:///system the first time)
+cargo run -p virt-oxide -- --demo               # in-memory demo hosts from the mockups
+cargo run -p virt-oxide -- --uri qemu+ssh://you@homelab/system   # just these, nothing saved
 ```
+
+Add hosts with **+ Host** in the library or **Connect to a Host** on the Home
+tab: pick this computer or a remote host over SSH, test the connection, and
+connect. Saved hosts live in `~/.config/virt-oxide/hosts`, one libvirt URI per
+line, so you can also edit that file by hand. Remote hosts use your normal ssh
+setup (`~/.ssh/config`, ssh-agent, known_hosts).
 
 | Shortcut | Action |
 | --- | --- |

@@ -6,12 +6,14 @@ use gpui::{
     ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, SharedString, Subscription, Window,
     div, prelude::*, px,
 };
+use vo_core::connection::HostsFile;
 use vo_core::firmware::FirmwareCaps;
 use vo_core::host::{HostCommand, HostEvent};
-use vo_core::library::{HostKind, HostNode, HostStatus};
+use vo_core::library::{HostKind, HostNode, HostStatus, host_label_for_uri};
 use vo_core::summary::VmSummary;
 use vo_model::{Domain, PowerState};
 
+use crate::connect::{ConnectDialog, ConnectEvent, TestStatus};
 use crate::settings::{SettingsDialog, SettingsEvent};
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, caps_heading, dot, kv_row, mono};
@@ -28,6 +30,15 @@ impl HostLink for vo_core::host::HostWorker {
         vo_core::host::HostWorker::send(self, cmd);
     }
 }
+
+/// Opens a connection; runs on a host's worker thread.
+pub type ConnectFn = Box<dyn FnMut() -> vo_libvirt::Result<Box<dyn vo_libvirt::Hypervisor>> + Send>;
+
+/// Makes a [`ConnectFn`] for a URI. The binary passes one backed by libvirt.
+pub type Connector = Rc<dyn Fn(&str) -> ConnectFn>;
+
+/// How often host workers re-list domains to catch changes made elsewhere.
+pub const POLL: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A VM tab's configuration, as far as the host has told us.
 enum TabConfig {
@@ -85,6 +96,11 @@ pub struct MainWindow {
     caps: Vec<Option<FirmwareCaps>>,
     /// The open Settings dialog and the host of the VM it edits.
     settings: Option<(usize, Entity<SettingsDialog>, Subscription)>,
+    connect: Option<(Entity<ConnectDialog>, Subscription)>,
+    /// Each host's URI, for hosts added by URI (not demo fixtures).
+    uris: Vec<Option<String>>,
+    connector: Option<Connector>,
+    hosts_file: Option<HostsFile>,
     /// Open VM tabs. Index 0 in the tab strip is always Home.
     tabs: Vec<VmTab>,
     /// `None` means Home.
@@ -100,7 +116,11 @@ impl MainWindow {
             theme: Theme::dark(),
             links: hosts.iter().map(|_| None).collect(),
             caps: hosts.iter().map(|_| None).collect(),
+            uris: hosts.iter().map(|_| None).collect(),
             settings: None,
+            connect: None,
+            connector: None,
+            hosts_file: None,
             hosts,
             tabs: Vec::new(),
             active: None,
@@ -140,6 +160,100 @@ impl MainWindow {
                     break;
                 }
             }
+        })
+        .detach();
+    }
+
+    pub fn set_connector(&mut self, connector: Connector) {
+        self.connector = Some(connector);
+    }
+
+    /// Where hosts added with Connect to Host are remembered.
+    pub fn set_hosts_file(&mut self, file: HostsFile) {
+        self.hosts_file = Some(file);
+    }
+
+    /// Adds a host to the library and starts its worker. With `save`, the
+    /// URI is also written to the saved-hosts file.
+    pub fn add_host(&mut self, uri: &str, save: bool, cx: &mut Context<Self>) {
+        let label = host_label_for_uri(uri);
+        if self.uris.iter().any(|u| u.as_deref() == Some(uri)) {
+            self.notice = Some(format!("{label} is already in the library"));
+            cx.notify();
+            return;
+        }
+        let Some(connector) = self.connector.clone() else {
+            self.notice = Some("virt-oxide was started without a way to connect to hosts".into());
+            cx.notify();
+            return;
+        };
+        self.hosts
+            .push(HostNode::connecting(&label, HostKind::from_uri(uri)));
+        self.links.push(None);
+        self.caps.push(None);
+        self.uris.push(Some(uri.to_owned()));
+        let i = self.hosts.len() - 1;
+        self.attach_worker(i, connector(uri), Some(POLL), cx);
+        if save
+            && let Some(file) = &self.hosts_file
+            && let Err(e) = file.add(uri)
+        {
+            self.notice = Some(format!("Could not save {}: {e}", file.path().display()));
+        }
+        cx.notify();
+    }
+
+    /// Opens Connect to Host (VMware's Connect to Server).
+    pub fn open_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| ConnectDialog::new(window, cx));
+        let sub = cx.subscribe(&dialog, |this, dialog, ev: &ConnectEvent, cx| match ev {
+            ConnectEvent::Test(uri) => this.test_connection(uri, dialog, cx),
+            ConnectEvent::Connect(uri) => {
+                this.connect = None;
+                this.add_host(uri, true, cx);
+            }
+            ConnectEvent::Close => {
+                this.connect = None;
+                cx.notify();
+            }
+        });
+        self.connect = Some((dialog, sub));
+        cx.notify();
+    }
+
+    pub fn connect_dialog(&self) -> Option<Entity<ConnectDialog>> {
+        self.connect.as_ref().map(|(d, _)| d.clone())
+    }
+
+    /// Opens `uri` on a throwaway thread and reports what it found.
+    fn test_connection(
+        &mut self,
+        uri: &str,
+        dialog: Entity<ConnectDialog>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(connector) = self.connector.clone() else {
+            return;
+        };
+        let mut connect = connector(uri);
+        let (tx, rx) = futures::channel::oneshot::channel();
+        // Weak: if the dialog is closed before the test ends, drop the result.
+        let dialog = dialog.downgrade();
+        std::thread::Builder::new()
+            .name("vo-test-connection".into())
+            .spawn(move || {
+                let result = connect().and_then(|h| h.list_domains()).map(|d| d.len());
+                let _ = tx.send(result);
+            })
+            .expect("spawn test thread");
+        cx.spawn(async move |_, cx| {
+            let status = match rx.await {
+                Ok(Ok(1)) => TestStatus::Ok("Connected · 1 VM".into()),
+                Ok(Ok(n)) => TestStatus::Ok(format!("Connected · {n} VMs")),
+                Ok(Err(e)) => TestStatus::Failed(e.to_string()),
+                Err(_) => TestStatus::Failed("The connection test stopped unexpectedly".into()),
+            };
+            let _ = dialog.update(cx, |d, cx| d.set_test_status(status, cx));
         })
         .detach();
     }
@@ -512,9 +626,17 @@ impl MainWindow {
                     .child(caps_heading(&t, "LIBRARY"))
                     .child(
                         div()
+                            .id("library-add-host")
+                            .debug_selector(|| "library-add-host".into())
+                            .px(px(6.))
+                            .rounded(px(4.))
                             .text_size(text_xs())
                             .text_color(t.text_body)
-                            .child("+ Host"),
+                            .hover(|d| d.bg(t.border))
+                            .child("+ Host")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_connect(window, cx)
+                            })),
                     ),
             );
         for (hi, host) in self.hosts.iter().enumerate() {
@@ -805,7 +927,7 @@ impl MainWindow {
             )
     }
 
-    fn home(&self) -> impl IntoElement {
+    fn home(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         let running: usize = self
             .hosts
@@ -837,7 +959,14 @@ impl MainWindow {
                     .gap(px(12.))
                     .child(button(t, "Create a New Virtual Machine"))
                     .child(button(t, "Open a Virtual Machine"))
-                    .child(button(t, "Connect to a Host")),
+                    .child(
+                        button(t, "Connect to a Host")
+                            .id("home-connect")
+                            .debug_selector(|| "home-connect".into())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_connect(window, cx)
+                            })),
+                    ),
             )
     }
 
@@ -875,6 +1004,40 @@ impl MainWindow {
     }
 }
 
+impl MainWindow {
+    /// The open dialog, drawn as a modal layer over the window (VMware's
+    /// dialogs are modal; a layer works the same on X11 and Wayland).
+    fn modal(&self) -> Option<impl IntoElement> {
+        let (content, w, h) = if let Some((_, d, _)) = &self.settings {
+            (d.clone().into_any_element(), 1000., 660.)
+        } else if let Some((d, _)) = &self.connect {
+            (d.clone().into_any_element(), 720., 560.)
+        } else {
+            return None;
+        };
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::hsla(0., 0., 0., 0.6))
+                .occlude()
+                .child(
+                    div()
+                        .w(px(w))
+                        .h(px(h))
+                        .shadow_lg()
+                        .rounded(px(12.))
+                        .child(content),
+                ),
+        )
+    }
+}
+
 fn host_label(host: &HostNode) -> String {
     match host.kind {
         HostKind::System => format!("{} (qemu:///system)", host.label),
@@ -888,7 +1051,7 @@ impl Render for MainWindow {
         let t = self.theme;
         let content = match self.active {
             Some(i) => self.summary(i, cx).into_any_element(),
-            None => self.home().into_any_element(),
+            None => self.home(cx).into_any_element(),
         };
         div()
             .key_context("MainWindow")
@@ -932,27 +1095,6 @@ impl Render for MainWindow {
                             .child(self.status_bar()),
                     ),
             )
-            .children(self.settings.as_ref().map(|(_, dialog, _)| {
-                // VMware's Settings is a modal dialog; here it is a modal layer
-                // over the window, so it works the same on X11 and Wayland.
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(gpui::hsla(0., 0., 0., 0.6))
-                    .occlude()
-                    .child(
-                        div()
-                            .w(px(1000.))
-                            .h(px(660.))
-                            .shadow_lg()
-                            .rounded(px(12.))
-                            .child(dialog.clone()),
-                    )
-            }))
+            .children(self.modal())
     }
 }

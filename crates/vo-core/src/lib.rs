@@ -1,6 +1,7 @@
 //! View models, smart defaults and change planning for virt-oxide.
 //! No GUI dependency: everything here is tested with plain `cargo test`.
 
+pub mod connection;
 pub mod firmware;
 pub mod host;
 pub mod library;

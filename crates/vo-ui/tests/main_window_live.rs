@@ -366,3 +366,137 @@ fn main_window_settings_open() {
     });
     assert_snapshot!("main_window_settings_open", image);
 }
+
+fn fake_connector() -> vo_ui::main_window::Connector {
+    Rc::new(|uri: &str| {
+        let uri = uri.to_owned();
+        Box::new(move || {
+            if uri.contains("unreachable") {
+                return Err(HypervisorError::Libvirt(
+                    "ssh: Could not resolve hostname unreachable".into(),
+                ));
+            }
+            Ok(Box::new(
+                vo_libvirt::FakeHypervisor::new(uri.clone())
+                    .with_domain(&fixtures::minimal_domain("truenas"), PowerState::Running),
+            ) as Box<dyn Hypervisor>)
+        })
+    })
+}
+
+fn wait_until(
+    view: &Entity<MainWindow>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    f: impl Fn(&MainWindow, &gpui::App) -> bool,
+) {
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if view.read_with(cx, |w, cx| f(w, cx)) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn plus_host_connects_and_saves_a_remote_host(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(vo_ui::init_components);
+    let dir = std::env::temp_dir().join(format!("vo-ui-hosts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("hosts");
+    let path = file.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(Vec::new(), cx);
+        w.set_connector(fake_connector());
+        w.set_hosts_file(vo_core::connection::HostsFile::at(path));
+        w
+    });
+    cx.run_until_parked();
+    let plus = cx.debug_bounds("library-add-host").expect("+ Host drawn");
+    cx.simulate_click(plus.center(), Modifiers::none());
+    let dialog = view
+        .read_with(cx, |w, _| w.connect_dialog())
+        .expect("dialog open");
+    dialog.update_in(cx, |d, window, cx| {
+        d.set_transport(vo_core::connection::Transport::Ssh, cx);
+        d.set_field(vo_ui::connect::Field::User, "will", window, cx);
+        d.set_field(vo_ui::connect::Field::Host, "homelab.lan", window, cx);
+    });
+    cx.run_until_parked();
+
+    // Test connection runs off the UI thread and reports back in the dialog.
+    let test = cx.debug_bounds("connect-test").expect("Test drawn");
+    cx.simulate_click(test.center(), Modifiers::none());
+    wait_until(&view, cx, "test result", |w, cx| {
+        w.connect_dialog().is_some_and(|d| {
+            *d.read(cx).test_status() == vo_ui::connect::TestStatus::Ok("Connected · 1 VM".into())
+        })
+    });
+
+    let ok = cx.debug_bounds("connect-ok").expect("Connect drawn");
+    cx.simulate_click(ok.center(), Modifiers::none());
+    assert!(view.read_with(cx, |w, _| w.connect_dialog().is_none()));
+    wait_until(&view, cx, "host online", |w, _| {
+        w.hosts().len() == 1 && w.hosts()[0].status == HostStatus::Connected
+    });
+    view.read_with(cx, |w, _| {
+        assert_eq!(w.hosts()[0].label, "homelab.lan");
+        assert_eq!(w.hosts()[0].vms[0].name, "truenas");
+    });
+    let saved = vo_core::connection::HostsFile::at(file.clone())
+        .load()
+        .unwrap();
+    assert_eq!(saved, ["qemu+ssh://will@homelab.lan/system"]);
+
+    // Adding it again doesn't duplicate it.
+    view.update(cx, |w, cx| {
+        w.add_host("qemu+ssh://will@homelab.lan/system", true, cx)
+    });
+    view.read_with(cx, |w, _| {
+        assert_eq!(w.hosts().len(), 1);
+        assert_eq!(w.notice(), Some("homelab.lan is already in the library"));
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn failed_test_shows_the_reason(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut w = MainWindow::new(Vec::new(), cx);
+        w.set_connector(fake_connector());
+        w
+    });
+    view.update_in(cx, |w, window, cx| w.open_connect(window, cx));
+    let dialog = view.read_with(cx, |w, _| w.connect_dialog()).unwrap();
+    dialog.update_in(cx, |d, window, cx| {
+        d.set_transport(vo_core::connection::Transport::Ssh, cx);
+        d.set_field(vo_ui::connect::Field::Host, "unreachable", window, cx);
+    });
+    cx.run_until_parked();
+    let test = cx.debug_bounds("connect-test").expect("Test drawn");
+    cx.simulate_click(test.center(), Modifiers::none());
+    wait_until(&view, cx, "failure", |w, cx| {
+        w.connect_dialog().is_some_and(|d| {
+            matches!(d.read(cx).test_status(), vo_ui::connect::TestStatus::Failed(m) if m.contains("Could not resolve"))
+        })
+    });
+}
+
+#[gpui::test]
+fn home_button_opens_connect(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|_, cx| MainWindow::new(fixtures::demo_hosts(), cx));
+    cx.run_until_parked();
+    let b = cx.debug_bounds("home-connect").expect("Home button drawn");
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert!(view.read_with(cx, |w, _| w.connect_dialog().is_some()));
+}

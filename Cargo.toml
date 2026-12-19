@@ -18,6 +18,7 @@ vo-ui = { path = "crates/vo-ui" }
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 gpui_renderer_wgpu = "=0.3.0"
+gpui-component = "1.0"
 anyhow = "1"
 thiserror = "2"
 xmltree = { version = "0.12", features = ["attribute-order"] }

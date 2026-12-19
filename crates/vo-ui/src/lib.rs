@@ -2,6 +2,7 @@
 //! what the view models say. Every view has screenshot tests under `tests/`.
 
 pub mod assets;
+pub mod connect;
 pub mod fixtures;
 pub mod main_window;
 pub mod settings;
@@ -14,6 +15,15 @@ actions!(
     virt_oxide,
     [CloseTab, OpenSettings, PowerOn, ShutDown, PowerOff, Pause]
 );
+
+/// Sets up gpui-component (text inputs) with virt-oxide's bundled fonts, so
+/// it never reaches for system fonts that may not be installed.
+pub fn init_components(cx: &mut App) {
+    gpui_component::init(cx);
+    let theme = cx.global_mut::<gpui_component::Theme>();
+    theme.font_family = theme::UI_FONT.into();
+    theme.mono_font_family = theme::MONO_FONT.into();
+}
 
 /// VMware Workstation's shortcuts where they exist.
 pub fn bind_keys(cx: &mut App) {
