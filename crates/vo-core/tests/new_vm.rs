@@ -408,3 +408,39 @@ fn a_linux_install_ejects_its_disc_on_the_first_shutdown() {
     vm.iso = None;
     assert_eq!(Domain::parse(&vm.to_xml()).unwrap().install_media(), None);
 }
+
+/// XP, 2000, NT and 9x have no SATA (AHCI) driver, and q35 has no IDE, so
+/// they get the i440fx `pc` machine with IDE disks and BIOS, as
+/// virt-manager gives them.
+#[test]
+fn old_windows_gets_the_pc_machine_with_ide() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/osinfo");
+    let db = OsDb::load_dir(&dir).unwrap();
+    for id in ["winxp", "win2k", "win2k3", "winnt4.0", "win98", "win95"] {
+        let p = db.profile(id).unwrap();
+        assert!(p.legacy_pc, "{id}");
+        assert_eq!(p.disk_bus, DiskBus::Ide, "{id}");
+        let mut vm = NewVm::new(&p, &caps(), &[]);
+        vm.iso = Some("/isos/old.iso".into());
+        vm.storage = Some(pool());
+        let xml = vm.to_xml();
+        let dom = Domain::parse(&xml).unwrap();
+        assert_eq!(dom.machine(), Some("pc"), "{id}");
+        assert_eq!(dom.firmware(), Firmware::Bios, "{id}");
+        assert!(
+            dom.disks().iter().all(|d| d.bus == DiskBus::Ide),
+            "{id}: {xml}"
+        );
+        assert!(
+            xml.contains("piix3-uhci"),
+            "USB 1 for the tablet, {id}: {xml}"
+        );
+        assert!(!xml.contains("qemu-xhci"), "{id}");
+    }
+    // Vista and later have AHCI: they stay on q35.
+    for id in ["win2k12", "win11"] {
+        let p = db.profile(id).unwrap();
+        assert!(!p.legacy_pc, "{id}");
+        assert_eq!(NewVm::new(&p, &caps(), &[]).machine, "pc-q35-10.1", "{id}");
+    }
+}

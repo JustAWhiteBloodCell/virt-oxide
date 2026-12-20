@@ -20,7 +20,7 @@ Every feature has tests, and every reported problem gets a regression test
 that would have caught it, written and seen failing **before** the fix. Name
 tests after what the user expects (`typing_keeps_the_console_grabbed`), not
 the bug. Never delete or weaken an existing test to get green.
-[CLAUDE.md](CLAUDE.md) lists every complaint so far and the test that covers
+[AGENTS.md](AGENTS.md) lists every complaint so far and the test that covers
 it, plus known GPUI traps.
 
 Before you push, run:

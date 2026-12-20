@@ -149,7 +149,24 @@ fn builtin_database_knows_the_common_installers() {
 fn search_matches_names_and_short_ids() {
     let db = db();
     let hits: Vec<_> = db.search("windows").map(|o| o.short_id.as_str()).collect();
-    assert_eq!(hits, ["win11", "win10", "win8.1"], "newest first");
+    assert_eq!(
+        hits,
+        [
+            "win11",
+            "win10",
+            "win2k12r2",
+            "win8.1",
+            "win2k12",
+            "win2k3",
+            "winxp",
+            "win2k",
+            "win98",
+            "winnt4.0",
+            "win95",
+            "win3.1"
+        ],
+        "newest first"
+    );
     let hits: Vec<_> = db
         .search("fedora 41")
         .map(|o| o.short_id.as_str())
@@ -243,4 +260,199 @@ fn uncommon_oses_get_buses_they_have_drivers_for() {
     // Modern Windows keeps e1000e, which it has a driver for out of the box.
     assert_eq!(db.profile("win10").unwrap().nic_model, "e1000e");
     assert_eq!(db.profile("win11").unwrap().nic_model, "e1000e");
+}
+
+/// An ISO 9660 image whose root directory holds `files` (empty files, as
+/// `NAME;1` like a real disc).
+fn iso_with_files(volume_id: &str, files: &[&str]) -> Vec<u8> {
+    let mut data = iso_with_volume_id(volume_id);
+    data.resize(0x8000 + 2048 * 3, 0);
+    // The root directory at sector 18.
+    let root_lba: u32 = 18;
+    let mut dir = Vec::new();
+    let mut record = |name: &[u8], flags: u8| {
+        let len = 33 + name.len() + (1 - name.len() % 2);
+        let mut r = vec![0u8; len];
+        r[0] = len as u8;
+        r[2..6].copy_from_slice(&root_lba.to_le_bytes());
+        r[25] = flags;
+        r[32] = name.len() as u8;
+        r[33..33 + name.len()].copy_from_slice(name);
+        dir.extend(r);
+    };
+    record(&[0], 2);
+    record(&[1], 2);
+    for f in files {
+        if let Some(d) = f.strip_suffix('/') {
+            record(d.as_bytes(), 2);
+        } else {
+            record(format!("{f};1").as_bytes(), 0);
+        }
+    }
+    data.resize(root_lba as usize * 2048 + 2048, 0);
+    data[root_lba as usize * 2048..][..dir.len()].copy_from_slice(&dir);
+    // The primary volume descriptor's root record points there.
+    let root = &mut data[0x8000 + 156..0x8000 + 190];
+    root[0] = 34;
+    root[2..6].copy_from_slice(&root_lba.to_le_bytes());
+    root[10..14].copy_from_slice(&2048u32.to_le_bytes());
+    root[25] = 2;
+    root[32] = 1;
+    data
+}
+
+fn detect_bytes(db: &OsDb, iso: Vec<u8>, name: &str) -> Option<String> {
+    let dir = std::env::temp_dir().join(format!("vo-osinfo-old-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, iso).unwrap();
+    let found = db.detect_iso(&path).map(|o| o.short_id.clone());
+    std::fs::remove_dir_all(&dir).ok();
+    found
+}
+
+/// Will: "it detected windows xp as win3.1". XP discs are 32-bit, and only
+/// 64-bit media were looked at; a 64-bit host runs them all the same.
+#[test]
+fn windows_xp_is_detected_from_its_volume_id() {
+    let db = db();
+    assert_eq!(
+        db.detect("GRTMPVOL_EN").map(|o| o.short_id.as_str()),
+        Some("winxp")
+    );
+    assert_eq!(
+        db.detect("WXPFPP_EN").map(|o| o.short_id.as_str()),
+        Some("winxp")
+    );
+}
+
+/// Will: "windows nt 4 as server 2012". Old Windows discs carry tag files
+/// in their root that say what they are, whatever the volume is called.
+#[test]
+fn old_windows_discs_are_known_by_their_tag_files() {
+    let db = db();
+    let cases: [(&str, &[&str], &str); 5] = [
+        ("NTSRV40", &["CDROM_S.40", "I386/"], "winnt4.0"),
+        ("NTWKS40", &["CDROM_W.40", "I386/"], "winnt4.0"),
+        ("W2PFPP_EN", &["CDROM_NT.5", "CDROM_IP.5", "I386/"], "win2k"),
+        (
+            "XPSP3",
+            &["WIN51", "WIN51IP", "WIN51IP.SP3", "I386/"],
+            "winxp",
+        ),
+        ("SRV2003", &["WIN52", "WIN52IS", "I386/"], "win2k3"),
+    ];
+    for (volume, files, want) in cases {
+        let iso = iso_with_files(volume, files);
+        assert_eq!(
+            detect_bytes(&db, iso, &format!("{want}.iso")).as_deref(),
+            Some(want),
+            "{volume} with {files:?}"
+        );
+    }
+    // A disc without tag files still goes by its volume ID.
+    let fedora = iso_with_files("Fedora-WS-Live-41-1-4", &["EFI/"]);
+    assert_eq!(
+        detect_bytes(&db, fedora, "f.iso").as_deref(),
+        Some("fedora41")
+    );
+}
+
+/// Windows' internal version numbers (NT 4.0 is 4.0 and so is Windows 95)
+/// say nothing in a file name; the product name does.
+#[test]
+fn old_windows_is_guessed_from_its_product_name() {
+    let db = db();
+    let guess = |n: &str| db.guess_from_file_name(n).map(|o| o.short_id.clone());
+    for (file, want) in [
+        ("Windows XP Professional SP3.iso", "winxp"),
+        (
+            "en_windows_xp_professional_with_service_pack_3_x86_cd_x14-80428.iso",
+            "winxp",
+        ),
+        ("Windows NT 4.0 Server.iso", "winnt4.0"),
+        ("Microsoft Windows NT Server 4.0 (x86).iso", "winnt4.0"),
+        ("Windows 2000 Professional.iso", "win2k"),
+        ("Windows 98 SE.iso", "win98"),
+        ("Windows Server 2012 R2.iso", "win2k12r2"),
+        ("Windows Server 2012.iso", "win2k12"),
+    ] {
+        assert_eq!(guess(file).as_deref(), Some(want), "{file}");
+    }
+}
+
+/// Will: "opensuse is picked up as mageia". Mageia 1's discs are called
+/// `1-x86_64`, and that pattern was matched anywhere in a volume ID, so
+/// any openSUSE release ending in .1 was Mageia. Patterns match from the
+/// start of the volume ID.
+#[test]
+fn opensuse_is_not_mistaken_for_mageia() {
+    let db = db();
+    let detect = |v: &str| db.detect(v).map(|o| o.short_id.clone());
+    assert_eq!(
+        detect("openSUSE-Leap-15.6-DVD-x86_64").as_deref(),
+        Some("opensuse15.6")
+    );
+    assert_eq!(
+        detect("openSUSE-Leap-15.6-NET-x86_64-Build710.3").as_deref(),
+        Some("opensuse15.6")
+    );
+    for other in [
+        "openSUSE-Leap-Micro-6.1-x86_64",
+        "openSUSE-Leap-16.1-x86_64",
+        "Install-Tumbleweed-1-x86_64",
+    ] {
+        assert_ne!(detect(other).as_deref(), Some("mageia1"), "{other}");
+    }
+    assert_eq!(
+        detect("1-x86_64").as_deref(),
+        Some("mageia1"),
+        "Mageia 1 itself"
+    );
+}
+
+/// A pattern that names more of the volume ID beats a vaguer one: CentOS
+/// 6.10 claims every ID starting `CentOS`.
+#[test]
+fn the_most_specific_volume_pattern_wins() {
+    let dir = std::env::temp_dir().join(format!("vo-osinfo-centos-{}", std::process::id()));
+    let os = dir.join("os/centos.org");
+    std::fs::create_dir_all(&os).unwrap();
+    let media = |id: &str, vol: &str, date: &str| {
+        format!(
+            "<libosinfo version='0.0.1'><os id='http://centos.org/{id}'><short-id>{id}</short-id>\
+             <name>{id}</name><family>linux</family><distro>centos</distro><release-date>{date}</release-date>\
+             <media arch='x86_64'><iso><volume-id>{vol}</volume-id></iso></media></os></libosinfo>"
+        )
+    };
+    std::fs::write(
+        os.join("a.xml"),
+        media("centos6.10", "CentOS", "2018-07-03"),
+    )
+    .unwrap();
+    std::fs::write(
+        os.join("b.xml"),
+        media(
+            "centos-stream9",
+            "CentOS-Stream-9-BaseOS-x86_64",
+            "2017-01-01",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        os.join("c.xml"),
+        media("centos-old", "CentOS", "2001-01-01"),
+    )
+    .unwrap();
+    let db = OsDb::load_dir(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(
+        db.detect("CentOS-Stream-9-BaseOS-x86_64").unwrap().short_id,
+        "centos-stream9"
+    );
+    assert_eq!(
+        db.detect("CentOS_6.10_Final").unwrap().short_id,
+        "centos6.10",
+        "equal: newest"
+    );
 }

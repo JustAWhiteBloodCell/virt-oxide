@@ -18,6 +18,8 @@ pub enum VolumeBrowserEvent {
     Chosen(String),
     /// Pick a file on this computer instead.
     BrowseLocal,
+    /// Re-read the host's pools, for files copied in since.
+    Refresh,
     Cancel,
 }
 
@@ -30,6 +32,8 @@ pub struct VolumeBrowser {
     storage: Option<StorageView>,
     pool: Option<String>,
     selected: Option<String>,
+    /// Refresh was pressed and the host hasn't answered yet.
+    refreshing: bool,
 }
 
 impl EventEmitter<VolumeBrowserEvent> for VolumeBrowser {}
@@ -43,6 +47,7 @@ impl VolumeBrowser {
             storage: None,
             pool: None,
             selected: None,
+            refreshing: false,
         }
     }
 
@@ -71,6 +76,7 @@ impl VolumeBrowser {
                 .map(|p| (*p).to_owned());
         }
         self.storage = Some(storage);
+        self.refreshing = false;
         cx.notify();
     }
 
@@ -275,6 +281,26 @@ impl Render for VolumeBrowser {
                                 })),
                         )
                     })
+                    .child(
+                        button(
+                            &t,
+                            if self.refreshing {
+                                "Refreshing…"
+                            } else {
+                                "Refresh"
+                            },
+                        )
+                        .id("browse-refresh")
+                        .active(|s| s.opacity(0.75))
+                        .debug_selector(|| "browse-refresh".into())
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.refreshing = true;
+                                cx.emit(VolumeBrowserEvent::Refresh);
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .child(div().flex_1())
                     .child(
                         button(&t, "Cancel")
