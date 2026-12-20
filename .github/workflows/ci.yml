@@ -38,3 +38,24 @@ jobs:
             crates/*/tests/snapshots/*.new.png
             crates/*/tests/snapshots/*.diff.png
           if-no-files-found: ignore
+
+  rpm:
+    # Builds the Fedora package the way Copr would: vendored crates, no
+    # network during rpmbuild. The RPM is kept as a build artifact.
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+    steps:
+      - name: Build tools
+        run: dnf install -y --setopt=install_weak_deps=False git rpm-build dnf-plugins-core rustup
+      - uses: actions/checkout@v7
+      - name: Build dependencies
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          dnf builddep -y --skip-unavailable packaging/rpm/virt-oxide.spec
+          # build.sh falls back to this if Fedora's Rust is older than the spec needs.
+          rustup-init -y --profile minimal --default-toolchain none --no-modify-path
+      - run: packaging/rpm/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fedora-rpm
+          path: target/rpm/RPMS/*/*.rpm

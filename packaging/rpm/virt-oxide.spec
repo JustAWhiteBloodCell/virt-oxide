@@ -1,0 +1,103 @@
+# virt-oxide for Fedora. Crates are vendored into a second tarball, so the
+# build needs no network (as on Copr and koji). Make both tarballs and build
+# with packaging/rpm/build.sh.
+
+%global app_id io.github.justawhitebloodcell.VirtOxide
+
+Name:           virt-oxide
+Version:        0.1.0
+Release:        1%{?dist}
+Summary:        Libvirt virtual machine manager that feels like VMware Workstation
+
+# virt-oxide is GPL-3.0-or-later; the Inter and JetBrains Mono fonts built
+# into the binary are OFL-1.1; the vendored crates are under their own
+# licenses, listed in LICENSE.dependencies.
+License:        GPL-3.0-or-later AND OFL-1.1
+URL:            https://github.com/JustAWhiteBloodCell/virt-oxide
+Source0:        %{name}-%{version}.tar.gz
+Source1:        %{name}-%{version}-vendor.tar.gz
+
+ExclusiveArch:  x86_64 aarch64
+
+BuildRequires:  cargo >= 1.100
+BuildRequires:  rust >= 1.100
+BuildRequires:  gcc
+BuildRequires:  clang-devel
+BuildRequires:  pkgconfig(libvirt)
+BuildRequires:  pkgconfig(xkbcommon)
+BuildRequires:  pkgconfig(xkbcommon-x11)
+BuildRequires:  pkgconfig(xcb)
+BuildRequires:  pkgconfig(wayland-client)
+BuildRequires:  pkgconfig(fontconfig)
+BuildRequires:  pkgconfig(freetype2)
+BuildRequires:  pkgconfig(vulkan)
+BuildRequires:  desktop-file-utils
+BuildRequires:  libappstream-glib
+
+# wgpu opens Vulkan at run time, so nothing links it.
+Requires:       vulkan-loader
+Requires:       hicolor-icon-theme
+Recommends:     mesa-vulkan-drivers
+# Local VMs: libvirt's QEMU driver and its default network.
+Recommends:     libvirt-daemon-kvm
+Recommends:     libvirt-daemon-config-network
+# qemu+ssh:// hosts and their consoles go through ssh.
+Recommends:     openssh-clients
+# Guest OS names in the New VM wizard.
+Recommends:     osinfo-db
+
+%description
+virt-oxide is a fast, native manager for libvirt virtual machines that aims
+to feel like VMware Workstation: VMs open in tabs on their live VNC or SPICE
+console, with snapshots, networks, storage, GPU passthrough and hardware
+settings a click away, on this computer or on qemu+ssh:// hosts.
+
+%prep
+%autosetup -a1
+# Build with the distribution's Rust, not the toolchain the file pins.
+rm -f rust-toolchain.toml
+mkdir -p .cargo
+cat >> .cargo/config.toml <<'CFG'
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+CFG
+
+%build
+export RUSTFLAGS="%{?build_rustflags}"
+cargo build --release --frozen -p virt-oxide
+# Name the licenses of everything linked in.
+( cd vendor && for d in */; do
+    lic=$(sed -n 's/^license = "\(.*\)"/\1/p' "$d/Cargo.toml" | head -n1)
+    echo "${d%/}: ${lic:-see crate}"
+  done ) > LICENSE.dependencies
+
+%install
+install -Dpm 0755 target/release/virt-oxide %{buildroot}%{_bindir}/virt-oxide
+install -Dpm 0644 packaging/%{app_id}.desktop \
+    %{buildroot}%{_datadir}/applications/%{app_id}.desktop
+install -Dpm 0644 packaging/%{app_id}.metainfo.xml \
+    %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
+install -Dpm 0644 packaging/%{app_id}.svg \
+    %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
+
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}.desktop
+appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
+# The test suite renders with GPUI and needs a GPU-less Vulkan driver and
+# fonts; CI runs it. Here, check the binary starts and links.
+%{buildroot}%{_bindir}/virt-oxide --version
+
+%files
+%license LICENSE LICENSE.dependencies assets/fonts/OFL-Inter.txt assets/fonts/OFL-JetBrainsMono.txt
+%doc README.md
+%{_bindir}/virt-oxide
+%{_datadir}/applications/%{app_id}.desktop
+%{_metainfodir}/%{app_id}.metainfo.xml
+%{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
+
+%changelog
+* Sun Dec 20 2026 virt-oxide contributors - 0.1.0-1
+- First package

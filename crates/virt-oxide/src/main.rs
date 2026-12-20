@@ -19,6 +19,9 @@ use vo_libvirt::{FakeHypervisor, Hypervisor, HypervisorError, LibvirtHypervisor}
 use vo_ui::fixtures;
 use vo_ui::main_window::{ConnectFn, Connector, MainWindow};
 
+/// The desktop file, icon and AppStream id (see `packaging/`).
+const APP_ID: &str = "io.github.justawhitebloodcell.VirtOxide";
+
 enum Mode {
     Demo,
     /// URIs from the command line; nothing is saved.
@@ -130,6 +133,21 @@ fn build(mode: Mode, cx: &mut gpui::Context<MainWindow>) -> MainWindow {
 }
 
 fn main() {
+    if std::env::args()
+        .skip(1)
+        .any(|a| a == "--version" || a == "-V")
+    {
+        println!("virt-oxide {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if std::env::args().skip(1).any(|a| a == "--help" || a == "-h") {
+        println!(
+            "Usage: virt-oxide [--uri URI ...] [--demo]\n\n\
+             Opens the hosts you've added, or just the given libvirt URIs.\n\
+             --demo shows example hosts without touching libvirt."
+        );
+        return;
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mode = mode_from_args();
     gpui_platform::application().run(move |cx: &mut App| {
@@ -149,6 +167,8 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Matches the desktop file, so docks show its icon and name.
+                app_id: Some(APP_ID.into()),
                 titlebar: Some(TitlebarOptions {
                     title: Some("virt-oxide".into()),
                     ..Default::default()

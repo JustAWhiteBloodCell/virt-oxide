@@ -143,6 +143,25 @@ cargo run -p virt-oxide -- --demo               # in-memory demo hosts from the 
 cargo run -p virt-oxide -- --uri qemu+ssh://you@homelab/system   # just these, nothing saved
 ```
 
+### Fedora package
+
+`packaging/rpm/build.sh` builds an RPM from the checked-in tree, with every
+crate vendored so `rpmbuild` itself needs no network (the same sources work
+on Copr; `build.sh --srpm` makes just the source RPM). It needs `git`,
+`rpm-build` and the spec's build dependencies:
+
+```sh
+sudo dnf install git rpm-build dnf-plugins-core
+sudo dnf builddep packaging/rpm/virt-oxide.spec
+packaging/rpm/build.sh
+sudo dnf install target/rpm/RPMS/x86_64/virt-oxide-*.rpm
+```
+
+If Fedora's Rust is older than 1.100, the script builds with rustup's 1.100
+instead. The package installs `virt-oxide` with a desktop entry, icon and
+AppStream metadata, and recommends libvirt's KVM daemon and default network.
+CI builds the RPM on every push (the `fedora-rpm` artifact).
+
 Add hosts with **+ Host** in the library or **Connect to a Host** on the Home
 tab: pick this computer or a remote host over SSH, test the connection, and
 connect. Saved hosts live in `~/.config/virt-oxide/hosts`, one libvirt URI per

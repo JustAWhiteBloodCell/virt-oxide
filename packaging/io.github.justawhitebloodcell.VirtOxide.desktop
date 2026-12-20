@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=virt-oxide
+GenericName=Virtual Machine Manager
+Comment=Create, run and manage libvirt virtual machines
+Exec=virt-oxide
+Icon=io.github.justawhitebloodcell.VirtOxide
+Terminal=false
+Categories=System;Emulator;
+Keywords=vm;virtual machine;libvirt;qemu;kvm;virtualization;
+StartupNotify=true
+StartupWMClass=io.github.justawhitebloodcell.VirtOxide

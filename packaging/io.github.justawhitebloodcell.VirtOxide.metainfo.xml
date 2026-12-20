@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.justawhitebloodcell.VirtOxide</id>
+  <name>virt-oxide</name>
+  <summary>Create, run and manage libvirt virtual machines</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.justawhitebloodcell">
+    <name>virt-oxide contributors</name>
+  </developer>
+  <description>
+    <p>
+      virt-oxide is a fast, native manager for libvirt virtual machines that
+      aims to feel like VMware Workstation: VMs open in tabs on their live
+      VNC or SPICE console, with snapshots, networks, storage and hardware
+      settings a click away.
+    </p>
+    <ul>
+      <li>Local and qemu+ssh:// hosts</li>
+      <li>Built-in VNC and SPICE consoles, with clipboard sharing</li>
+      <li>Snapshot tree, network editor and storage manager</li>
+      <li>GPU passthrough and virgl/Venus 3D settings</li>
+      <li>A history of every XML change, with one-click restore</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.justawhitebloodcell.VirtOxide.desktop</launchable>
+  <url type="homepage">https://github.com/JustAWhiteBloodCell/virt-oxide</url>
+  <url type="bugtracker">https://github.com/JustAWhiteBloodCell/virt-oxide/issues</url>
+  <provides>
+    <binary>virt-oxide</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-20"/>
+  </releases>
+</component>
