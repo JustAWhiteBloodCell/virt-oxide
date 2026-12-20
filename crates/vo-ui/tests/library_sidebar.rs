@@ -108,3 +108,39 @@ fn width_and_collapsed_state_come_back_next_time(cx: &mut TestAppContext) {
     click(cx, "library-expand");
     assert_eq!(p.get("library_open").as_deref(), Some("true"));
 }
+
+#[gpui::test]
+fn a_long_library_scrolls(cx: &mut TestAppContext) {
+    use vo_core::library::{HostKind, HostNode, HostStatus, VmNode};
+    cx.update(vo_ui::bind_keys);
+    cx.update(vo_ui::init_components);
+    let vms = (0..60)
+        .map(|i| VmNode {
+            name: format!("vm-{i:02}"),
+            state: vo_model::PowerState::ShutOff,
+            gpu: false,
+        })
+        .collect();
+    let hosts = vec![HostNode {
+        label: "big".into(),
+        kind: HostKind::System,
+        status: HostStatus::Connected,
+        vms,
+    }];
+    let (_view, cx) = cx.add_window_view(move |_, cx| MainWindow::new(hosts, cx));
+    cx.run_until_parked();
+    let first = cx.debug_bounds("library-vm-vm-00").expect("listed");
+    let window_h = cx.update(|w, _| w.viewport_size().height);
+    let last = cx.debug_bounds("library-vm-vm-59").expect("listed");
+    assert!(last.top() > window_h, "the list runs past the window");
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: first.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-3000.))),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: Default::default(),
+    });
+    cx.run_until_parked();
+    let last = cx.debug_bounds("library-vm-vm-59").expect("listed");
+    assert!(last.bottom() <= window_h, "scrolled to the end: {last:?}");
+}
