@@ -185,3 +185,56 @@ fn main_window_delete_vm() {
     });
     vo_snap::assert_snapshot!("main_window_delete_vm", image);
 }
+
+#[gpui::test]
+fn right_clicking_a_library_vm_shows_its_vm_menu(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    let b = cx.debug_bounds("library-vm-arch-gpu").expect("listed");
+    cx.simulate_mouse_down(b.center(), gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(b.center(), gpui::MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |w, _| w.context_menu_open()));
+    assert_eq!(
+        view.read_with(cx, |w, _| w.active_tab_title().to_owned()),
+        "arch-gpu"
+    );
+    assert_eq!(
+        *sent.0.borrow(),
+        vec![HostCommand::FetchXml("arch-gpu".into())]
+    );
+    click(cx, "menu-item-delete");
+    assert!(!view.read_with(cx, |w, _| w.context_menu_open()));
+    let d = view
+        .read_with(cx, |w, _| w.delete_dialog())
+        .expect("dialog");
+    // Its configuration is still on its way: nothing to tick yet.
+    d.read_with(cx, |d, _| assert!(d.checked().is_empty()));
+    click(cx, "delete-confirm");
+    assert!(
+        view.read_with(cx, |w, _| w.delete_dialog()).is_some(),
+        "waits for the disks"
+    );
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Xml {
+                name: "arch-gpu".into(),
+                xml: fixtures::ARCH_GPU_XML.into(),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    d.read_with(cx, |d, _| assert_eq!(d.checked(), vec![true, false]));
+}
+
+#[gpui::test]
+fn the_right_click_menu_closes_when_clicking_elsewhere(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx);
+    let b = cx.debug_bounds("library-vm-arch-gpu").expect("listed");
+    cx.simulate_mouse_down(b.center(), gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(b.center(), gpui::MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    click(cx, "tool-search");
+    assert!(!view.read_with(cx, |w, _| w.context_menu_open()));
+}

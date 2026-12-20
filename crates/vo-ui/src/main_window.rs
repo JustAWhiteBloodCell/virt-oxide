@@ -158,6 +158,8 @@ pub struct MainWindow {
     /// Renames sent, as (host, old, new): the tab takes the new name once
     /// the host lists it.
     renaming: Vec<(usize, String, String)>,
+    /// Where a library VM was right-clicked: its VM menu shows there.
+    context_menu: Option<gpui::Point<gpui::Pixels>>,
     prefs: Option<vo_core::prefs::Prefs>,
     /// Where each VM's saved definitions are kept, shared with the host
     /// workers; `None` keeps no history.
@@ -214,6 +216,7 @@ impl MainWindow {
             delete_vm: None,
             rename_vm: None,
             renaming: Vec::new(),
+            context_menu: None,
             prefs: None,
             history_store: None,
             networks: None,
@@ -389,6 +392,11 @@ impl MainWindow {
         self.open_menu
     }
 
+    /// Whether a library VM's right-click menu is showing.
+    pub fn context_menu_open(&self) -> bool {
+        self.context_menu.is_some()
+    }
+
     pub fn set_open_menu(&mut self, title: Option<&'static str>, cx: &mut Context<Self>) {
         self.open_menu = title;
         cx.notify();
@@ -479,9 +487,8 @@ impl MainWindow {
             .and_then(|t| match &t.config {
                 TabConfig::Loaded(d) => Some(d.to_xml()),
                 _ => None,
-            })
-            .unwrap_or_default();
-        let dialog = cx.new(|_| DeleteVmDialog::new(&key.1, &xml));
+            });
+        let dialog = cx.new(|_| DeleteVmDialog::new(&key.1, xml.as_deref()));
         let k = key.clone();
         let sub = cx.subscribe(&dialog, move |this, _, ev: &DeleteVmEvent, cx| {
             this.delete_vm = None;
@@ -1280,6 +1287,12 @@ impl MainWindow {
                 }
             }
             HostEvent::Xml { name, xml } => {
+                if let Some(((h, n), d, _)) = &self.delete_vm
+                    && *h == host
+                    && *n == name
+                {
+                    d.update(cx, |d, cx| d.set_xml(&xml, cx));
+                }
                 if let Some(dir) = self.unpacked.remove(&(host, name.clone())) {
                     let _ = std::fs::remove_dir_all(dir);
                 }
@@ -1586,16 +1599,27 @@ impl MainWindow {
                             }))
                             .child(title),
                     )
-                    .when(open, |d| d.child(gpui::deferred(self.menu_dropdown(m, cx))))
+                    .when(open, |d| {
+                        d.child(gpui::deferred(
+                            self.menu_dropdown(m, false, cx)
+                                .absolute()
+                                .top(px(30.))
+                                .left_0(),
+                        ))
+                    })
             }))
     }
 
-    fn menu_dropdown(&self, m: vo_core::menu::Menu, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A menu's items in a dropdown: under its title in the bar, or (with
+    /// `at_pointer`) where a library VM was right-clicked.
+    fn menu_dropdown(
+        &self,
+        m: vo_core::menu::Menu,
+        at_pointer: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let t = self.theme;
         div()
-            .absolute()
-            .top(px(30.))
-            .left_0()
             .min_w(px(260.))
             .py(px(4.))
             .bg(t.panel)
@@ -1605,7 +1629,12 @@ impl MainWindow {
             .shadow_lg()
             .text_color(t.text)
             .occlude()
-            .on_mouse_down_out(cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+            .on_mouse_down_out(cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                if at_pointer {
+                    this.context_menu = None;
+                    cx.notify();
+                    return;
+                }
                 // A click on the bar itself is the titles' to handle.
                 if ev.position.y < px(MENU_BAR_HEIGHT) {
                     return;
@@ -1642,6 +1671,7 @@ impl MainWindow {
                                     return;
                                 }
                                 this.open_menu = None;
+                                this.context_menu = None;
                                 this.run_palette(PaletteAction::Run(command), window, cx);
                                 cx.notify();
                             }))
@@ -1927,9 +1957,22 @@ impl MainWindow {
                         .child(dot(self.state_color(vm.state)))
                         .child(div().flex_1().child(vm.name.clone()))
                         .children(right)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.request_open(hi, &name, cx)
-                        })),
+                        .on_click({
+                            let name = name.clone();
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.request_open(hi, &name, cx)
+                            })
+                        })
+                        // Right-click: the VM menu, for this VM.
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                this.request_open(hi, &name, cx);
+                                this.open_menu = None;
+                                this.context_menu = Some(ev.position);
+                                cx.notify();
+                            }),
+                        ),
                 );
             }
         }
@@ -2532,6 +2575,17 @@ impl Render for MainWindow {
                     )
                 }
             })
+            .children(self.context_menu.and_then(|at| {
+                let vm = vo_core::menu::menus(&self.menu_context())
+                    .into_iter()
+                    .find(|m| m.title == "VM")?;
+                Some(gpui::deferred(
+                    gpui::anchored()
+                        .position(at)
+                        .snap_to_window()
+                        .child(self.menu_dropdown(vm, true, cx)),
+                ))
+            }))
             .children(self.modal())
             .children(self.palette.as_ref().map(|(p, _)| {
                 div()

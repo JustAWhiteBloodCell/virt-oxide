@@ -20,27 +20,37 @@ pub enum DeleteVmEvent {
 pub struct DeleteVmDialog {
     theme: Theme,
     vm: String,
-    choices: Vec<DiskChoice>,
+    /// `None` until the VM's configuration has been read.
+    choices: Option<Vec<DiskChoice>>,
 }
 
 impl EventEmitter<DeleteVmEvent> for DeleteVmDialog {}
 
 impl DeleteVmDialog {
-    pub fn new(vm: &str, xml: &str) -> Self {
+    /// `xml`: the VM's configuration, or `None` while it's being read
+    /// (Delete waits for it, so no disk goes unoffered).
+    pub fn new(vm: &str, xml: Option<&str>) -> Self {
         Self {
             theme: Theme::dark(),
             vm: vm.to_owned(),
-            choices: delete_choices(xml),
+            choices: xml.map(delete_choices),
+        }
+    }
+
+    pub fn set_xml(&mut self, xml: &str, cx: &mut Context<Self>) {
+        if self.choices.is_none() {
+            self.choices = Some(delete_choices(xml));
+            cx.notify();
         }
     }
 
     /// Which disks are ticked, in order.
     pub fn checked(&self) -> Vec<bool> {
-        self.choices.iter().map(|c| c.checked).collect()
+        self.choices.iter().flatten().map(|c| c.checked).collect()
     }
 
     fn toggle(&mut self, i: usize, cx: &mut Context<Self>) {
-        if let Some(c) = self.choices.get_mut(i) {
+        if let Some(c) = self.choices.as_mut().and_then(|c| c.get_mut(i)) {
             c.checked = !c.checked;
             cx.notify();
         }
@@ -51,7 +61,9 @@ impl Render for DeleteVmDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = crate::theme::active(cx);
         let t = self.theme;
-        let n = self.choices.iter().filter(|c| c.checked).count();
+        let loaded = self.choices.is_some();
+        let choices = self.choices.clone().unwrap_or_default();
+        let n = choices.iter().filter(|c| c.checked).count();
         let what = match n {
             0 => "The disk images stay where they are.".to_owned(),
             1 => "The ticked disk image is deleted too. This can't be undone.".to_owned(),
@@ -91,14 +103,17 @@ impl Render for DeleteVmDialog {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .when(self.choices.is_empty(), |d| {
+                    .when(!loaded, |d| {
+                        d.child(div().text_color(t.text_muted).child("Reading its disks…"))
+                    })
+                    .when(loaded && choices.is_empty(), |d| {
                         d.child(
                             div()
                                 .text_color(t.text_muted)
                                 .child("It has no disk images."),
                         )
                     })
-                    .children(self.choices.iter().enumerate().map(|(i, c)| {
+                    .children(choices.iter().enumerate().map(|(i, c)| {
                         let id = format!("delete-disk-{i}");
                         div()
                             .id(i)
@@ -146,11 +161,14 @@ impl Render for DeleteVmDialog {
                         primary_button(&t, "Delete")
                             .bg(t.fail)
                             .border_color(t.fail)
+                            .when(!loaded, |d| d.opacity(0.5))
                             .id("delete-confirm")
                             .debug_selector(|| "delete-confirm".into())
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                let disks = this
-                                    .choices
+                                let Some(choices) = &this.choices else {
+                                    return;
+                                };
+                                let disks = choices
                                     .iter()
                                     .filter(|c| c.checked)
                                     .map(|c| c.path.clone())

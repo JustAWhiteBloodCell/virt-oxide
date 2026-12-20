@@ -280,11 +280,27 @@ fn works_against_libvirt_test_driver() {
     };
     assert_eq!(name, "test");
     assert!(xml.contains("<name>test</name>"));
+    // Restart and reset leave it running: nothing changes, nothing fails.
+    w.send(HostCommand::Reboot("test".into()));
+    w.send(HostCommand::Reset("test".into()));
     w.send(HostCommand::PowerOff("test".into()));
     assert_eq!(
         next(&rx),
         HostEvent::Domains(vec![vm("test", PowerState::ShutOff, false)])
     );
+    w.send(HostCommand::Rename {
+        name: "test".into(),
+        new_name: "renamed".into(),
+    });
+    assert_eq!(
+        next(&rx),
+        HostEvent::Domains(vec![vm("renamed", PowerState::ShutOff, false)])
+    );
+    w.send(HostCommand::Delete {
+        name: "renamed".into(),
+        disks: vec![],
+    });
+    assert_eq!(next(&rx), HostEvent::Domains(vec![]));
 }
 
 #[test]
