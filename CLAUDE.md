@@ -77,6 +77,8 @@ each new one.
 | Window size not remembered (VMware remembers) | `resizing_the_window_is_remembered`, `open_tabs_come_back_at_the_next_start`, `a_vms_window_comes_back_at_its_last_size` |
 | Hosts couldn't fold; no tray | `a_host_folds_shut_and_stays_that_way`, `tests/tray.rs` |
 | Wanted an AppImage (release build) | `an_appimage_launches_the_appimage_not_its_mount`, CI `appimage` job |
+| Haiku got a virtio disk it can't boot | `haiku_gets_a_disk_and_adapter_it_can_boot_and_use`, `uncommon_oses_get_buses_they_have_drivers_for` |
+| Disk moved to SATA clashed with the CD's `sda` | `changing_a_disks_bus_gives_it_a_free_name_on_that_bus` |
 
 ## Checks
 

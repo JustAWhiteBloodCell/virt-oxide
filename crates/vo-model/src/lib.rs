@@ -541,7 +541,18 @@ impl Domain {
     /// Moves a disk to another bus and renames its target to match
     /// (`hdc` on IDE becomes `sdc` on SATA). Any `<address>` is dropped so
     /// libvirt assigns one on the new controller.
+    ///
+    /// The disk gets a name on the new bus that no other disk has: the same
+    /// letter when it is free (`hdc` → `sdc`), else the first free one, so
+    /// it never clashes with a CD already on that bus. Its old address is
+    /// dropped so libvirt assigns one on the new controller.
     pub fn set_disk_bus(&mut self, target: &str, bus: DiskBus) -> Result<(), ModelError> {
+        let taken: Vec<String> = self
+            .disks()
+            .into_iter()
+            .map(|d| d.target)
+            .filter(|t| t != target)
+            .collect();
         let disk = self
             .root
             .get_mut_child("devices")
@@ -561,9 +572,20 @@ impl Domain {
         let t = disk
             .get_mut_child("target")
             .expect("matched on target above");
-        let new_dev = match (bus.target_prefix(), target.get(2..)) {
-            (Some(prefix), Some(suffix)) if target.len() > 2 => format!("{prefix}{suffix}"),
-            _ => target.to_owned(),
+        let new_dev = match bus.target_prefix() {
+            Some(prefix) => {
+                let same = target
+                    .get(2..)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!("{prefix}{s}"));
+                same.filter(|t| !taken.contains(t)).unwrap_or_else(|| {
+                    ('a'..='z')
+                        .map(|c| format!("{prefix}{c}"))
+                        .find(|t| !taken.contains(t))
+                        .unwrap_or_else(|| format!("{prefix}aa"))
+                })
+            }
+            None => target.to_owned(),
         };
         t.attributes.insert("bus".into(), bus.as_str().into());
         t.attributes.insert("dev".into(), new_dev);

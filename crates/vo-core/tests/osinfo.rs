@@ -211,3 +211,36 @@ fn system_database_loads() {
     );
     assert!(db.profile("win11").unwrap().tpm);
 }
+
+/// Will: "i do not believe haiku supports virtio blk". osinfo-db lists the
+/// driver, but Haiku doesn't boot from it, so it gets SATA and e1000.
+#[test]
+fn haiku_gets_a_disk_and_adapter_it_can_boot_and_use() {
+    let db = db();
+    for id in ["haikur1beta1", "haikur1beta4"] {
+        let p = db.profile(id).unwrap();
+        assert_eq!(p.disk_bus, DiskBus::Sata, "{id}");
+        assert_eq!(p.nic_model, "e1000", "{id}");
+        assert_eq!(p.firmware, Firmware::Bios, "{id}");
+    }
+}
+
+/// The uncommon OSes: virtio only where osinfo-db says the OS has the
+/// driver, otherwise SATA and the e1000 nearly everything has a driver for.
+#[test]
+fn uncommon_oses_get_buses_they_have_drivers_for() {
+    let db = db();
+    let oi = db.profile("openindiana").unwrap();
+    assert_eq!(
+        (oi.disk_bus, oi.nic_model.as_str()),
+        (DiskBus::Virtio, "virtio")
+    );
+    let nb = db.profile("netbsd10.0").unwrap();
+    assert_eq!(
+        (nb.disk_bus, nb.nic_model.as_str()),
+        (DiskBus::Sata, "e1000")
+    );
+    // Modern Windows keeps e1000e, which it has a driver for out of the box.
+    assert_eq!(db.profile("win10").unwrap().nic_model, "e1000e");
+    assert_eq!(db.profile("win11").unwrap().nic_model, "e1000e");
+}

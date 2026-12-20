@@ -265,8 +265,21 @@ impl OsDb {
                     .any(|d| ids.iter().any(|id| d.ends_with(id)))
             })
         };
-        let virtio_disk = linux || has(&["pci/1af4/1001", "pci/1af4/1042"]);
-        let virtio_net = linux || has(&["pci/1af4/1000", "pci/1af4/1041"]);
+        // osinfo-db lists Haiku's virtio-blk driver, but Haiku can't boot
+        // from it reliably (no boot partition found, lockups), so it gets
+        // SATA like an OS with no virtio driver.
+        let virtio_blk_unbootable = family == "haiku";
+        let virtio_disk =
+            !virtio_blk_unbootable && (linux || has(&["pci/1af4/1001", "pci/1af4/1042"]));
+        let nic_model = if linux || has(&["pci/1af4/1000", "pci/1af4/1041"]) {
+            "virtio"
+        } else if (windows && modern) || has(&["pci/8086/10d3"]) {
+            "e1000e"
+        } else {
+            // The oldest Intel adapter QEMU has: the one nearly every OS
+            // without virtio has a driver for (Haiku, the BSDs, DOS, XP).
+            "e1000"
+        };
 
         let ram = nearest(&|o| o.recommended.ram)
             .or_else(|| nearest(&|o| o.minimum.ram))
@@ -295,7 +308,7 @@ impl OsDb {
             } else {
                 DiskBus::Sata
             },
-            nic_model: if virtio_net { "virtio" } else { "e1000e" }.into(),
+            nic_model: nic_model.into(),
             memory_mib: ram / MIB,
             vcpus,
             disk_gib: storage.div_ceil(GIB),

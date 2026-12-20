@@ -186,3 +186,32 @@ fn set_vcpus_keeps_placement_and_everything_else() {
         .collect();
     assert_eq!(changed.len(), 1);
 }
+
+/// Will moved a Haiku disk from virtio to SATA and libvirt refused: the
+/// disk became `sda`, which the installer CD already had.
+#[test]
+fn changing_a_disks_bus_gives_it_a_free_name_on_that_bus() {
+    let xml = r#"<domain type="kvm"><name>default-haiku</name><devices>
+      <disk type="file" device="disk"><source file="/i/haiku.qcow2"/>
+        <target dev="vda" bus="virtio"/>
+        <address type="pci" domain="0x0000" bus="0x04" slot="0x00" function="0x0"/></disk>
+      <disk type="file" device="cdrom"><source file="/i/haiku.iso"/>
+        <target dev="sda" bus="sata"/><readonly/></disk>
+    </devices></domain>"#;
+    let mut d = Domain::parse(xml).unwrap();
+    d.set_disk_bus("vda", DiskBus::Sata).unwrap();
+    let disks = d.disks();
+    assert_eq!(disks[0].bus, DiskBus::Sata);
+    assert_eq!(disks[0].target, "sdb", "sda belongs to the CD");
+    assert_eq!(disks[1].target, "sda", "the CD keeps its name");
+    let out = d.to_xml();
+    assert!(
+        !out.contains("type=\"pci\""),
+        "the old PCI address is dropped: {out}"
+    );
+
+    // And back to virtio: its letter is free there, so it keeps it.
+    d.set_disk_bus("sdb", DiskBus::Virtio).unwrap();
+    assert_eq!(d.disks()[0].target, "vdb");
+    assert_eq!(d.disks()[1].target, "sda");
+}
