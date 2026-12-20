@@ -38,6 +38,8 @@ pub enum Command {
     Rename,
     Delete,
     FullScreen,
+    /// Moves the open VM tab into a window of its own, or back.
+    PopOut,
     SendCtrlAltDel,
     /// Home (`None`) or the n-th VM tab.
     SelectTab(Option<usize>),
@@ -90,7 +92,7 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
     if let (Some((_, name)), Some(state)) = (active, state) {
         use PowerState::*;
         let on = matches!(state, Running | Paused);
-        let vm_commands: [(&str, Option<&'static str>, Command, bool); 9] = [
+        let vm_commands: [(&str, Option<&'static str>, Command, bool); 10] = [
             (
                 "Power on",
                 Some("Ctrl+B"),
@@ -125,6 +127,7 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
                 true,
             ),
             ("Configuration history of", None, Command::XmlHistory, true),
+            ("Pop out", None, Command::PopOut, true),
         ];
         out.extend(
             vm_commands

@@ -19,8 +19,7 @@ use vo_libvirt::{FakeHypervisor, Hypervisor, HypervisorError, LibvirtHypervisor}
 use vo_ui::fixtures;
 use vo_ui::main_window::{ConnectFn, Connector, MainWindow};
 
-/// The desktop file, icon and AppStream id (see `packaging/`).
-const APP_ID: &str = "io.github.justawhitebloodcell.VirtOxide";
+use vo_ui::APP_ID;
 
 enum Mode {
     Demo,
@@ -187,6 +186,11 @@ fn main() {
                 });
                 let focus = view.read(cx).focus_handle();
                 window.focus(&focus, cx);
+                // Pop-out windows go with the main one.
+                window.on_window_should_close(cx, |_, cx| {
+                    cx.quit();
+                    true
+                });
                 view
             },
         )

@@ -189,6 +189,12 @@ setup (`~/.ssh/config`, ssh-agent, known_hosts).
 | Ctrl+Q | Quit |
 | F9 | Show or hide the library (drag its edge to resize) |
 
+To give a VM a window of its own, press the pop-out button in the toolbar
+(or View > Open in New Window). The pop-out has the console with power,
+Ctrl+Alt+Del and full screen buttons. Its tab stays in the main window and
+points to it. Closing the pop-out, or Bring Back to Tab, returns the VM to
+its tab.
+
 The toolbar shows icons; hover one for what it does, or turn on
 **View > Show Toolbar Labels** to see names beside them.
 

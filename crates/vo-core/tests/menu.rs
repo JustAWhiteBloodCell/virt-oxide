@@ -16,6 +16,7 @@ fn ctx(state: Option<PowerState>) -> MenuContext {
         active_tab: state.map(|_| 0),
         library_open: true,
         toolbar_labels: false,
+        popped_out: false,
     }
 }
 
@@ -117,14 +118,39 @@ fn view_switches_console_and_summary_only_for_a_running_vm() {
             "Console",
             "Summary",
             "Full Screen",
+            "Open in New Window",
             "Switch Light/Dark Theme"
         ]
     );
     let off = menus(&ctx(Some(PowerState::ShutOff)));
     assert_eq!(
         enabled(menu(&off, "View")),
-        ["Library", "Show Toolbar Labels", "Switch Light/Dark Theme"]
+        [
+            "Library",
+            "Show Toolbar Labels",
+            "Open in New Window",
+            "Switch Light/Dark Theme"
+        ]
     );
+}
+
+#[test]
+fn a_vm_tab_pops_out_into_its_own_window_and_back() {
+    let home = menus(&ctx(None));
+    let item = |all: &[Menu], c| {
+        menu(all, "View")
+            .items
+            .iter()
+            .find(|i| i.command == c)
+            .cloned()
+            .unwrap()
+    };
+    assert!(!item(&home, Command::PopOut).enabled, "Home stays put");
+    let mut popped = ctx(Some(PowerState::Running));
+    popped.popped_out = true;
+    let back = item(&menus(&popped), Command::PopOut);
+    assert_eq!(back.label, "Bring Back to Tab");
+    assert!(back.enabled);
 }
 
 #[test]
@@ -135,6 +161,7 @@ fn tabs_lists_home_and_every_open_tab_with_the_current_one_checked() {
         active_tab: Some(1),
         library_open: true,
         toolbar_labels: false,
+        popped_out: false,
     };
     let all = menus(&c);
     let tabs = menu(&all, "Tabs");

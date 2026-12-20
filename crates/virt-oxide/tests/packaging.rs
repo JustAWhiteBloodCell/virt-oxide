@@ -14,8 +14,8 @@ fn packaging(file: &str) -> String {
 
 #[test]
 fn the_window_desktop_file_icon_and_metainfo_share_one_id() {
-    let main = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")).unwrap();
-    assert!(main.contains(&format!("const APP_ID: &str = \"{ID}\";")));
+    // Every window (the main one and pop-outs) uses vo_ui::APP_ID.
+    assert_eq!(vo_ui::APP_ID, ID);
     let desktop = packaging(&format!("{ID}.desktop"));
     assert!(desktop.contains(&format!("\nIcon={ID}\n")));
     assert!(desktop.contains(&format!("\nStartupWMClass={ID}\n")));

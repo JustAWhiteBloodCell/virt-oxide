@@ -25,6 +25,8 @@ pub enum Icon {
     Search,
     SidebarClose,
     SidebarOpen,
+    PopOut,
+    Dock,
 }
 
 impl Icon {
@@ -52,6 +54,8 @@ impl Icon {
             Self::Search => icon!("search.svg"),
             Self::SidebarClose => icon!("panel-left-close.svg"),
             Self::SidebarOpen => icon!("panel-left-open.svg"),
+            Self::PopOut => icon!("square-arrow-out-up-right.svg"),
+            Self::Dock => icon!("app-window.svg"),
         }
     }
 }

@@ -22,6 +22,7 @@ use crate::console::{ConsoleView, ConsoleViewEvent};
 use crate::icons::{self, Icon};
 use crate::networks::{NetworkEditor, NetworkEditorEvent};
 use crate::palette::{CommandPalette, PaletteEvent};
+use crate::pop_out::PopOutWindow;
 use crate::settings::{SettingsDialog, SettingsEvent};
 use crate::snapshots::{SnapshotEvent, SnapshotManager};
 use crate::storage::{StorageEvent, StorageManager};
@@ -198,6 +199,10 @@ pub struct MainWindow {
     hosts_file: Option<HostsFile>,
     /// Last screenshot of each VM, by (host, name).
     screens: HashMap<(usize, String), Arc<RenderImage>>,
+    /// VM tabs shown in windows of their own.
+    popped: HashMap<VmKey, gpui::WindowHandle<PopOutWindow>>,
+    /// Pop-out windows asked for and not yet open.
+    opening: HashSet<VmKey>,
     /// Live consoles of open tabs.
     consoles: HashMap<VmKey, (Entity<ConsoleView>, Subscription)>,
     /// Consoles asked of a host and not yet answered.
@@ -255,6 +260,8 @@ impl MainWindow {
             hosts_file: None,
             screens: HashMap::new(),
             consoles: HashMap::new(),
+            popped: HashMap::new(),
+            opening: HashSet::new(),
             console_pending: HashSet::new(),
             console_off: HashSet::new(),
             no_vnc: HashMap::new(),
@@ -498,6 +505,10 @@ impl MainWindow {
             active_tab: self.active,
             library_open: self.library_open,
             toolbar_labels: self.toolbar_labels,
+            popped_out: self.active.is_some_and(|i| {
+                self.popped
+                    .contains_key(&(self.tabs[i].host, self.tabs[i].name.clone()))
+            }),
         }
     }
 
@@ -526,6 +537,7 @@ impl MainWindow {
                 Command::OpenPalette => self.open_palette(window, cx),
                 Command::ShowSummary => self.show_summary(cx),
                 Command::FullScreen => self.toggle_full_screen(window, cx),
+                Command::PopOut => self.toggle_pop_out(cx),
                 Command::ToggleLibrary => self.toggle_library(cx),
                 Command::ToggleToolbarLabels => self.toggle_toolbar_labels(cx),
                 Command::Restart => self.send_to_active(HostCommand::Reboot),
@@ -666,6 +678,9 @@ impl MainWindow {
                 .filter(|t| t.host == host && &t.name == old)
             {
                 tab.name = new.clone();
+            }
+            if let Some(h) = self.popped.remove(&(host, old.clone())) {
+                self.popped.insert((host, new.clone()), h);
             }
             done.push(i);
         }
@@ -1255,8 +1270,157 @@ impl MainWindow {
         let Some(i) = self.active else { return };
         self.tabs[i].summary = false;
         let key = (self.tabs[i].host, self.tabs[i].name.clone());
+        if let Some(handle) = self.popped.get(&key).copied() {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
+            return;
+        }
         self.console_off.remove(&key);
         self.sync_consoles(cx);
+    }
+
+    /// Opens `name`'s console again after it closed while the VM ran on.
+    pub fn reconnect(&mut self, host: usize, name: &str, cx: &mut Context<Self>) {
+        self.console_off.remove(&(host, name.to_owned()));
+        self.sync_consoles(cx);
+    }
+
+    /// The live console of `name` on `host`, wherever it shows.
+    pub fn console_of(&self, host: usize, name: &str) -> Option<Entity<ConsoleView>> {
+        self.consoles
+            .get(&(host, name.to_owned()))
+            .map(|(c, _)| c.clone())
+    }
+
+    /// Whether `name`'s console has been asked for and not yet opened.
+    pub fn console_connecting(&self, host: usize, name: &str) -> bool {
+        self.console_pending.contains(&(host, name.to_owned()))
+    }
+
+    pub fn state_of(&self, host: usize, name: &str) -> Option<PowerState> {
+        self.vm_state(host, name)
+    }
+
+    pub fn can_pause(&self, host: usize) -> bool {
+        self.driver(host).can_pause()
+    }
+
+    /// The window `name` on `host` is popped out into, if it is.
+    pub fn popped_out(&self, host: usize, name: &str) -> Option<gpui::WindowHandle<PopOutWindow>> {
+        self.popped.get(&(host, name.to_owned())).copied()
+    }
+
+    /// The VM shown in pop-out window `id`.
+    pub fn popped_vm(&self, id: gpui::WindowId) -> Option<VmKey> {
+        self.popped
+            .iter()
+            .find(|(_, h)| h.window_id() == id)
+            .map(|(k, _)| k.clone())
+    }
+
+    /// Moves the open VM tab into a window of its own, or brings it back.
+    pub fn toggle_pop_out(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        let (host, name) = (self.tabs[i].host, self.tabs[i].name.clone());
+        if self.popped.contains_key(&(host, name.clone())) {
+            self.dock(host, &name, cx);
+        } else {
+            self.pop_out(host, &name, cx);
+        }
+    }
+
+    /// Shows VM tab `name` in a window of its own; the tab stays, pointing
+    /// at it.
+    pub fn pop_out(&mut self, host: usize, name: &str, cx: &mut Context<Self>) {
+        let key = (host, name.to_owned());
+        if self.popped.contains_key(&key)
+            || !self.tabs.iter().any(|t| t.host == host && t.name == name)
+        {
+            return;
+        }
+        self.full_screen = false;
+        let main = cx.entity().downgrade();
+        let bounds = gpui::Bounds::centered(None, gpui::size(px(1024.), px(800.)), cx);
+        let options = gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            app_id: Some(crate::APP_ID.into()),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some(crate::pop_out::title(name).into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let vm = name.to_owned();
+        let k = key.clone();
+        let opening = cx.open_window(options, move |window, cx| {
+            window.set_window_title(&crate::pop_out::title(&vm));
+            let gone = main.clone();
+            window.on_window_should_close(cx, move |window, cx| {
+                // Closing the window brings the VM back to its tab.
+                let id = window.window_handle().window_id();
+                if let Some(m) = gone.upgrade() {
+                    m.update(cx, |m, cx| m.forget_pop_out(id, cx));
+                }
+                true
+            });
+            if let (Some(m), Some(handle)) = (
+                main.upgrade(),
+                window.window_handle().downcast::<PopOutWindow>(),
+            ) {
+                m.update(cx, |m, cx| {
+                    m.opening.remove(&k);
+                    m.popped.insert(k.clone(), handle);
+                    // The tab closed while the window opened.
+                    if !m.tabs.iter().any(|t| t.host == k.0 && t.name == k.1) {
+                        m.close_pop_out(&k, cx);
+                    }
+                    cx.notify();
+                });
+            }
+            cx.new(|cx| PopOutWindow::new(main, host, vm, cx))
+        });
+        self.opening.insert(key.clone());
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = opening.await {
+                let _ = this.update(cx, |m, cx| {
+                    m.opening.remove(&key);
+                    m.notice = Some(format!("Couldn't open a window for {}: {e}", key.1));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Brings popped-out `name` back to its tab and closes its window.
+    pub fn dock(&mut self, host: usize, name: &str, cx: &mut Context<Self>) {
+        let key = (host, name.to_owned());
+        self.close_pop_out(&key, cx);
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.host == host && t.name == name)
+        {
+            self.active = Some(i);
+        }
+        cx.notify();
+    }
+
+    fn close_pop_out(&mut self, key: &VmKey, cx: &mut Context<Self>) {
+        if let Some(handle) = self.popped.remove(key) {
+            // Not while that window may be the one being updated.
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+    }
+
+    /// Pop-out window `id` is closing by itself.
+    fn forget_pop_out(&mut self, id: gpui::WindowId, cx: &mut Context<Self>) {
+        self.popped.retain(|_, h| h.window_id() != id);
+        cx.notify();
     }
 
     /// Shows the active tab's Summary page instead of its console.
@@ -1277,7 +1441,7 @@ impl MainWindow {
     /// The console of the active tab, if it has one and shows it.
     pub fn active_console(&self) -> Option<Entity<ConsoleView>> {
         let tab = &self.tabs[self.active?];
-        if tab.summary {
+        if tab.summary || self.popped.contains_key(&(tab.host, tab.name.clone())) {
             return None;
         }
         self.consoles
@@ -1576,6 +1740,12 @@ impl MainWindow {
     pub fn power(&mut self, action: Power, cx: &mut Context<Self>) {
         let Some(i) = self.active else { return };
         let (host, name) = (self.tabs[i].host, self.tabs[i].name.clone());
+        self.power_vm(host, &name, action, cx);
+    }
+
+    /// Powers `name` on `host` on, off, and so on, if its state allows.
+    pub fn power_vm(&mut self, host: usize, name: &str, action: Power, cx: &mut Context<Self>) {
+        let name = name.to_owned();
         if !self
             .vm_state(host, &name)
             .is_some_and(|s| action.allowed(s))
@@ -1697,6 +1867,7 @@ impl MainWindow {
         }
         let tab = self.tabs.remove(i);
         let key = (tab.host, tab.name);
+        self.close_pop_out(&key, cx);
         // Dropping the console view hangs up.
         self.consoles.remove(&key);
         self.console_pending.remove(&key);
@@ -1880,40 +2051,17 @@ impl MainWindow {
         color: Option<Hsla>,
         cx: &gpui::App,
     ) -> gpui::Stateful<gpui::Div> {
-        let t = self.theme;
-        let fg = match (enabled, color) {
-            (false, _) => t.off,
-            (true, Some(c)) => c,
-            (true, None) => t.text_body,
-        };
-        let tip = match keys {
-            Some(k) => format!("{label} ({k})"),
-            None => label.to_owned(),
-        };
-        div()
-            .id(id)
-            .debug_selector(move || id.to_owned())
-            .h(px(32.))
-            .px(px(if self.toolbar_labels { 10. } else { 8. }))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .rounded(px(6.))
-            .text_color(fg)
-            .when(color.is_some() && enabled, |d| {
-                d.font_weight(FontWeight::MEDIUM)
-            })
-            .when(enabled, |d| d.hover(|d| d.bg(t.border)))
-            .child(icons::icon(icon, 18., fg, cx))
-            .when(self.toolbar_labels, |d| d.child(label))
-            .tooltip(move |_, cx| {
-                let tip = tip.clone();
-                cx.new(|_| ToolTip {
-                    text: tip,
-                    theme: t,
-                })
-                .into()
-            })
+        tool_button(
+            self.theme,
+            self.toolbar_labels,
+            id,
+            icon,
+            label,
+            keys,
+            enabled,
+            color,
+            cx,
+        )
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2046,6 +2194,18 @@ impl MainWindow {
                 })),
             ]
         });
+        let pop = self.active.map(|i| {
+            let popped = self
+                .popped
+                .contains_key(&(self.tabs[i].host, self.tabs[i].name.clone()));
+            let (icon, label) = if popped {
+                (Icon::Dock, "Bring back to tab")
+            } else {
+                (Icon::PopOut, "Open in new window")
+            };
+            self.tool_button("tool-pop-out", icon, label, None, true, None, cx)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_pop_out(cx)))
+        });
         div()
             .flex()
             .items_center()
@@ -2065,6 +2225,7 @@ impl MainWindow {
             .when(view_toggle.is_some(), |d| d.child(sep()))
             .children(view_toggle)
             .children(console_tools.into_iter().flatten())
+            .children(pop)
             .child(div().flex_1())
             .child(
                 div()
@@ -2706,6 +2867,47 @@ impl MainWindow {
             )
     }
 
+    /// What a popped-out VM's tab shows: where it went, and the way back.
+    fn popped_placeholder(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let name = self.tabs[i].name.clone();
+        div()
+            .id("popped-out")
+            .debug_selector(|| "popped-out".into())
+            .flex_1()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(14.))
+            .bg(t.bg)
+            .text_color(t.text_muted)
+            .child(icons::icon(Icon::PopOut, 40., t.text_muted, cx))
+            .child(format!("{name} is open in its own window."))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        button(&t, "Show Window")
+                            .id("popped-out-show")
+                            .debug_selector(|| "popped-out-show".into())
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.show_console(cx)),
+                            ),
+                    )
+                    .child(
+                        crate::widgets::primary_button(&t, "Bring Back to Tab")
+                            .id("popped-out-dock")
+                            .debug_selector(|| "popped-out-dock".into())
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_pop_out(cx)),
+                            ),
+                    ),
+            )
+    }
+
     /// How to move input between the app and the active console.
     pub fn console_hint(&self, cx: &gpui::App) -> Option<String> {
         let console = self.active_console()?;
@@ -2839,8 +3041,15 @@ impl Render for MainWindow {
             let tab = &self.tabs[i];
             !tab.summary && self.console_pending.contains(&(tab.host, tab.name.clone()))
         });
+        let popped = self.active.filter(|&i| {
+            self.popped
+                .contains_key(&(self.tabs[i].host, self.tabs[i].name.clone()))
+        });
         let content = match (self.active, self.active_console()) {
             (Some(_), Some(console)) => console.into_any_element(),
+            (Some(i), None) if popped.is_some() => {
+                self.popped_placeholder(i, cx).into_any_element()
+            }
             // A running VM opens on its console: show that it's coming,
             // not a flash of Summary first.
             (Some(i), None) if connecting => div()
@@ -2988,6 +3197,55 @@ impl Render for MainWindow {
 }
 
 /// A toolbar button's hover text.
+/// A toolbar button: an icon, its name when labels are on, and a tooltip
+/// naming it and its shortcut.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tool_button(
+    t: Theme,
+    labels: bool,
+    id: &'static str,
+    icon: Icon,
+    label: &'static str,
+    keys: Option<&'static str>,
+    enabled: bool,
+    color: Option<Hsla>,
+    cx: &gpui::App,
+) -> gpui::Stateful<gpui::Div> {
+    let fg = match (enabled, color) {
+        (false, _) => t.off,
+        (true, Some(c)) => c,
+        (true, None) => t.text_body,
+    };
+    let tip = match keys {
+        Some(k) => format!("{label} ({k})"),
+        None => label.to_owned(),
+    };
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .h(px(32.))
+        .px(px(if labels { 10. } else { 8. }))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(6.))
+        .text_color(fg)
+        .when(color.is_some() && enabled, |d| {
+            d.font_weight(FontWeight::MEDIUM)
+        })
+        .when(enabled, |d| d.hover(|d| d.bg(t.border)))
+        .child(icons::icon(icon, 18., fg, cx))
+        .when(labels, |d| d.child(label))
+        .tooltip(move |_, cx| {
+            let tip = tip.clone();
+            cx.new(|_| ToolTip {
+                text: tip,
+                theme: t,
+            })
+            .into()
+        })
+}
+
 struct ToolTip {
     text: String,
     theme: Theme,

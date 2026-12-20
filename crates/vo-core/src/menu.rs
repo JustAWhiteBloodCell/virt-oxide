@@ -19,6 +19,8 @@ pub struct MenuContext {
     pub library_open: bool,
     /// Toolbar buttons show their names, not just icons.
     pub toolbar_labels: bool,
+    /// The open VM tab shows in a window of its own.
+    pub popped_out: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +111,16 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                     .after_separator(),
                 MenuItem::new("Summary", None, Command::ShowSummary).when(on),
                 MenuItem::new("Full Screen", Some("Ctrl+Alt+Enter"), Command::FullScreen).when(on),
+                MenuItem::new(
+                    if c.popped_out {
+                        "Bring Back to Tab"
+                    } else {
+                        "Open in New Window"
+                    },
+                    None,
+                    Command::PopOut,
+                )
+                .when(tab_open),
                 MenuItem::new("Switch Light/Dark Theme", None, Command::ToggleTheme)
                     .after_separator(),
             ],

@@ -9,6 +9,7 @@ pub mod icons;
 pub mod main_window;
 pub mod networks;
 pub mod palette;
+pub mod pop_out;
 pub mod settings;
 pub mod snapshots;
 pub mod storage;
@@ -40,6 +41,9 @@ actions!(
         ToggleLibrary
     ]
 );
+
+/// The desktop file, icon and AppStream id (see `packaging/`).
+pub const APP_ID: &str = "io.github.justawhitebloodcell.VirtOxide";
 
 /// Sets up gpui-component (text inputs) with virt-oxide's bundled fonts, so
 /// it never reaches for system fonts that may not be installed.
@@ -73,5 +77,9 @@ pub fn bind_keys(cx: &mut App) {
         // Ctrl+Alt already took input back from the guest by now.
         KeyBinding::new("ctrl-alt-insert", SendCtrlAltDel, Some("MainWindow")),
         KeyBinding::new("ctrl-alt-enter", ToggleFullScreen, Some("MainWindow")),
+        // A VM popped out into its own window.
+        KeyBinding::new("ctrl-g", GrabConsole, Some("PopOut && !ConsoleGrabbed")),
+        KeyBinding::new("ctrl-alt-insert", SendCtrlAltDel, Some("PopOut")),
+        KeyBinding::new("ctrl-alt-enter", ToggleFullScreen, Some("PopOut")),
     ]);
 }
