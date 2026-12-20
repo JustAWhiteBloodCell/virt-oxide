@@ -7,6 +7,7 @@ pub mod firmware;
 pub mod gpu;
 pub mod host;
 pub mod library;
+pub mod menu;
 pub mod networks;
 pub mod new_vm;
 pub mod osinfo;

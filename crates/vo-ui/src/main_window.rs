@@ -30,7 +30,7 @@ use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
 use crate::xml_history::{XmlHistoryDialog, XmlHistoryEvent};
 use crate::{
     CloseTab, GrabConsole, NewVm, OpenPalette, OpenSettings, OpenSnapshots, Pause, PowerOff,
-    PowerOn, SendCtrlAltDel, ShutDown,
+    PowerOn, Quit, SendCtrlAltDel, ShutDown,
 };
 use vo_core::palette::{Command, PaletteAction};
 use vo_core::xml_history::XmlHistory;
@@ -55,6 +55,24 @@ pub type Connector = Rc<dyn Fn(&str) -> ConnectFn>;
 
 /// How often host workers re-list domains to catch changes made elsewhere.
 pub const POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
+const MENU_BAR_HEIGHT: f32 = 34.;
+
+/// Where Help > Report a Problem goes.
+const PROJECT_URL: &str = "https://github.com/JustAWhiteBloodCell/virt-oxide";
+
+/// A label as an element id: "Power On" is "power-on".
+fn slug(label: &str) -> String {
+    let mut out = String::new();
+    for c in label.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_owned()
+}
 
 /// A VM tab's configuration, as far as the host has told us.
 enum TabConfig {
@@ -130,6 +148,8 @@ pub struct MainWindow {
     xml_history: Option<(VmKey, Entity<XmlHistoryDialog>, Subscription)>,
     /// The open command palette.
     palette: Option<(Entity<CommandPalette>, Subscription)>,
+    /// The menu-bar menu dropped down, by title.
+    open_menu: Option<&'static str>,
     prefs: Option<vo_core::prefs::Prefs>,
     /// Where each VM's saved definitions are kept, shared with the host
     /// workers; `None` keeps no history.
@@ -181,6 +201,7 @@ impl MainWindow {
             snapshots: None,
             xml_history: None,
             palette: None,
+            open_menu: None,
             prefs: None,
             history_store: None,
             networks: None,
@@ -327,6 +348,29 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub fn close_palette(&mut self, cx: &mut Context<Self>) {
+        self.palette = None;
+        cx.notify();
+    }
+
+    /// The menu-bar menu that's open, by title.
+    pub fn open_menu(&self) -> Option<&'static str> {
+        self.open_menu
+    }
+
+    pub fn set_open_menu(&mut self, title: Option<&'static str>, cx: &mut Context<Self>) {
+        self.open_menu = title;
+        cx.notify();
+    }
+
+    fn menu_context(&self) -> vo_core::menu::MenuContext {
+        vo_core::menu::MenuContext {
+            vm_state: self.active_state(),
+            tabs: self.tabs.iter().map(|t| t.name.clone()).collect(),
+            active_tab: self.active,
+        }
+    }
+
     pub fn palette(&self) -> Option<Entity<CommandPalette>> {
         self.palette.as_ref().map(|(p, _)| p.clone())
     }
@@ -349,6 +393,25 @@ impl MainWindow {
                 Command::Settings => self.open_settings(cx),
                 Command::Snapshots => self.open_snapshots(false, window, cx),
                 Command::XmlHistory => self.open_xml_history(cx),
+                Command::OpenPalette => self.open_palette(window, cx),
+                Command::ShowSummary => self.show_summary(cx),
+                Command::SendCtrlAltDel => self.send_ctrl_alt_del(cx),
+                Command::SelectTab(i) => self.select_tab(i, cx),
+                Command::CloseTab => {
+                    if let Some(i) = self.active {
+                        self.close_tab(i, cx);
+                    }
+                }
+                Command::Quit => cx.quit(),
+                Command::About => {
+                    self.notice = Some(format!(
+                        "virt-oxide {} · a libvirt manager · GPL-3.0-or-later · {}",
+                        env!("CARGO_PKG_VERSION"),
+                        PROJECT_URL
+                    ));
+                    cx.notify();
+                }
+                Command::ReportProblem => cx.open_url(&format!("{PROJECT_URL}/issues/new")),
             },
         }
     }
@@ -1307,26 +1370,135 @@ impl MainWindow {
         }
     }
 
-    fn menu_bar(&self) -> impl IntoElement {
-        let t = &self.theme;
+    fn menu_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let menus = vo_core::menu::menus(&self.menu_context());
         div()
-            .h(px(34.))
+            .h(px(MENU_BAR_HEIGHT))
             .px(px(10.))
             .flex()
             .items_center()
-            .gap(px(18.))
+            .gap(px(4.))
             .bg(t.chrome)
             .border_b_1()
             .border_color(t.border)
             .text_color(t.text_muted)
             .child(
                 div()
-                    .mr(px(6.))
+                    .mr(px(10.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(t.text)
                     .child("virt-oxide"),
             )
-            .children(["File", "Edit", "View", "VM", "Tabs", "Help"].map(|m| div().child(m)))
+            .children(menus.into_iter().map(|m| {
+                let title = m.title;
+                let open = self.open_menu == Some(title);
+                let id = format!("menu-{}", slug(title));
+                div()
+                    .relative()
+                    .child(
+                        div()
+                            .id(SharedString::from(id.clone()))
+                            .debug_selector(move || id.clone())
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .when(open, |d| d.bg(t.selection).text_color(t.text))
+                            .when(!open, |d| d.hover(|d| d.bg(t.surface).text_color(t.text)))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_menu = if this.open_menu == Some(title) {
+                                        None
+                                    } else {
+                                        Some(title)
+                                    };
+                                    cx.notify();
+                                }),
+                            )
+                            // Like any menu bar: with one menu down,
+                            // pointing at another title opens that one.
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered && this.open_menu.is_some_and(|m| m != title) {
+                                    this.open_menu = Some(title);
+                                    cx.notify();
+                                }
+                            }))
+                            .child(title),
+                    )
+                    .when(open, |d| d.child(gpui::deferred(self.menu_dropdown(m, cx))))
+            }))
+    }
+
+    fn menu_dropdown(&self, m: vo_core::menu::Menu, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        div()
+            .absolute()
+            .top(px(30.))
+            .left_0()
+            .min_w(px(260.))
+            .py(px(4.))
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(6.))
+            .shadow_lg()
+            .text_color(t.text)
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                // A click on the bar itself is the titles' to handle.
+                if ev.position.y < px(MENU_BAR_HEIGHT) {
+                    return;
+                }
+                this.open_menu = None;
+                cx.notify();
+            }))
+            .children(m.items.into_iter().map(|item| {
+                let id = format!("menu-item-{}", slug(&item.label));
+                let command = item.command;
+                let enabled = item.enabled;
+                div()
+                    .when(item.separator_before, |d| {
+                        d.border_t_1().border_color(t.border).mt(px(4.)).pt(px(4.))
+                    })
+                    .child(
+                        div()
+                            .id(SharedString::from(id.clone()))
+                            .debug_selector(move || id.clone())
+                            .mx(px(4.))
+                            .px(px(8.))
+                            .h(px(26.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .when(!enabled, |d| d.text_color(t.text_muted.opacity(0.6)))
+                            .when(enabled, |d| d.hover(|d| d.bg(t.selection)))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                if !enabled {
+                                    return;
+                                }
+                                this.open_menu = None;
+                                this.run_palette(PaletteAction::Run(command), window, cx);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .w(px(14.))
+                                    .text_color(t.accent)
+                                    .child(if item.checked { "✓" } else { "" }),
+                            )
+                            .child(div().flex_1().child(item.label))
+                            .children(
+                                item.shortcut
+                                    .map(|k| div().text_color(t.text_muted).text_xs().child(k)),
+                            ),
+                    )
+            }))
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2138,6 +2310,7 @@ impl Render for MainWindow {
                     c.update(cx, |c, cx| c.grab(window, cx));
                 }
             }))
+            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .on_action(cx.listener(|this, _: &PowerOn, _, cx| this.power(Power::On, cx)))
             .on_action(cx.listener(|this, _: &ShutDown, _, cx| this.power(Power::ShutDown, cx)))
             .on_action(cx.listener(|this, _: &PowerOff, _, cx| this.power(Power::Off, cx)))
@@ -2157,7 +2330,7 @@ impl Render for MainWindow {
             .text_color(t.text)
             .font_family(UI_FONT)
             .text_size(text_sm())
-            .child(self.menu_bar())
+            .child(self.menu_bar(cx))
             .child(self.toolbar(cx))
             .child(
                 div()

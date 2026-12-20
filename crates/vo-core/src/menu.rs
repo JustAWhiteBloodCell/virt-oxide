@@ -1,0 +1,152 @@
+//! The menu bar: File, Edit, View, VM, Tabs and Help, as in VMware
+//! Workstation. Items the open VM's state doesn't allow stay listed,
+//! greyed out, so the menus keep their shape.
+
+use vo_model::PowerState;
+
+use crate::palette::Command;
+
+/// What the menus depend on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MenuContext {
+    /// The open VM's state; `None` on the Home tab.
+    pub vm_state: Option<PowerState>,
+    /// Titles of the open VM tabs.
+    pub tabs: Vec<String>,
+    /// The tab shown; `None` for Home.
+    pub active_tab: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Menu {
+    pub title: &'static str,
+    pub items: Vec<MenuItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItem {
+    pub label: String,
+    pub shortcut: Option<&'static str>,
+    pub command: Command,
+    pub enabled: bool,
+    /// Shows a tick (the current tab).
+    pub checked: bool,
+    /// Draws a divider above the item.
+    pub separator_before: bool,
+}
+
+impl MenuItem {
+    fn new(label: impl Into<String>, shortcut: Option<&'static str>, command: Command) -> Self {
+        Self {
+            label: label.into(),
+            shortcut,
+            command,
+            enabled: true,
+            checked: false,
+            separator_before: false,
+        }
+    }
+
+    fn when(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    fn after_separator(mut self) -> Self {
+        self.separator_before = true;
+        self
+    }
+}
+
+pub fn menus(c: &MenuContext) -> Vec<Menu> {
+    use PowerState::*;
+    let state = c.vm_state;
+    let is = |f: fn(PowerState) -> bool| state.is_some_and(f);
+    let vm = state.is_some();
+    let on = is(|s| matches!(s, Running | Paused));
+    let tab_open = c.active_tab.is_some();
+    vec![
+        Menu {
+            title: "File",
+            items: vec![
+                MenuItem::new("New Virtual Machine…", Some("Ctrl+N"), Command::NewVm),
+                MenuItem::new("Connect to Host…", None, Command::ConnectHost),
+                MenuItem::new("Close Tab", Some("Ctrl+W"), Command::CloseTab)
+                    .when(tab_open)
+                    .after_separator(),
+                MenuItem::new("Quit", Some("Ctrl+Q"), Command::Quit),
+            ],
+        },
+        Menu {
+            title: "Edit",
+            items: vec![
+                MenuItem::new("Command Palette…", Some("Ctrl+K"), Command::OpenPalette),
+                MenuItem::new("Virtual Network Editor", None, Command::NetworkEditor)
+                    .after_separator(),
+                MenuItem::new("Virtual Storage Manager", None, Command::StorageManager),
+            ],
+        },
+        Menu {
+            title: "View",
+            items: vec![
+                MenuItem::new("Console", None, Command::OpenConsole).when(on),
+                MenuItem::new("Summary", None, Command::ShowSummary).when(on),
+                MenuItem::new("Switch Light/Dark Theme", None, Command::ToggleTheme)
+                    .after_separator(),
+            ],
+        },
+        Menu {
+            title: "VM",
+            items: vec![
+                MenuItem::new("Power On", Some("Ctrl+B"), Command::PowerOn)
+                    .when(is(|s| matches!(s, ShutOff | Crashed | Suspended))),
+                MenuItem::new("Resume", Some("Ctrl+Shift+P"), Command::Resume)
+                    .when(is(|s| s == Paused)),
+                MenuItem::new("Pause", Some("Ctrl+Shift+P"), Command::Pause)
+                    .when(is(|s| s == Running)),
+                MenuItem::new("Shut Down", Some("Ctrl+E"), Command::ShutDown)
+                    .when(is(|s| s == Running)),
+                MenuItem::new("Power Off", Some("Ctrl+Alt+E"), Command::PowerOff)
+                    .when(is(|s| matches!(s, Running | Paused | Crashed))),
+                MenuItem::new(
+                    "Send Ctrl+Alt+Del",
+                    Some("Ctrl+Alt+Ins"),
+                    Command::SendCtrlAltDel,
+                )
+                .when(is(|s| s == Running))
+                .after_separator(),
+                MenuItem::new("Settings…", Some("Ctrl+D"), Command::Settings)
+                    .when(vm)
+                    .after_separator(),
+                MenuItem::new("Snapshot Manager…", Some("Ctrl+M"), Command::Snapshots).when(vm),
+                MenuItem::new("Configuration History…", None, Command::XmlHistory).when(vm),
+            ],
+        },
+        Menu {
+            title: "Tabs",
+            items: std::iter::once({
+                let mut home = MenuItem::new("Home", None, Command::SelectTab(None));
+                home.checked = c.active_tab.is_none();
+                home
+            })
+            .chain(c.tabs.iter().enumerate().map(|(i, t)| {
+                let mut item = MenuItem::new(t.clone(), None, Command::SelectTab(Some(i)));
+                item.checked = c.active_tab == Some(i);
+                item
+            }))
+            .chain(std::iter::once(
+                MenuItem::new("Close Tab", Some("Ctrl+W"), Command::CloseTab)
+                    .when(tab_open)
+                    .after_separator(),
+            ))
+            .collect(),
+        },
+        Menu {
+            title: "Help",
+            items: vec![
+                MenuItem::new("Report a Problem…", None, Command::ReportProblem),
+                MenuItem::new("About virt-oxide", None, Command::About),
+            ],
+        },
+    ]
+}

@@ -1,0 +1,139 @@
+//! The menu bar: what each menu lists, and which items the open VM's
+//! state allows.
+
+use vo_core::menu::{Menu, MenuContext, menus};
+use vo_core::palette::Command;
+use vo_model::PowerState;
+
+fn ctx(state: Option<PowerState>) -> MenuContext {
+    MenuContext {
+        vm_state: state,
+        tabs: if state.is_some() {
+            vec!["win11-dev".into()]
+        } else {
+            vec![]
+        },
+        active_tab: state.map(|_| 0),
+    }
+}
+
+fn menu<'a>(all: &'a [Menu], title: &str) -> &'a Menu {
+    all.iter().find(|m| m.title == title).expect(title)
+}
+
+fn enabled(m: &Menu) -> Vec<&str> {
+    m.items
+        .iter()
+        .filter(|i| i.enabled)
+        .map(|i| i.label.as_str())
+        .collect()
+}
+
+#[test]
+fn the_bar_has_six_menus_in_vmware_order() {
+    let all = menus(&ctx(None));
+    let titles: Vec<&str> = all.iter().map(|m| m.title).collect();
+    assert_eq!(titles, ["File", "Edit", "View", "VM", "Tabs", "Help"]);
+}
+
+#[test]
+fn file_and_edit_hold_the_app_commands() {
+    let all = menus(&ctx(None));
+    let file = menu(&all, "File");
+    assert_eq!(
+        enabled(file),
+        ["New Virtual Machine…", "Connect to Host…", "Quit"]
+    );
+    assert_eq!(file.items[0].shortcut, Some("Ctrl+N"));
+    assert_eq!(file.items[0].command, Command::NewVm);
+    let edit = menu(&all, "Edit");
+    assert_eq!(
+        enabled(edit),
+        [
+            "Command Palette…",
+            "Virtual Network Editor",
+            "Virtual Storage Manager"
+        ]
+    );
+}
+
+#[test]
+fn with_no_vm_open_its_commands_are_greyed_out_not_hidden() {
+    let all = menus(&ctx(None));
+    let vm = menu(&all, "VM");
+    assert!(vm.items.len() >= 8);
+    assert!(enabled(vm).is_empty());
+    assert!(
+        menu(&all, "File")
+            .items
+            .iter()
+            .any(|i| i.label == "Close Tab" && !i.enabled)
+    );
+}
+
+#[test]
+fn the_vm_menu_follows_the_power_state() {
+    let all = menus(&ctx(Some(PowerState::Running)));
+    assert_eq!(
+        enabled(menu(&all, "VM")),
+        [
+            "Pause",
+            "Shut Down",
+            "Power Off",
+            "Send Ctrl+Alt+Del",
+            "Settings…",
+            "Snapshot Manager…",
+            "Configuration History…"
+        ]
+    );
+    let off = menus(&ctx(Some(PowerState::ShutOff)));
+    assert_eq!(
+        enabled(menu(&off, "VM")),
+        [
+            "Power On",
+            "Settings…",
+            "Snapshot Manager…",
+            "Configuration History…"
+        ]
+    );
+    let paused = menus(&ctx(Some(PowerState::Paused)));
+    assert!(enabled(menu(&paused, "VM")).contains(&"Resume"));
+}
+
+#[test]
+fn view_switches_console_and_summary_only_for_a_running_vm() {
+    let running = menus(&ctx(Some(PowerState::Running)));
+    assert_eq!(
+        enabled(menu(&running, "View")),
+        ["Console", "Summary", "Switch Light/Dark Theme"]
+    );
+    let off = menus(&ctx(Some(PowerState::ShutOff)));
+    assert_eq!(enabled(menu(&off, "View")), ["Switch Light/Dark Theme"]);
+}
+
+#[test]
+fn tabs_lists_home_and_every_open_tab_with_the_current_one_checked() {
+    let c = MenuContext {
+        vm_state: Some(PowerState::Running),
+        tabs: vec!["win11-dev".into(), "arch-gpu".into()],
+        active_tab: Some(1),
+    };
+    let all = menus(&c);
+    let tabs = menu(&all, "Tabs");
+    let labels: Vec<&str> = tabs.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["Home", "win11-dev", "arch-gpu", "Close Tab"]);
+    let checked: Vec<bool> = tabs.items.iter().map(|i| i.checked).collect();
+    assert_eq!(checked, [false, false, true, false]);
+    assert_eq!(tabs.items[0].command, Command::SelectTab(None));
+    assert_eq!(tabs.items[2].command, Command::SelectTab(Some(1)));
+    assert!(tabs.items[3].separator_before);
+}
+
+#[test]
+fn help_has_about_and_a_way_to_report_problems() {
+    let all = menus(&ctx(None));
+    assert_eq!(
+        enabled(menu(&all, "Help")),
+        ["Report a Problem…", "About virt-oxide"]
+    );
+}

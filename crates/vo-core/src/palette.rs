@@ -28,6 +28,16 @@ pub enum Command {
     Settings,
     Snapshots,
     XmlHistory,
+    // From the menu bar:
+    OpenPalette,
+    ShowSummary,
+    SendCtrlAltDel,
+    /// Home (`None`) or the n-th VM tab.
+    SelectTab(Option<usize>),
+    CloseTab,
+    Quit,
+    About,
+    ReportProblem,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

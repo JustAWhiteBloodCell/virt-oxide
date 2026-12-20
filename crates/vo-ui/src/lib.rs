@@ -31,7 +31,8 @@ actions!(
         GrabConsole,
         SendCtrlAltDel,
         OpenSnapshots,
-        OpenPalette
+        OpenPalette,
+        Quit
     ]
 );
 
@@ -62,6 +63,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-g", GrabConsole, ctx),
         KeyBinding::new("ctrl-m", OpenSnapshots, ctx),
         KeyBinding::new("ctrl-k", OpenPalette, ctx),
+        KeyBinding::new("ctrl-q", Quit, ctx),
         // Ctrl+Alt already took input back from the guest by now.
         KeyBinding::new("ctrl-alt-insert", SendCtrlAltDel, Some("MainWindow")),
     ]);
