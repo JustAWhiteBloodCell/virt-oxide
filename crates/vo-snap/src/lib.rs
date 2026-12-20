@@ -135,6 +135,33 @@ impl SnapContext {
             .expect("capture screenshot")
     }
 
+    /// Like [`Self::render`], then sends the window `events` (a pointer
+    /// over a button, a press) and returns the frame drawn after them.
+    pub fn render_after<V: Render + 'static>(
+        &mut self,
+        size: Size<Pixels>,
+        build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+        events: Vec<gpui::PlatformInput>,
+    ) -> RgbaImage {
+        let window = self
+            .cx
+            .open_window(size, build)
+            .expect("open headless window");
+        self.cx.run_until_parked();
+        for event in events {
+            self.cx
+                .update_window(window.into(), |_, window, cx| {
+                    window.dispatch_event(event, cx);
+                    window.refresh();
+                })
+                .expect("window is open");
+            self.cx.run_until_parked();
+        }
+        self.cx
+            .capture_screenshot(window.into())
+            .expect("capture screenshot")
+    }
+
     /// Like [`Self::render`] but builds the view with `cx.new`.
     pub fn render_view<V: Render + 'static>(
         &mut self,
