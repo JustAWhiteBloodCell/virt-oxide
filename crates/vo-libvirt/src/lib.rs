@@ -801,6 +801,8 @@ pub struct FakeHypervisor {
     /// Text SPICE guests copy once their consoles open, as spice-vdagent
     /// would offer it.
     guest_clipboard: Option<String>,
+    /// SPICE displays offer only server mouse mode (no tablet, no agent).
+    server_mouse_only: bool,
     restarts: Arc<Mutex<Vec<(String, &'static str)>>>,
     autostart: BTreeSet<String>,
     stat_reads: Arc<std::sync::atomic::AtomicU64>,
@@ -994,6 +996,13 @@ impl FakeHypervisor {
     /// SPICE guests run spice-vdagent and copy `text` once a console opens.
     pub fn with_guest_clipboard(mut self, text: &str) -> Self {
         self.guest_clipboard = Some(text.to_owned());
+        self
+    }
+
+    /// SPICE displays offer only server (relative) mouse mode, as QEMU
+    /// does for a guest with no USB tablet and no agent.
+    pub fn with_server_mouse_only(mut self) -> Self {
+        self.server_mouse_only = true;
         self
     }
 
@@ -1386,6 +1395,9 @@ impl Hypervisor for FakeHypervisor {
             let mut fake = vo_spice::fake::FakeSpice::new(1024, 768);
             fake.agent = self.guest_clipboard.is_some();
             fake.guest_clipboard = self.guest_clipboard.clone();
+            if self.server_mouse_only {
+                fake.mouse_modes = 1;
+            }
             let s = fake.serve();
             return Ok(Graphics::Spice(SpiceSockets {
                 main: s.main,

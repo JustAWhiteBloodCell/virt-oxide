@@ -244,13 +244,11 @@ impl ConsoleView {
     }
 
     fn mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // With an absolute pointer there's nothing to trap: pointing at the
-        // guest's screen gives it input, as VMware's "grab when the pointer
-        // enters" does.
-        if !self.grabbed
-            && self.console.absolute_pointer()
-            && self.painted.get().contains(&ev.position)
-        {
+        // Pointing at the guest's screen gives it the keyboard and pointer,
+        // as VMware's "grab when the pointer enters" does. A relative
+        // (SPICE server mode) pointer can't be trapped, so it gets moves
+        // while it's over the screen.
+        if !self.grabbed && self.painted.get().contains(&ev.position) {
             self.grab(window, cx);
         }
         if self.grabbed {
@@ -258,10 +256,10 @@ impl ConsoleView {
         }
     }
 
-    /// The pointer left the console: with an absolute pointer, input goes
-    /// back to the app (a relative one stays grabbed until Ctrl+Alt).
+    /// The pointer left the console: input goes back to the app, unless a
+    /// button is held (a drag that strays outside).
     fn hover(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
-        if !*hovered && self.grabbed && self.buttons == 0 && self.console.absolute_pointer() {
+        if !*hovered && self.grabbed && self.buttons == 0 {
             self.release(cx);
         }
     }
@@ -421,6 +419,9 @@ impl Render for ConsoleView {
             .capture_any_mouse_up(cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_hover(cx.listener(Self::hover))
+            // GPUI counts a key press as the pointer leaving; typing into
+            // the guest must not hand the keyboard back.
+            .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
             .on_scroll(cx.listener(Self::scroll))
             .map(|d| match image {
                 Some(image) => d.child(

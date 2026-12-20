@@ -211,6 +211,15 @@ fn pointing_at_the_console_sends_input_without_a_click(cx: &mut TestAppContext) 
     });
     cx.simulate_keystrokes("a");
     wait_for_input(&h, "win11-dev", |got| got.contains(&key(true, 0x61)));
+    // Typing doesn't let go: keys and the frames they cause leave the
+    // console grabbed.
+    for _ in 0..5 {
+        cx.simulate_keystrokes("shift-\\ b enter backspace");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        assert!(console.read_with(cx, |c, _| c.grabbed()), "still grabbed");
+    }
     // Pointing back at the app gives it the keyboard back.
     let toolbar = cx.debug_bounds("tool-power-on").unwrap();
     cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
@@ -484,4 +493,35 @@ fn leaving_the_console_leaves_full_screen(cx: &mut TestAppContext) {
     view.update(cx, |w, cx| w.select_tab(None, cx));
     cx.run_until_parked();
     assert!(!view.read_with(cx, |w, _| w.full_screen()));
+}
+
+#[gpui::test]
+fn keys_follow_the_pointer_with_a_relative_mouse_too(cx: &mut TestAppContext) {
+    // A SPICE guest with no tablet or agent only takes mouse movements, so
+    // the pointer can't be trapped; the keyboard still goes to the guest
+    // while the pointer is over it, without a click.
+    let h = fixtures::local_system()
+        .with_domain(fixtures::ARCH_GPU_XML, PowerState::Running)
+        .with_server_mouse_only();
+    let (view, cx) = window(h.clone(), cx);
+    wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    wait_until(&view, cx, "console", |w, _| w.active_console().is_some());
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    let b = cx.debug_bounds("console").unwrap();
+    // Wait for the first picture, which sets where the guest is drawn.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !console.read_with(cx, |c, _| c.grabbed()) {
+        assert!(std::time::Instant::now() < deadline, "no click needed");
+        cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    cx.simulate_keystrokes("a b c");
+    cx.run_until_parked();
+    assert!(console.read_with(cx, |c, _| c.grabbed()), "typing keeps it");
+    let toolbar = cx.debug_bounds("tool-power-on").unwrap();
+    cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!console.read_with(cx, |c, _| c.grabbed()), "given back");
 }
