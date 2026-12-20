@@ -67,12 +67,21 @@ fn venus_is_virgl_plus_vulkan(cx: &mut TestAppContext) {
     click(cx, "hardware-display");
     click(cx, "settings-accel-venus");
     assert_eq!(saved(&view, cx).display3d().accel, Accel::Venus);
+    // The host's QEMU and Vulkan drivers are checked, not just named.
     view.read_with(cx, |d, _| {
+        let checks = d.gpu_checks();
         assert!(
-            d.gpu_checks()
+            checks
                 .iter()
-                .any(|c| c.level == Level::Warn && c.text.contains("Vulkan"))
-        )
+                .any(|c| c.level == Level::Ok && c.text == "QEMU 10.1.0 supports Venus."),
+            "{checks:?}"
+        );
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.level == Level::Ok && c.text == "Vulkan driver on the host: radeon."),
+            "{checks:?}"
+        );
     });
 }
 
@@ -145,4 +154,18 @@ fn settings_display_page() {
         d
     });
     assert_snapshot!("settings_display_page", image);
+}
+
+#[test]
+fn settings_display_venus() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(760.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_resources(fixtures::local_resources());
+        d.show(SettingsPage::Display, cx);
+        d.set_accel(Accel::Venus, cx);
+        d
+    });
+    assert_snapshot!("settings_display_venus", image);
 }

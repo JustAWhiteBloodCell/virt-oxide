@@ -7,6 +7,8 @@ use vo_model::Accel;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
+    /// Something to know that can't be checked.
+    Note,
     Ok,
     Warn,
     Fail,
@@ -226,16 +228,92 @@ pub fn render_checks(
             )),
         },
     }
-    if accel == Accel::Venus {
-        out.push(venus_check());
-    }
     out
 }
 
-/// What Venus needs beyond virgl, which virt-oxide can't check from here.
-pub fn venus_check() -> Check {
-    Check::new(
-        Level::Warn,
-        "Venus needs Vulkan drivers on the host, QEMU 9.2 or newer, and Mesa 24.2 or newer in the guest.",
-    )
+/// What Venus needs beyond virgl: QEMU 9.2 or newer (libvirt's version
+/// number, `None` if unknown) and a Vulkan driver on the host (`None` if
+/// the host's files can't be read from here), plus Mesa in the guest,
+/// which can only be said.
+pub fn venus_checks(qemu: Option<u64>, vulkan: Option<&[String]>) -> Vec<Check> {
+    let mut out = Vec::new();
+    let v = |n: u64| format!("{}.{}.{}", n / 1_000_000, n / 1000 % 1000, n % 1000);
+    out.push(match qemu {
+        Some(n) if n >= 9_002_000 => {
+            Check::new(Level::Ok, format!("QEMU {} supports Venus.", v(n)))
+        }
+        Some(n) => Check::new(
+            Level::Fail,
+            format!(
+                "QEMU {} is too old for Venus, which needs 9.2 or newer.",
+                v(n)
+            ),
+        ),
+        None => Check::new(
+            Level::Warn,
+            "Couldn't read the host's QEMU version. Venus needs 9.2 or newer.",
+        ),
+    });
+    out.push(match vulkan {
+        None => Check::new(
+            Level::Warn,
+            "Can't check this host's Vulkan drivers from here. Venus needs one.",
+        ),
+        Some([]) => Check::new(
+            Level::Fail,
+            "No Vulkan driver on the host. Install Mesa's Vulkan drivers (mesa-vulkan-drivers).",
+        ),
+        Some(d) if d.iter().all(|d| d == "lvp") => Check::new(
+            Level::Warn,
+            "Only the software Vulkan driver (lavapipe) is on the host, so Venus will be slow.",
+        ),
+        Some(d) => {
+            let hw: Vec<&str> = d
+                .iter()
+                .map(String::as_str)
+                .filter(|d| *d != "lvp")
+                .collect();
+            Check::new(
+                Level::Ok,
+                format!(
+                    "Vulkan driver{} on the host: {}.",
+                    if hw.len() == 1 { "" } else { "s" },
+                    hw.join(", ")
+                ),
+            )
+        }
+    });
+    out.push(Check::new(
+        Level::Note,
+        "The guest needs Mesa 24.2 or newer.",
+    ));
+    out
+}
+
+/// Vulkan drivers installed on this computer, by their ICD file names.
+pub fn vulkan_drivers() -> Vec<String> {
+    vulkan_drivers_in(&[
+        std::path::Path::new("/usr/share/vulkan/icd.d"),
+        std::path::Path::new("/etc/vulkan/icd.d"),
+        std::path::Path::new("/usr/local/share/vulkan/icd.d"),
+    ])
+}
+
+/// Driver names ("radeon" of `radeon_icd.x86_64.json`) in ICD folders,
+/// sorted, each once.
+pub fn vulkan_drivers_in(dirs: &[&std::path::Path]) -> Vec<String> {
+    let mut out: Vec<String> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".json"))
+        .map(|n| {
+            let stem = n.split('.').next().unwrap_or(&n);
+            stem.strip_suffix("_icd").unwrap_or(stem).to_owned()
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }

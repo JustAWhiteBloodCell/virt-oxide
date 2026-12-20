@@ -713,6 +713,11 @@ pub trait Hypervisor: Send {
     fn host_usb_devices(&self) -> Result<Vec<UsbDevice>> {
         Ok(Vec::new())
     }
+    /// The hypervisor's version as libvirt counts it (major × 1,000,000 +
+    /// minor × 1,000 + micro): QEMU's, under the QEMU driver.
+    fn hypervisor_version(&self) -> Result<u64> {
+        Err(HypervisorError::Libvirt("version unknown".into()))
+    }
     /// Creates an empty volume of `capacity` bytes in `format` (`qcow2`,
     /// `raw`) and returns its path.
     fn create_volume(
@@ -1510,6 +1515,10 @@ impl Hypervisor for FakeHypervisor {
 
     fn host_usb_devices(&self) -> Result<Vec<UsbDevice>> {
         Ok(self.usb.clone())
+    }
+
+    fn hypervisor_version(&self) -> Result<u64> {
+        Ok(10_001_000)
     }
 
     fn host_pci_devices(&self) -> Result<Vec<PciDevice>> {

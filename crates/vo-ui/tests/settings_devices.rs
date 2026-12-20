@@ -196,6 +196,7 @@ fn resources() -> vo_core::host::HostResources {
         ],
         pci: vec![],
         usb: vec![],
+        ..Default::default()
     }
 }
 

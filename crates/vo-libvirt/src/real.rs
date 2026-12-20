@@ -658,6 +658,10 @@ impl Hypervisor for LibvirtHypervisor {
         Ok(crate::parse_node_devices(&xmls))
     }
 
+    fn hypervisor_version(&self) -> Result<u64> {
+        self.conn.hyp_version().map(u64::from).map_err(lv)
+    }
+
     fn host_usb_devices(&self) -> Result<Vec<crate::UsbDevice>> {
         let xmls: Vec<String> = self
             .conn

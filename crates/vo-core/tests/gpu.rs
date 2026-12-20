@@ -2,7 +2,7 @@
 
 use vo_core::gpu::{
     Level, gpu_name, gpus, passthrough_addresses, passthrough_checks, pick_render_node,
-    render_checks,
+    render_checks, venus_checks, vulkan_drivers_in,
 };
 use vo_libvirt::PciDevice;
 use vo_model::Accel;
@@ -203,13 +203,9 @@ fn render_checks_name_the_gpu_and_catch_conflicts() {
         "{clash:?}"
     );
 
+    // Venus's own needs are venus_checks'.
     let venus = render_checks(Accel::Venus, Some("/dev/dri/renderD128"), &g, &[]);
-    assert!(
-        venus
-            .iter()
-            .any(|c| c.level == Level::Warn && c.text.contains("Vulkan")),
-        "{venus:?}"
-    );
+    assert_eq!(venus.len(), 1, "{venus:?}");
 
     let missing = render_checks(Accel::Virgl, Some("/dev/dri/renderD140"), &g, &[]);
     assert!(
@@ -223,4 +219,60 @@ fn render_checks_name_the_gpu_and_catch_conflicts() {
             .any(|c| c.level == Level::Fail && c.text.contains("render node")),
         "{none:?}"
     );
+}
+
+#[test]
+fn venus_checks_the_hosts_qemu_and_vulkan() {
+    let radeon = vec!["radeon".to_owned()];
+    let good = venus_checks(Some(10_001_000), Some(&radeon));
+    assert_eq!(good[0].level, Level::Ok, "{good:?}");
+    assert_eq!(good[0].text, "QEMU 10.1.0 supports Venus.");
+    assert_eq!(good[1].level, Level::Ok);
+    assert_eq!(good[1].text, "Vulkan driver on the host: radeon.");
+    assert_eq!(good[2].level, Level::Note);
+    assert!(
+        good[2].text.contains("Mesa 24.2"),
+        "the guest can't be checked"
+    );
+
+    let old = venus_checks(Some(8_002_000), Some(&radeon));
+    assert_eq!(old[0].level, Level::Fail);
+    assert_eq!(
+        old[0].text,
+        "QEMU 8.2.0 is too old for Venus, which needs 9.2 or newer."
+    );
+
+    let none = venus_checks(Some(9_002_000), Some(&[]));
+    assert_eq!(none[1].level, Level::Fail);
+    assert!(none[1].text.contains("No Vulkan driver"), "{none:?}");
+
+    let software = vec!["lvp".to_owned()];
+    let lvp = venus_checks(Some(9_002_000), Some(&software));
+    assert_eq!(lvp[1].level, Level::Warn, "only lavapipe: {lvp:?}");
+
+    // A remote host's drivers can't be read from here.
+    let remote = venus_checks(None, None);
+    assert_eq!(remote[0].level, Level::Warn);
+    assert_eq!(remote[1].level, Level::Warn);
+}
+
+#[test]
+fn vulkan_drivers_are_read_from_icd_files() {
+    let dir = std::env::temp_dir().join(format!("vo-icd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in [
+        "radeon_icd.x86_64.json",
+        "radeon_icd.i686.json",
+        "lvp_icd.x86_64.json",
+        "nvidia_icd.json",
+        "README",
+    ] {
+        std::fs::write(dir.join(f), "{}").unwrap();
+    }
+    assert_eq!(
+        vulkan_drivers_in(&[dir.as_path(), std::path::Path::new("/nonexistent")]),
+        ["lvp", "nvidia", "radeon"]
+    );
+    std::fs::remove_dir_all(&dir).ok();
 }

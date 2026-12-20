@@ -106,6 +106,8 @@ pub fn local_resources() -> vo_core::host::HostResources {
         }],
         pci: host_pci(),
         usb: host_usb(),
+        hypervisor_version: Some(10_001_000),
+        vulkan: Some(vec!["radeon".into()]),
     }
 }
 

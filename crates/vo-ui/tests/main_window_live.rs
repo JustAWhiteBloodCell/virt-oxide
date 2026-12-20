@@ -380,6 +380,7 @@ fn new_disks_are_created_through_the_host(cx: &mut TestAppContext) {
         }],
         pci: vec![],
         usb: vec![],
+        ..Default::default()
     };
     view.update(cx, |w, cx| w.apply(0, HostEvent::Resources(resources), cx));
     open_arch(&view, cx);

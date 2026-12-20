@@ -134,6 +134,13 @@ pub enum HostCommand {
     },
 }
 
+/// Whether `uri` names a host on this computer (`qemu:///system`), whose
+/// files virt-oxide can read itself.
+fn is_local(uri: &str) -> bool {
+    uri.split_once("://")
+        .is_some_and(|(scheme, rest)| !scheme.contains('+') && rest.starts_with('/'))
+}
+
 impl HostCommand {
     pub fn define(xml: String) -> Self {
         Self::Define {
@@ -177,6 +184,11 @@ pub struct HostResources {
     pub pci: Vec<vo_libvirt::PciDevice>,
     /// USB devices plugged into the host, for passthrough.
     pub usb: Vec<vo_libvirt::UsbDevice>,
+    /// The hypervisor's version (libvirt's numbering), if known.
+    pub hypervisor_version: Option<u64>,
+    /// Vulkan drivers on the host, if they can be read from here (a host
+    /// on this computer).
+    pub vulkan: Option<Vec<String>>,
 }
 
 impl HostCommand {
@@ -780,6 +792,8 @@ where
             pools: hv.storage_pools().unwrap_or_default(),
             pci: hv.host_pci_devices().unwrap_or_default(),
             usb: hv.host_usb_devices().unwrap_or_default(),
+            hypervisor_version: hv.hypervisor_version().ok(),
+            vulkan: is_local(hv.uri()).then(crate::gpu::vulkan_drivers),
         }));
     }
 
@@ -1048,5 +1062,16 @@ fn delete_vm(hv: &mut dyn Hypervisor, name: &str, disks: &[String]) -> vo_libvir
             "{name} was removed, but these disks were not deleted: {}",
             left.join(", ")
         )))
+    }
+}
+
+#[cfg(test)]
+mod local_tests {
+    #[test]
+    fn local_uris() {
+        assert!(super::is_local("qemu:///system"));
+        assert!(super::is_local("qemu:///session"));
+        assert!(!super::is_local("qemu+ssh://will@nas/system"));
+        assert!(!super::is_local("qemu://nas/system"));
     }
 }

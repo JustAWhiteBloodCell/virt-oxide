@@ -1600,8 +1600,12 @@ impl SettingsDialog {
                 &gpus,
                 &passed,
             ));
-        } else if d3.accel == Accel::Venus {
-            out.push(vo_core::gpu::venus_check());
+        }
+        if d3.accel == Accel::Venus {
+            out.extend(vo_core::gpu::venus_checks(
+                self.resources.hypervisor_version,
+                self.resources.vulkan.as_deref(),
+            ));
         }
         for g in gpus.iter().filter(|g| passed.contains(&g.device.address)) {
             for c in passthrough_checks(g, &self.resources.pci) {
@@ -1881,6 +1885,7 @@ impl SettingsDialog {
                         )
                         .children(checks.into_iter().map(|c| {
                             let (mark, color) = match c.level {
+                                Level::Note => ("i", t.text_muted),
                                 Level::Ok => ("✓", t.ok),
                                 Level::Warn => ("!", t.paused),
                                 Level::Fail => ("✕", t.fail),
