@@ -31,6 +31,7 @@ pub enum Command {
     // From the menu bar:
     OpenPalette,
     ShowSummary,
+    ToggleLibrary,
     Restart,
     Reset,
     Rename,

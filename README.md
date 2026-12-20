@@ -184,6 +184,7 @@ setup (`~/.ssh/config`, ssh-agent, known_hosts).
 | Ctrl+Alt+Enter | Full screen console (and back) |
 | Ctrl+K | Command palette |
 | Ctrl+Q | Quit |
+| F9 | Show or hide the library (drag its edge to resize) |
 
 ## Crates
 

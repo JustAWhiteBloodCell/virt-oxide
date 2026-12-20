@@ -15,6 +15,8 @@ pub struct MenuContext {
     pub tabs: Vec<String>,
     /// The tab shown; `None` for Home.
     pub active_tab: Option<usize>,
+    /// The library sidebar is showing.
+    pub library_open: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +91,14 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
         Menu {
             title: "View",
             items: vec![
-                MenuItem::new("Console", None, Command::OpenConsole).when(on),
+                {
+                    let mut lib = MenuItem::new("Library", Some("F9"), Command::ToggleLibrary);
+                    lib.checked = c.library_open;
+                    lib
+                },
+                MenuItem::new("Console", None, Command::OpenConsole)
+                    .when(on)
+                    .after_separator(),
                 MenuItem::new("Summary", None, Command::ShowSummary).when(on),
                 MenuItem::new("Full Screen", Some("Ctrl+Alt+Enter"), Command::FullScreen).when(on),
                 MenuItem::new("Switch Light/Dark Theme", None, Command::ToggleTheme)

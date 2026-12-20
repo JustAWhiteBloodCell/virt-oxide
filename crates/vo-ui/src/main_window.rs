@@ -31,7 +31,7 @@ use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
 use crate::xml_history::{XmlHistoryDialog, XmlHistoryEvent};
 use crate::{
     CloseTab, GrabConsole, NewVm, OpenPalette, OpenSettings, OpenSnapshots, Pause, PowerOff,
-    PowerOn, Quit, SendCtrlAltDel, ShutDown, ToggleFullScreen,
+    PowerOn, Quit, SendCtrlAltDel, ShutDown, ToggleFullScreen, ToggleLibrary,
 };
 use vo_core::palette::{Command, PaletteAction};
 use vo_core::xml_history::XmlHistory;
@@ -58,6 +58,11 @@ pub type Connector = Rc<dyn Fn(&str) -> ConnectFn>;
 pub const POLL: std::time::Duration = std::time::Duration::from_secs(2);
 
 const MENU_BAR_HEIGHT: f32 = 34.;
+
+/// The library sidebar's width, and how far it can be dragged.
+const LIBRARY_WIDTH: f32 = 260.;
+const LIBRARY_MIN: f32 = 180.;
+const LIBRARY_MAX: f32 = 520.;
 
 /// Where Help > Report a Problem goes.
 const PROJECT_URL: &str = "https://github.com/JustAWhiteBloodCell/virt-oxide";
@@ -158,6 +163,10 @@ pub struct MainWindow {
     /// Renames sent, as (host, old, new): the tab takes the new name once
     /// the host lists it.
     renaming: Vec<(usize, String, String)>,
+    library_open: bool,
+    library_width: f32,
+    /// The library's edge is being dragged.
+    resizing_library: bool,
     /// Where a library VM was right-clicked: its VM menu shows there.
     context_menu: Option<gpui::Point<gpui::Pixels>>,
     prefs: Option<vo_core::prefs::Prefs>,
@@ -217,6 +226,9 @@ impl MainWindow {
             rename_vm: None,
             renaming: Vec::new(),
             context_menu: None,
+            library_open: true,
+            library_width: LIBRARY_WIDTH,
+            resizing_library: false,
             prefs: None,
             history_store: None,
             networks: None,
@@ -346,7 +358,52 @@ impl MainWindow {
 
     /// Where choices like the theme are remembered.
     pub fn set_prefs(&mut self, prefs: vo_core::prefs::Prefs) {
+        if let Some(w) = prefs
+            .get("library_width")
+            .and_then(|w| w.parse::<f32>().ok())
+        {
+            self.library_width = w.clamp(LIBRARY_MIN, LIBRARY_MAX);
+        }
+        if let Some(open) = prefs.get("library_open") {
+            self.library_open = open != "false";
+        }
         self.prefs = Some(prefs);
+    }
+
+    pub fn library_open(&self) -> bool {
+        self.library_open
+    }
+
+    pub fn library_width(&self) -> f32 {
+        self.library_width
+    }
+
+    /// Hides the library sidebar to a thin strip, or shows it again.
+    pub fn toggle_library(&mut self, cx: &mut Context<Self>) {
+        self.library_open = !self.library_open;
+        if let Some(p) = &self.prefs {
+            p.set(
+                "library_open",
+                if self.library_open { "true" } else { "false" },
+            );
+        }
+        cx.notify();
+    }
+
+    fn drag_library(&mut self, x: gpui::Pixels, cx: &mut Context<Self>) {
+        self.library_width = f32::from(x).round().clamp(LIBRARY_MIN, LIBRARY_MAX);
+        cx.notify();
+    }
+
+    fn end_library_drag(&mut self, cx: &mut Context<Self>) {
+        if !self.resizing_library {
+            return;
+        }
+        self.resizing_library = false;
+        if let Some(p) = &self.prefs {
+            p.set("library_width", &format!("{}", self.library_width));
+        }
+        cx.notify();
     }
 
     /// Light to dark or back, for every window, remembered for next time.
@@ -407,6 +464,7 @@ impl MainWindow {
             vm_state: self.active_state(),
             tabs: self.tabs.iter().map(|t| t.name.clone()).collect(),
             active_tab: self.active,
+            library_open: self.library_open,
         }
     }
 
@@ -435,6 +493,7 @@ impl MainWindow {
                 Command::OpenPalette => self.open_palette(window, cx),
                 Command::ShowSummary => self.show_summary(cx),
                 Command::FullScreen => self.toggle_full_screen(window, cx),
+                Command::ToggleLibrary => self.toggle_library(cx),
                 Command::Restart => self.send_to_active(HostCommand::Reboot),
                 Command::Reset => self.send_to_active(HostCommand::Reset),
                 Command::Rename => self.open_rename(window, cx),
@@ -1845,14 +1904,62 @@ impl MainWindow {
             )
     }
 
+    /// The library, or the strip it collapses to, with its drag handle.
+    fn library_column(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        if !self.library_open {
+            return div()
+                .id("library-expand")
+                .debug_selector(|| "library-expand".into())
+                .w(px(26.))
+                .flex_none()
+                .pt(px(10.))
+                .flex()
+                .justify_center()
+                .bg(t.panel)
+                .border_r_1()
+                .border_color(t.border)
+                .text_color(t.text_muted)
+                .hover(|d| d.bg(t.border).text_color(t.text))
+                .child("»")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_library(cx)))
+                .into_any_element();
+        }
+        div()
+            .flex()
+            .flex_none()
+            .child(self.library(cx))
+            .child(
+                div()
+                    .id("library-resize")
+                    .debug_selector(|| "library-resize".into())
+                    .w(px(5.))
+                    .ml(px(-3.))
+                    .h_full()
+                    .cursor(gpui::CursorStyle::ResizeLeftRight)
+                    .when(self.resizing_library, |d| d.bg(t.accent))
+                    .hover(|d| d.bg(t.border_strong))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            this.resizing_library = true;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn library(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let selected = self
             .active
             .map(|i| (self.tabs[i].host, self.tabs[i].name.as_str()));
         let mut list = div()
-            .w(px(260.))
+            .id("library")
+            .w(px(self.library_width))
             .flex_none()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -1868,7 +1975,26 @@ impl MainWindow {
                     .px(px(8.))
                     .pt(px(4.))
                     .pb(px(8.))
-                    .child(caps_heading(&t, "LIBRARY"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id("library-collapse")
+                                    .debug_selector(|| "library-collapse".into())
+                                    .px(px(4.))
+                                    .rounded(px(4.))
+                                    .text_color(t.text_muted)
+                                    .hover(|d| d.bg(t.border).text_color(t.text))
+                                    .child("«")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.toggle_library(cx)
+                                    })),
+                            )
+                            .child(caps_heading(&t, "LIBRARY")),
+                    )
                     .child(
                         div()
                             .id("library-add-host")
@@ -2531,6 +2657,15 @@ impl Render for MainWindow {
                 }
             }))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|this, _: &ToggleLibrary, _, cx| this.toggle_library(cx)))
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if this.resizing_library {
+                    this.drag_library(ev.position.x, cx);
+                }
+            }))
+            .capture_any_mouse_up(
+                cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.end_library_drag(cx)),
+            )
             .on_action(cx.listener(|this, _: &ToggleFullScreen, window, cx| {
                 this.toggle_full_screen(window, cx)
             }))
@@ -2562,7 +2697,7 @@ impl Render for MainWindow {
                             .flex_1()
                             .flex()
                             .min_h_0()
-                            .child(self.library(cx))
+                            .child(self.library_column(cx))
                             .child(
                                 div()
                                     .flex_1()

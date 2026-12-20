@@ -14,6 +14,7 @@ fn ctx(state: Option<PowerState>) -> MenuContext {
             vec![]
         },
         active_tab: state.map(|_| 0),
+        library_open: true,
     }
 }
 
@@ -110,6 +111,7 @@ fn view_switches_console_and_summary_only_for_a_running_vm() {
     assert_eq!(
         enabled(menu(&running, "View")),
         [
+            "Library",
             "Console",
             "Summary",
             "Full Screen",
@@ -117,7 +119,10 @@ fn view_switches_console_and_summary_only_for_a_running_vm() {
         ]
     );
     let off = menus(&ctx(Some(PowerState::ShutOff)));
-    assert_eq!(enabled(menu(&off, "View")), ["Switch Light/Dark Theme"]);
+    assert_eq!(
+        enabled(menu(&off, "View")),
+        ["Library", "Switch Light/Dark Theme"]
+    );
 }
 
 #[test]
@@ -126,6 +131,7 @@ fn tabs_lists_home_and_every_open_tab_with_the_current_one_checked() {
         vm_state: Some(PowerState::Running),
         tabs: vec!["win11-dev".into(), "arch-gpu".into()],
         active_tab: Some(1),
+        library_open: true,
     };
     let all = menus(&c);
     let tabs = menu(&all, "Tabs");
