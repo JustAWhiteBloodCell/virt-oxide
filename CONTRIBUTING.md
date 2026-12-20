@@ -1,0 +1,83 @@
+# Contributing to virt-oxide
+
+Bug reports and pull requests are welcome. Open an
+[issue](https://github.com/justawhitebloodcell/virt-oxide/issues) for a bug,
+with what you did, what you expected and what happened instead. A screenshot
+helps for anything visual.
+
+## Building
+
+See [Install](README.md#install) in the README for the system packages. Then:
+
+```sh
+cargo run -p virt-oxide -- --demo    # demo hosts, no libvirt needed
+cargo run -p virt-oxide              # your real hosts
+```
+
+## The test suite is the harness
+
+Every feature has tests, and every reported problem gets a regression test
+that would have caught it, written and seen failing **before** the fix. Name
+tests after what the user expects (`typing_keeps_the_console_grabbed`), not
+the bug. Never delete or weaken an existing test to get green.
+[CLAUDE.md](CLAUDE.md) lists every complaint so far and the test that covers
+it, plus known GPUI traps.
+
+Before you push, run:
+
+```sh
+cargo fmt --all
+cargo clippy -q --workspace --all-features --all-targets -- -D warnings
+cargo test -q --workspace --all-features --no-fail-fast
+```
+
+How things are tested:
+
+- Logic has plain unit tests and [insta](https://insta.rs) snapshots.
+- `vo-libvirt`'s contract test runs against both the in-memory fake and
+  libvirt's built-in `test:///default` driver (no daemon, no root).
+- Every view has screenshot tests in `crates/vo-ui/tests/`. They render with
+  GPUI's headless renderer on Mesa's lavapipe (software Vulkan), so they need
+  no display or GPU and give the same pixels on every machine.
+- Interaction bugs get a GPUI test that drives the real view: find elements
+  with `debug_selector` and `cx.debug_bounds(id)`, then simulate clicks, mouse
+  moves, keystrokes or resizes.
+
+### Screenshot tests
+
+To add a screen:
+
+1. Write its state as a fixture.
+2. Write a screenshot test with `vo_snap::assert_snapshot!`. It fails with
+   "no approved snapshot" and writes `<name>.new.png`.
+3. Build the view until the `.new.png` looks right.
+4. Accept it with `UPDATE_SNAPSHOTS=1 cargo test -p vo-ui` and commit the PNG.
+
+When a view changes by accident, the test fails and writes `<name>.new.png`
+and `<name>.diff.png` (changed pixels in red) next to the baseline. Look at
+every changed PNG before accepting it. After accepting, delete the leftover
+`*.new.png` and `*.diff.png` files and restore `connect_dialog_*.png` with
+`git checkout` (they re-encode spuriously).
+
+## How the code is laid out
+
+| Crate | Purpose |
+| --- | --- |
+| `vo-model` | Typed, lossless view over domain XML. Unknown settings survive a round trip. |
+| `vo-core` | View models and change planners (BIOS to UEFI, Summary rows, Library). No GUI. |
+| `vo-libvirt` | `Hypervisor` trait, libvirt backend (`virt` crate) and an in-memory fake. |
+| `vo-snap` | Screenshot tests for GPUI views. |
+| `vo-vnc` | Small VNC (RFB 3.8) client for VM consoles, plus a fake VNC desktop for tests and demo mode. |
+| `vo-spice` | Small SPICE client for VM consoles (wire types and image codecs from the Apache-2.0 `shakenfist-spice-*` crates), plus a fake SPICE server for tests. |
+| `vo-ui` | GPUI views. |
+| `virt-oxide` | The binary. |
+
+Each libvirt host gets its own worker thread that owns the connection, so the
+UI never waits on libvirt.
+
+## Packaging
+
+`packaging/rpm/build.sh` builds a Fedora RPM with every crate vendored, so
+`rpmbuild` itself needs no network (the same sources work on Copr;
+`build.sh --srpm` makes just the source RPM). CI builds the RPM on every push
+as the `fedora-rpm` artifact.
