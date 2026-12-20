@@ -364,3 +364,88 @@ fn main_window_clone_vm() {
     });
     vo_snap::assert_snapshot!("main_window_clone_vm", image);
 }
+
+fn stats(sec: u64, cpu_ns: u64) -> vo_libvirt::DomainStats {
+    vo_libvirt::DomainStats {
+        at_ns: sec * 1_000_000_000,
+        cpu_ns,
+        vcpus: 4,
+        memory_kib: 8 << 20,
+        memory_used_kib: Some(2 << 20),
+        disk_read: sec << 20,
+        disk_write: 0,
+        net_rx: sec * (100 << 10),
+        net_tx: 0,
+    }
+}
+
+#[gpui::test]
+fn a_running_vms_summary_graphs_its_usage(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| w.open_vm("win11-dev", fixtures::WIN11_XML, cx));
+    view.update(cx, |w, cx| w.show_summary(cx));
+    cx.run_until_parked();
+    sent.0.borrow_mut().clear();
+    view.update(cx, |w, _| w.refresh_usage());
+    assert_eq!(
+        *sent.0.borrow(),
+        vec![HostCommand::FetchStats("win11-dev".into())]
+    );
+    for s in 0..5 {
+        view.update(cx, |w, cx| {
+            w.apply(
+                0,
+                HostEvent::Stats {
+                    name: "win11-dev".into(),
+                    stats: Some(stats(s, s * 2_000_000_000)),
+                },
+                cx,
+            )
+        });
+    }
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("usage").is_some());
+    assert_eq!(
+        view.read_with(cx, |w, _| w.usage_text(0, "win11-dev")),
+        vec![
+            "50%".to_owned(),
+            "25% of 8 GiB".to_owned(),
+            "1.0 MiB/s".to_owned(),
+            "100.0 KiB/s".to_owned()
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_powered_off_vm_has_no_usage_to_fetch_or_show(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx, &sent);
+    view.update(cx, |w, _| w.refresh_usage());
+    assert!(sent.0.borrow().is_empty());
+    assert!(cx.debug_bounds("usage").is_none());
+}
+
+#[test]
+fn main_window_usage_graphs() {
+    let mut s = vo_snap::SnapContext::new(vo_ui::assets::fonts(), vo_ui::theme::UI_FONT);
+    let image = s.render_view(gpui::size(gpui::px(1280.), gpui::px(800.)), |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("win11-dev", fixtures::WIN11_XML, cx);
+        w.show_summary(cx);
+        let mut cpu = 0;
+        for s in 0..40u64 {
+            // A load that rises and falls.
+            cpu += (s % 20) * 200_000_000;
+            w.apply(
+                0,
+                HostEvent::Stats {
+                    name: "win11-dev".into(),
+                    stats: Some(stats(s, cpu)),
+                },
+                cx,
+            );
+        }
+        w
+    });
+    vo_snap::assert_snapshot!("main_window_usage_graphs", image);
+}

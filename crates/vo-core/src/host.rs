@@ -77,6 +77,8 @@ pub enum HostCommand {
     FetchCaps,
     /// Grab the VM's screen for the Summary page.
     Screenshot(String),
+    /// Read a running VM's usage counters; answered by [`HostEvent::Stats`].
+    FetchStats(String),
     /// Open the running VM's display; answered by [`HostEvent::Console`].
     OpenConsole(String),
     /// List a VM's snapshots; answered by [`HostEvent::Snapshots`], as are
@@ -176,7 +178,7 @@ impl HostCommand {
             | Self::DeleteNetwork(_)
             | Self::FetchStorage
             | Self::Storage(_) => None,
-            Self::Screenshot(n) | Self::OpenConsole(n) => Some(n.clone()),
+            Self::Screenshot(n) | Self::OpenConsole(n) | Self::FetchStats(n) => Some(n.clone()),
             Self::Define { xml, .. } => Domain::parse(xml).ok().map(|d| d.name().to_owned()),
             Self::FetchSnapshots(n)
             | Self::TakeSnapshot { name: n, .. }
@@ -217,6 +219,7 @@ impl HostCommand {
             Self::FetchCaps => "read the capabilities of",
             Self::FetchResources => "list the networks and storage of",
             Self::Screenshot(_) => "take a screenshot of",
+            Self::FetchStats(_) => "read the usage of",
             Self::OpenConsole(_) => "open the console of",
             Self::FetchXml(_) => "read the configuration of",
             Self::Start(_) => "power on",
@@ -269,6 +272,12 @@ pub enum HostEvent {
     Screenshot {
         name: String,
         image: Option<Arc<Thumbnail>>,
+    },
+    /// The VM's usage counters, or `None` when it isn't running or the
+    /// host can't say.
+    Stats {
+        name: String,
+        stats: Option<vo_libvirt::DomainStats>,
     },
     /// Networks and storage pools; empty lists if the host could not say.
     Resources(HostResources),
@@ -530,6 +539,13 @@ where
                 (self.emit)(HostEvent::Caps(caps));
                 Ok(())
             }
+            HostCommand::FetchStats(name) => {
+                (self.emit)(HostEvent::Stats {
+                    name: name.clone(),
+                    stats: hv.stats(name).ok(),
+                });
+                Ok(())
+            }
             HostCommand::Screenshot(name) => {
                 let image = hv
                     .screenshot(name)
@@ -695,6 +711,7 @@ where
                 | HostCommand::FetchCaps
                 | HostCommand::FetchResources
                 | HostCommand::Screenshot(_)
+                | HostCommand::FetchStats(_)
                 | HostCommand::OpenConsole(_)
                 | HostCommand::FetchSnapshots(_)
                 | HostCommand::FetchNetworks

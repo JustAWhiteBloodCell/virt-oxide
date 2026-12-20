@@ -281,6 +281,12 @@ fn works_against_libvirt_test_driver() {
     };
     assert_eq!(name, "test");
     assert!(xml.contains("<name>test</name>"));
+    w.send(HostCommand::FetchStats("test".into()));
+    let HostEvent::Stats { stats, .. } = next(&rx) else {
+        panic!("expected stats")
+    };
+    let s = stats.expect("the test driver's VM runs");
+    assert!(s.vcpus >= 1 && s.memory_kib > 0, "{s:?}");
     w.send(HostCommand::SetAutostart {
         name: "test".into(),
         on: true,
@@ -1358,5 +1364,28 @@ fn a_clone_whose_disk_cant_be_copied_leaves_nothing_behind() {
     assert!(
         matches!(next(&rx), HostEvent::Failed { .. }),
         "no VM called web"
+    );
+}
+
+#[test]
+fn a_running_vm_reports_its_usage_counters() {
+    let (w, rx) = spawn(fake());
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::FetchStats("win11-dev".into()));
+    let HostEvent::Stats { name, stats } = next(&rx) else {
+        panic!("expected stats")
+    };
+    assert_eq!(name, "win11-dev");
+    let s = stats.expect("running");
+    assert_eq!(s.vcpus, 4);
+    // A powered-off VM has none, and that's no error to report.
+    w.send(HostCommand::FetchStats("arch-gpu".into()));
+    assert_eq!(
+        next(&rx),
+        HostEvent::Stats {
+            name: "arch-gpu".into(),
+            stats: None
+        }
     );
 }

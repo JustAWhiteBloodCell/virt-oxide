@@ -65,6 +65,27 @@ pub struct DomainInfo {
     pub autostart: bool,
 }
 
+/// A running VM's counters at one moment. Rates come from the change
+/// between two of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DomainStats {
+    /// When it was read, in nanoseconds on any steady clock.
+    pub at_ns: u64,
+    /// CPU time used by all vCPUs since the VM started.
+    pub cpu_ns: u64,
+    pub vcpus: u32,
+    /// Memory the VM has.
+    pub memory_kib: u64,
+    /// Memory the guest uses, when its balloon driver says.
+    pub memory_used_kib: Option<u64>,
+    /// Bytes read and written on all disks, received and sent on all
+    /// network adapters, since the VM started.
+    pub disk_read: u64,
+    pub disk_write: u64,
+    pub net_rx: u64,
+    pub net_tx: u64,
+}
+
 /// An image of a VM's screen, as the host encoded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Screenshot {
@@ -519,6 +540,10 @@ pub trait Hypervisor: Send {
             "this connection can't rename VMs".into(),
         ))
     }
+    /// The running VM's counters, for live usage graphs.
+    fn stats(&self, _name: &str) -> Result<DomainStats> {
+        Err(unsupported("read usage counters"))
+    }
     /// Starts the VM when the host boots, or stops doing so.
     fn set_autostart(&mut self, _name: &str, _on: bool) -> Result<()> {
         Err(HypervisorError::Libvirt(
@@ -685,6 +710,7 @@ pub struct FakeHypervisor {
     guest_clipboard: Option<String>,
     restarts: Arc<Mutex<Vec<(String, &'static str)>>>,
     autostart: BTreeSet<String>,
+    stat_reads: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl std::fmt::Debug for FakeHypervisor {
@@ -990,6 +1016,32 @@ impl Hypervisor for FakeHypervisor {
 
     fn reset(&mut self, name: &str) -> Result<()> {
         self.restart(name, "reset")
+    }
+
+    fn stats(&self, name: &str) -> Result<DomainStats> {
+        if !matches!(self.state(name)?, PowerState::Running | PowerState::Paused) {
+            return Err(HypervisorError::NotRunning(name.to_owned()));
+        }
+        // A steady made-up load: each read is a second on, with a quarter
+        // of the vCPUs busy, 1 MiB of disk and 256 KiB of network traffic.
+        let tick = self
+            .stat_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let d = Domain::parse(&self.domain_xml(name)?).ok();
+        let vcpus = d.as_ref().map_or(1, |d| d.vcpus().max(1));
+        let memory_kib = d.as_ref().map_or(1 << 20, |d| d.memory_kib());
+        Ok(DomainStats {
+            at_ns: tick * 1_000_000_000,
+            cpu_ns: tick * u64::from(vcpus) * 250_000_000,
+            vcpus,
+            memory_kib,
+            memory_used_kib: Some(memory_kib * 2 / 5),
+            disk_read: tick << 20,
+            disk_write: 0,
+            net_rx: tick * (192 << 10),
+            net_tx: tick * (64 << 10),
+        })
     }
 
     fn set_autostart(&mut self, name: &str, on: bool) -> Result<()> {

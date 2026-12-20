@@ -62,6 +62,10 @@ its storage pool, shares CD/DVD images, and gets its own UUID, MAC
 addresses and UEFI variables. If a copy fails, it is cleaned up. **Start with
 Host** (also on the Summary page) sets libvirt's autostart.
 
+A running VM's Summary page graphs its CPU, memory, disk and network use
+over the last minute, read from libvirt every second. Memory shows what the
+guest uses when it has a balloon driver, otherwise what it has.
+
 The **Snapshot Manager** (toolbar, or Ctrl+M) draws a VM's snapshots as a
 tree with "You are here", like VMware's. Take a snapshot (a running VM's
 memory is saved too), go to any snapshot, or delete one (its data is merged

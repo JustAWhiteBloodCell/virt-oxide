@@ -181,6 +181,7 @@ fn main() {
                         w.set_prefs(p);
                     }
                     w.start_screenshot_refresh(cx);
+                    w.start_usage_refresh(cx);
                     w.load_system_os_db(cx);
                     w
                 });

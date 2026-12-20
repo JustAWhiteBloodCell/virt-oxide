@@ -205,6 +205,8 @@ pub struct MainWindow {
     popped: HashMap<VmKey, gpui::WindowHandle<PopOutWindow>>,
     /// Pop-out windows asked for and not yet open.
     opening: HashSet<VmKey>,
+    /// Recent usage of running VMs in open tabs.
+    usage: HashMap<VmKey, vo_core::usage::UsageHistory>,
     /// Live consoles of open tabs.
     consoles: HashMap<VmKey, (Entity<ConsoleView>, Subscription)>,
     /// Consoles asked of a host and not yet answered.
@@ -263,6 +265,7 @@ impl MainWindow {
             hosts_file: None,
             screens: HashMap::new(),
             consoles: HashMap::new(),
+            usage: HashMap::new(),
             popped: HashMap::new(),
             opening: HashSet::new(),
             console_pending: HashSet::new(),
@@ -1300,6 +1303,7 @@ impl MainWindow {
                 self.no_vnc.remove(&key);
                 // A powered-off VM has no screen; don't show its last one.
                 self.screens.remove(&key);
+                self.usage.remove(&key);
                 continue;
             }
             if self.links[tab.host].is_some()
@@ -1576,6 +1580,102 @@ impl MainWindow {
         }
     }
 
+    /// Reads the open VM's usage every second, for its Summary graphs.
+    pub fn start_usage_refresh(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                if this.update(cx, |w, _| w.refresh_usage()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Asks the open VM's host for its usage counters, if it runs.
+    pub fn refresh_usage(&mut self) {
+        let Some(i) = self.active else { return };
+        let (host, name) = (self.tabs[i].host, self.tabs[i].name.clone());
+        if matches!(
+            self.vm_state(host, &name),
+            Some(PowerState::Running | PowerState::Paused)
+        ) {
+            self.send(host, HostCommand::FetchStats(name));
+        }
+    }
+
+    /// The figures beside each usage graph: CPU, memory, disk, network.
+    pub fn usage_text(&self, host: usize, name: &str) -> Vec<String> {
+        let Some(h) = self.usage.get(&(host, name.to_owned())) else {
+            return Vec::new();
+        };
+        let last = |v: Vec<f64>| v.last().copied().unwrap_or(0.);
+        let cpu = h.cpu_percent().last().copied().unwrap_or(0.);
+        let mem = h.memory_percent().last().copied().unwrap_or(0.);
+        let total = h.latest().map_or(0, |s| s.memory_kib);
+        vec![
+            format!("{cpu:.0}%"),
+            format!("{mem:.0}% of {}", vo_core::summary::format_kib(total)),
+            vo_core::usage::fmt_rate(last(h.disk_bytes_per_sec())),
+            vo_core::usage::fmt_rate(last(h.net_bytes_per_sec())),
+        ]
+    }
+
+    /// CPU, memory, disk and network over the last minute.
+    fn usage_panel(&self, host: usize, name: &str) -> Option<gpui::Stateful<gpui::Div>> {
+        let h = self.usage.get(&(host, name.to_owned()))?;
+        let t = self.theme;
+        let text = self.usage_text(host, name);
+        let scaled = |v: Vec<f64>| {
+            // Rates scale to their own peak, at least 1 KiB/s.
+            let peak = v.iter().copied().fold(1024., f64::max);
+            v.into_iter().map(|x| (x / peak) as f32).collect::<Vec<_>>()
+        };
+        let pct = |v: Vec<f32>| v.into_iter().map(|p| p / 100.).collect::<Vec<_>>();
+        let rows = [
+            ("CPU", pct(h.cpu_percent()), t.accent),
+            ("Memory", pct(h.memory_percent()), t.ok),
+            ("Disk", scaled(h.disk_bytes_per_sec()), t.paused),
+            ("Network", scaled(h.net_bytes_per_sec()), t.link),
+        ];
+        Some(
+            div()
+                .id("usage")
+                .debug_selector(|| "usage".into())
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .p(px(14.))
+                .rounded(px(10.))
+                .bg(t.panel)
+                .border_1()
+                .border_color(t.border)
+                .child(caps_heading(&t, "USAGE"))
+                .children(
+                    rows.into_iter()
+                        .zip(text)
+                        .map(|((label, values, color), value)| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_between()
+                                        .text_size(text_xs())
+                                        .child(div().text_color(t.text_muted).child(label))
+                                        .child(div().text_color(t.text).child(value)),
+                                )
+                                .child(sparkline(&values, color, &t))
+                        }),
+                ),
+        )
+    }
+
     pub fn start_screenshot_refresh(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
@@ -1609,6 +1709,15 @@ impl MainWindow {
                 }
                 None => {
                     self.screens.remove(&(host, name));
+                }
+            },
+            HostEvent::Stats { name, stats } => match stats {
+                Some(s) => {
+                    self.usage.entry((host, name)).or_default().push(s);
+                    cx.notify();
+                }
+                None => {
+                    self.usage.remove(&(host, name));
                 }
             },
             HostEvent::Disconnected(err) => {
@@ -2877,6 +2986,7 @@ impl MainWindow {
                             })
                     })
                     .children(no_vnc)
+                    .children(self.usage_panel(vm.host, &vm.name))
                     .when(has_pci, |d| {
                         d.child(
                             div()
@@ -3289,6 +3399,28 @@ impl Render for MainWindow {
 }
 
 /// A toolbar button's hover text.
+/// A minute of values (0–1, oldest first) as bars, newest on the right.
+fn sparkline(values: &[f32], color: Hsla, t: &Theme) -> gpui::Div {
+    const H: f32 = 32.;
+    let n = vo_core::usage::UsageHistory::POINTS;
+    let pad = n.saturating_sub(values.len());
+    let bars = std::iter::repeat_n(0., pad).chain(values.iter().copied());
+    div()
+        .h(px(H))
+        .flex()
+        .items_end()
+        .gap(px(1.))
+        .rounded(px(4.))
+        .bg(t.bg_sunken)
+        .overflow_hidden()
+        .children(bars.map(move |v| {
+            div()
+                .flex_1()
+                .h(px((v.clamp(0., 1.) * H).max(1.)))
+                .bg(color.opacity(if v > 0. { 0.85 } else { 0.25 }))
+        }))
+}
+
 /// A toolbar button: an icon, its name when labels are on, and a tooltip
 /// naming it and its shortcut.
 #[allow(clippy::too_many_arguments)]

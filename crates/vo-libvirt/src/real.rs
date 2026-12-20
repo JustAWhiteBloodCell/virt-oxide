@@ -203,6 +203,60 @@ impl Hypervisor for LibvirtHypervisor {
         self.lookup(name)?.reset().map(|_| ()).map_err(lv)
     }
 
+    fn stats(&self, name: &str) -> Result<crate::DomainStats> {
+        let d = self.lookup(name)?;
+        let at_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |t| t.as_nanos() as u64);
+        let info = d.info().map_err(lv)?;
+        // With a balloon driver the guest says what it uses.
+        let memory_used_kib = d.memory_stats(0).ok().and_then(|stats| {
+            let tag = |t| stats.iter().find(|s| s.tag == t).map(|s| s.val);
+            let available = tag(virt::sys::VIR_DOMAIN_MEMORY_STAT_AVAILABLE)?;
+            let usable = tag(virt::sys::VIR_DOMAIN_MEMORY_STAT_USABLE)?;
+            Some(available.saturating_sub(usable))
+        });
+        let mut s = crate::DomainStats {
+            at_ns,
+            cpu_ns: info.cpu_time,
+            vcpus: info.nr_virt_cpu,
+            memory_kib: info.memory,
+            memory_used_kib,
+            ..Default::default()
+        };
+        // The live definition names each disk's and adapter's device.
+        let live = d.xml_desc(0).map_err(lv)?;
+        let root = xmltree::Element::parse(live.as_bytes())
+            .map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+        let devices = root
+            .get_child("devices")
+            .into_iter()
+            .flat_map(|d| d.children.iter().filter_map(|n| n.as_element()));
+        for dev in devices {
+            let target = dev
+                .get_child("target")
+                .and_then(|t| t.attributes.get("dev"))
+                .cloned();
+            let Some(target) = target else { continue };
+            match dev.name.as_str() {
+                "disk" => {
+                    if let Ok(b) = d.block_stats(&target) {
+                        s.disk_read += b.rd_bytes.max(0) as u64;
+                        s.disk_write += b.wr_bytes.max(0) as u64;
+                    }
+                }
+                "interface" => {
+                    if let Ok(i) = d.interface_stats(&target) {
+                        s.net_rx += i.rx_bytes.max(0) as u64;
+                        s.net_tx += i.tx_bytes.max(0) as u64;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(s)
+    }
+
     fn set_autostart(&mut self, name: &str, on: bool) -> Result<()> {
         self.lookup(name)?.set_autostart(on).map(|_| ()).map_err(lv)
     }
