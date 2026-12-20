@@ -51,6 +51,11 @@ pub enum HostCommand {
         name: String,
         new_name: String,
     },
+    /// Start the VM when the host boots, or not.
+    SetAutostart {
+        name: String,
+        on: bool,
+    },
     /// Save a new definition (from the Settings dialog), after taking a
     /// snapshot if asked. The worker answers with [`HostEvent::Xml`] holding
     /// what libvirt stored.
@@ -181,7 +186,8 @@ impl HostCommand {
             | Self::Reboot(n)
             | Self::Reset(n)
             | Self::Delete { name: n, .. }
-            | Self::Rename { name: n, .. } => Some(n.clone()),
+            | Self::Rename { name: n, .. }
+            | Self::SetAutostart { name: n, .. } => Some(n.clone()),
         }
     }
 
@@ -215,6 +221,7 @@ impl HostCommand {
             Self::Reset(_) => "reset",
             Self::Delete { .. } => "delete",
             Self::Rename { .. } => "rename",
+            Self::SetAutostart { .. } => "change autostart of",
             Self::Define { .. } => "save the settings of",
             Self::FetchSnapshots(_) => "list the snapshots of",
             Self::TakeSnapshot { .. } => "take a snapshot of",
@@ -504,6 +511,7 @@ where
                     self.gpu.insert(new_name.clone(), g);
                 }
             }),
+            HostCommand::SetAutostart { name, on } => hv.set_autostart(name, *on),
             HostCommand::Resume(n) => hv.resume(n),
             HostCommand::FetchCaps => {
                 let caps = hv
@@ -908,6 +916,7 @@ pub fn list_vms(h: &dyn Hypervisor, gpu: &mut HashMap<String, bool>) -> Result<V
                 name: info.name,
                 state: info.state,
                 gpu: has_gpu,
+                autostart: info.autostart,
             }
         })
         .collect();

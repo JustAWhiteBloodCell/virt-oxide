@@ -119,6 +119,7 @@ fn a_long_library_scrolls(cx: &mut TestAppContext) {
             name: format!("vm-{i:02}"),
             state: vo_model::PowerState::ShutOff,
             gpu: false,
+            autostart: false,
         })
         .collect();
     let hosts = vec![HostNode {

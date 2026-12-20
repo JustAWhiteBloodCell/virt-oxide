@@ -17,6 +17,7 @@ fn ctx(state: Option<PowerState>) -> MenuContext {
         library_open: true,
         toolbar_labels: false,
         popped_out: false,
+        autostart: false,
     }
 }
 
@@ -87,6 +88,7 @@ fn the_vm_menu_follows_the_power_state() {
             "Reset",
             "Send Ctrl+Alt+Del",
             "Settings…",
+            "Start with Host",
             "Snapshot Manager…",
             "Configuration History…"
         ]
@@ -97,6 +99,7 @@ fn the_vm_menu_follows_the_power_state() {
         [
             "Power On",
             "Settings…",
+            "Start with Host",
             "Snapshot Manager…",
             "Configuration History…",
             "Rename…",
@@ -162,6 +165,7 @@ fn tabs_lists_home_and_every_open_tab_with_the_current_one_checked() {
         library_open: true,
         toolbar_labels: false,
         popped_out: false,
+        autostart: false,
     };
     let all = menus(&c);
     let tabs = menu(&all, "Tabs");
@@ -181,4 +185,25 @@ fn help_has_about_and_a_way_to_report_problems() {
         enabled(menu(&all, "Help")),
         ["Report a Problem…", "About virt-oxide"]
     );
+}
+
+#[test]
+fn start_with_host_is_ticked_when_autostart_is_on() {
+    let item = |c: &MenuContext| {
+        menus(c)
+            .into_iter()
+            .find(|m| m.title == "VM")
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.command == Command::ToggleAutostart)
+            .unwrap()
+    };
+    assert!(!item(&ctx(None)).enabled, "no VM open");
+    let mut c = ctx(Some(PowerState::ShutOff));
+    let off = item(&c);
+    assert_eq!(off.label, "Start with Host");
+    assert!(off.enabled && !off.checked);
+    c.autostart = true;
+    assert!(item(&c).checked);
 }

@@ -505,6 +505,7 @@ impl MainWindow {
             active_tab: self.active,
             library_open: self.library_open,
             toolbar_labels: self.toolbar_labels,
+            autostart: self.active_autostart(),
             popped_out: self.active.is_some_and(|i| {
                 self.popped
                     .contains_key(&(self.tabs[i].host, self.tabs[i].name.clone()))
@@ -538,6 +539,7 @@ impl MainWindow {
                 Command::ShowSummary => self.show_summary(cx),
                 Command::FullScreen => self.toggle_full_screen(window, cx),
                 Command::PopOut => self.toggle_pop_out(cx),
+                Command::ToggleAutostart => self.toggle_autostart(cx),
                 Command::ToggleLibrary => self.toggle_library(cx),
                 Command::ToggleToolbarLabels => self.toggle_toolbar_labels(cx),
                 Command::Restart => self.send_to_active(HostCommand::Reboot),
@@ -1841,6 +1843,27 @@ impl MainWindow {
             .map(|v| v.state)
     }
 
+    /// Whether the open VM starts with its host.
+    fn active_autostart(&self) -> bool {
+        self.active.is_some_and(|i| {
+            let tab = &self.tabs[i];
+            self.hosts[tab.host]
+                .vms
+                .iter()
+                .any(|v| v.name == tab.name && v.autostart)
+        })
+    }
+
+    /// Starts the open VM with its host, or stops doing so.
+    pub fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        let (host, name) = (self.tabs[i].host, self.tabs[i].name.clone());
+        let on = !self.active_autostart();
+        self.notice = None;
+        self.send(host, HostCommand::SetAutostart { name, on });
+        cx.notify();
+    }
+
     fn active_state(&self) -> Option<PowerState> {
         let tab = &self.tabs[self.active?];
         self.vm_state(tab.host, &tab.name)
@@ -2699,6 +2722,7 @@ impl MainWindow {
                 .child(label)
         };
         let has_pci = matches!(&vm.config, TabConfig::Loaded(d) if !d.pci_hostdevs().is_empty());
+        let autostart = host.vms.iter().any(|v| v.name == vm.name && v.autostart);
         let no_vnc = self.no_vnc_note(i, cx);
         let headless =
             matches!(&vm.config, TabConfig::Loaded(d) if d.displays().is_empty() && !d.has_video());
@@ -2749,6 +2773,23 @@ impl MainWindow {
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.open_xml_history(cx)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("summary-autostart")
+                                    .debug_selector(|| "summary-autostart".into())
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .py(px(8.))
+                                    .px(px(10.))
+                                    .cursor_pointer()
+                                    .text_color(t.text_body)
+                                    .child(crate::widgets::checkbox(t, autostart))
+                                    .child("Start when the host boots")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.toggle_autostart(cx)
                                     })),
                             ),
                     )

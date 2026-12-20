@@ -21,6 +21,8 @@ pub struct MenuContext {
     pub toolbar_labels: bool,
     /// The open VM tab shows in a window of its own.
     pub popped_out: bool,
+    /// The open VM starts when its host boots.
+    pub autostart: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +152,12 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                 MenuItem::new("Settings…", Some("Ctrl+D"), Command::Settings)
                     .when(vm)
                     .after_separator(),
+                {
+                    let mut auto =
+                        MenuItem::new("Start with Host", None, Command::ToggleAutostart).when(vm);
+                    auto.checked = c.autostart;
+                    auto
+                },
                 MenuItem::new("Snapshot Manager…", Some("Ctrl+M"), Command::Snapshots).when(vm),
                 MenuItem::new("Configuration History…", None, Command::XmlHistory).when(vm),
                 MenuItem::new("Rename…", None, Command::Rename)

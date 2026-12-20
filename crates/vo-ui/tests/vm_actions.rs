@@ -271,3 +271,36 @@ fn a_running_vm_opens_on_a_connecting_console_not_its_summary(cx: &mut TestAppCo
     cx.run_until_parked();
     assert!(cx.debug_bounds("console-connecting").is_none());
 }
+
+#[gpui::test]
+fn the_summary_switches_start_with_host(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx, &sent);
+    click(cx, "summary-autostart");
+    assert_eq!(
+        sent.0.borrow().as_slice(),
+        [HostCommand::SetAutostart {
+            name: "arch-gpu".into(),
+            on: true
+        }]
+    );
+    // Once the host lists it as autostarting, the box is ticked and a
+    // click turns it off.
+    view.update(cx, |w, cx| {
+        let mut vms = w.hosts()[0].vms.clone();
+        vms.iter_mut()
+            .filter(|v| v.name == "arch-gpu")
+            .for_each(|v| v.autostart = true);
+        w.apply(0, HostEvent::Domains(vms), cx);
+    });
+    cx.run_until_parked();
+    sent.0.borrow_mut().clear();
+    click(cx, "summary-autostart");
+    assert_eq!(
+        sent.0.borrow().as_slice(),
+        [HostCommand::SetAutostart {
+            name: "arch-gpu".into(),
+            on: false
+        }]
+    );
+}

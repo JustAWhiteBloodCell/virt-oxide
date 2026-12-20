@@ -40,6 +40,8 @@ pub enum Command {
     FullScreen,
     /// Moves the open VM tab into a window of its own, or back.
     PopOut,
+    /// Starts the open VM with its host, or stops doing so.
+    ToggleAutostart,
     SendCtrlAltDel,
     /// Home (`None`) or the n-th VM tab.
     SelectTab(Option<usize>),

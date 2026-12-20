@@ -133,6 +133,7 @@ fn domains_event_updates_library_and_tab_state(cx: &mut TestAppContext) {
                 name: "arch-gpu".into(),
                 state: PowerState::Running,
                 gpu: true,
+                autostart: false,
             }]),
             cx,
         )

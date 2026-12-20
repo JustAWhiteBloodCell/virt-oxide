@@ -71,6 +71,8 @@ pub struct VmNode {
     pub state: PowerState,
     /// Has a PCI device passed through (shown as a GPU badge).
     pub gpu: bool,
+    /// libvirt starts it when the host boots.
+    pub autostart: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

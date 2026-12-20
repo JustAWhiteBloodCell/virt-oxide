@@ -5,7 +5,7 @@
 //! libvirt calls block, so the app runs one `Hypervisor` per host on its own
 //! worker thread. Nothing in this crate touches the UI.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 
@@ -61,6 +61,8 @@ pub struct DomainInfo {
     pub name: String,
     pub uuid: Option<String>,
     pub state: PowerState,
+    /// Started when the host boots.
+    pub autostart: bool,
 }
 
 /// An image of a VM's screen, as the host encoded it.
@@ -517,6 +519,12 @@ pub trait Hypervisor: Send {
             "this connection can't rename VMs".into(),
         ))
     }
+    /// Starts the VM when the host boots, or stops doing so.
+    fn set_autostart(&mut self, _name: &str, _on: bool) -> Result<()> {
+        Err(HypervisorError::Libvirt(
+            "this connection can't change autostart".into(),
+        ))
+    }
     /// Deletes the storage volume at `path` (a disk image).
     fn delete_volume_at(&mut self, _path: &str) -> Result<()> {
         Err(HypervisorError::Libvirt(
@@ -671,6 +679,7 @@ pub struct FakeHypervisor {
     /// would offer it.
     guest_clipboard: Option<String>,
     restarts: Arc<Mutex<Vec<(String, &'static str)>>>,
+    autostart: BTreeSet<String>,
 }
 
 impl std::fmt::Debug for FakeHypervisor {
@@ -908,6 +917,7 @@ impl Hypervisor for FakeHypervisor {
                     .ok()
                     .and_then(|d| d.uuid().map(str::to_owned)),
                 state: *state,
+                autostart: self.autostart.contains(name),
             })
             .collect())
     }
@@ -975,6 +985,16 @@ impl Hypervisor for FakeHypervisor {
 
     fn reset(&mut self, name: &str) -> Result<()> {
         self.restart(name, "reset")
+    }
+
+    fn set_autostart(&mut self, name: &str, on: bool) -> Result<()> {
+        self.state(name)?;
+        if on {
+            self.autostart.insert(name.to_owned());
+        } else {
+            self.autostart.remove(name);
+        }
+        Ok(())
     }
 
     fn rename(&mut self, name: &str, new_name: &str) -> Result<()> {

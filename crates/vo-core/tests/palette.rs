@@ -10,6 +10,7 @@ fn vm(name: &str, state: PowerState) -> VmNode {
         name: name.into(),
         state,
         gpu: false,
+        autostart: false,
     }
 }
 

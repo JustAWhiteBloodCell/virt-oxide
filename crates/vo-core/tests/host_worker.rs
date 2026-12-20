@@ -40,6 +40,7 @@ fn vm(name: &str, state: PowerState, gpu: bool) -> VmNode {
         name: name.into(),
         state,
         gpu,
+        autostart: false,
     }
 }
 
@@ -280,6 +281,22 @@ fn works_against_libvirt_test_driver() {
     };
     assert_eq!(name, "test");
     assert!(xml.contains("<name>test</name>"));
+    w.send(HostCommand::SetAutostart {
+        name: "test".into(),
+        on: true,
+    });
+    let HostEvent::Domains(vms) = next(&rx) else {
+        panic!("expected the list")
+    };
+    assert!(vms[0].autostart, "libvirt now starts it with the host");
+    w.send(HostCommand::SetAutostart {
+        name: "test".into(),
+        on: false,
+    });
+    assert_eq!(
+        next(&rx),
+        HostEvent::Domains(vec![vm("test", PowerState::Running, false)])
+    );
     // Restart and reset leave it running: nothing changes, nothing fails.
     w.send(HostCommand::Reboot("test".into()));
     w.send(HostCommand::Reset("test".into()));
@@ -1249,4 +1266,32 @@ fn renaming_keeps_the_vm_under_its_new_name() {
         panic!("expected xml")
     };
     assert!(xml.contains("<name>arch-workstation</name>"));
+}
+
+#[test]
+fn autostart_is_listed_and_can_be_switched() {
+    let (w, rx) = spawn(fake());
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::SetAutostart {
+        name: "arch-gpu".into(),
+        on: true,
+    });
+    let HostEvent::Domains(vms) = next(&rx) else {
+        panic!("expected the list")
+    };
+    let starts: Vec<&str> = vms
+        .iter()
+        .filter(|v| v.autostart)
+        .map(|v| v.name.as_str())
+        .collect();
+    assert_eq!(starts, ["arch-gpu"]);
+    assert_eq!(
+        HostCommand::SetAutostart {
+            name: "x".into(),
+            on: true
+        }
+        .verb(),
+        "change autostart of"
+    );
 }

@@ -147,6 +147,7 @@ impl Hypervisor for LibvirtHypervisor {
                     name: d.name().map_err(lv)?,
                     uuid: d.uuid_string().ok(),
                     state: power_state(d)?,
+                    autostart: d.autostart().unwrap_or(false),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -200,6 +201,10 @@ impl Hypervisor for LibvirtHypervisor {
 
     fn reset(&mut self, name: &str) -> Result<()> {
         self.lookup(name)?.reset().map(|_| ()).map_err(lv)
+    }
+
+    fn set_autostart(&mut self, name: &str, on: bool) -> Result<()> {
+        self.lookup(name)?.set_autostart(on).map(|_| ()).map_err(lv)
     }
 
     fn rename(&mut self, name: &str, new_name: &str) -> Result<()> {
