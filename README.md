@@ -42,8 +42,11 @@ Secure Boot and TPM 2.0 for Windows 11, virtio disk and network where the
 guest has drivers (SATA and e1000e for Windows), the guest agent channel, and
 the recommended memory, CPUs and disk size. Name it, choose the host and
 storage pool, set the disk size, and Finish creates the disk image, defines
-the VM and powers it on into its console tab. ISOs on SSH hosts are typed as
-host paths and detected by file name.
+the VM and powers it on into its console tab. Browse… opens the host's
+storage pools and lists their ISO images, like virt-manager's volume
+browser, and works on SSH hosts too; Browse Local… falls back to a file
+picker on this computer. ISOs on SSH hosts are detected by file name. The
+CD/DVD page in VM settings has the same Browse… button.
 
 The wizard can also boot an **existing disk image** (qcow2, raw, vmdk, vdi,
 vhd/vhdx) in place, or **import a VMware Workstation VM** from its `.vmx`:

@@ -27,6 +27,7 @@ use crate::snapshots::{SnapshotEvent, SnapshotManager};
 use crate::storage::{StorageEvent, StorageManager};
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::vm_dialogs::{DeleteVmDialog, DeleteVmEvent, RenameVmDialog, RenameVmEvent};
+use crate::volume_browser::{VolumeBrowser, VolumeBrowserEvent};
 use crate::widgets::{button, caps_heading, dot, kv_row, mono};
 use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
 use crate::xml_history::{XmlHistoryDialog, XmlHistoryEvent};
@@ -35,6 +36,7 @@ use crate::{
     PowerOn, Quit, SendCtrlAltDel, ShutDown, ToggleFullScreen, ToggleLibrary,
 };
 use vo_core::palette::{Command, PaletteAction};
+use vo_core::storage::BrowseKind;
 use vo_core::xml_history::XmlHistory;
 
 /// Where the main window sends commands for one host. In the app this is the
@@ -94,6 +96,13 @@ struct VmTab {
     config: TabConfig,
     /// Show the Summary page even though a console is open.
     summary: bool,
+}
+
+/// Who a Browse… is for.
+#[derive(Debug, Clone, Copy)]
+enum BrowseFor {
+    Wizard,
+    Settings,
 }
 
 /// A VM, by host index and name.
@@ -170,6 +179,8 @@ pub struct MainWindow {
     toolbar_labels: bool,
     /// The library's edge is being dragged.
     resizing_library: bool,
+    /// Browse… over the wizard or Settings, for a host's images.
+    browser: Option<(usize, Entity<VolumeBrowser>, Subscription)>,
     /// Where a library VM was right-clicked: its VM menu shows there.
     context_menu: Option<gpui::Point<gpui::Pixels>>,
     prefs: Option<vo_core::prefs::Prefs>,
@@ -229,6 +240,7 @@ impl MainWindow {
             rename_vm: None,
             renaming: Vec::new(),
             context_menu: None,
+            browser: None,
             library_open: true,
             toolbar_labels: false,
             library_width: LIBRARY_WIDTH,
@@ -779,6 +791,10 @@ impl MainWindow {
                 .modal()
         });
         let sub = cx.subscribe(&dialog, move |this, _, ev: &SettingsEvent, cx| {
+            if *ev == SettingsEvent::BrowseIso {
+                this.open_browser(host, BrowseKind::Iso, BrowseFor::Settings, cx);
+                return;
+            }
             if let SettingsEvent::Save {
                 xml,
                 snapshot_first,
@@ -1014,6 +1030,10 @@ impl MainWindow {
         let db = self.os_db.clone();
         let wizard = cx.new(|cx| NewVmWizard::new(db, hosts, start, cx));
         let sub = cx.subscribe(&wizard, |this, _, ev: &WizardEvent, cx| {
+            if let WizardEvent::Browse { host, kind } = ev {
+                this.open_browser(*host, *kind, BrowseFor::Wizard, cx);
+                return;
+            }
             if let WizardEvent::Create {
                 host,
                 name,
@@ -1082,6 +1102,76 @@ impl MainWindow {
         });
         self.wizard = Some((wizard, sub));
         cx.notify();
+    }
+
+    /// Browse… for an image on `host`'s storage, for the wizard or
+    /// Settings, over them.
+    fn open_browser(
+        &mut self,
+        host: usize,
+        kind: BrowseKind,
+        target: BrowseFor,
+        cx: &mut Context<Self>,
+    ) {
+        let local = self.hosts[host].kind != HostKind::Ssh;
+        let browser = cx.new(|_| VolumeBrowser::new(kind, local));
+        let sub = cx.subscribe(
+            &browser,
+            move |this, _, ev: &VolumeBrowserEvent, cx| match ev.clone() {
+                VolumeBrowserEvent::Chosen(path) => this.deliver_path(target, path, cx),
+                VolumeBrowserEvent::BrowseLocal => {
+                    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some("Choose".into()),
+                    });
+                    cx.spawn(async move |this, cx| {
+                        if let Ok(Ok(Some(paths))) = paths.await
+                            && let Some(p) = paths.first()
+                        {
+                            let p = p.to_string_lossy().into_owned();
+                            this.update(cx, |w, cx| w.deliver_path(target, p, cx)).ok();
+                        }
+                    })
+                    .detach();
+                }
+                VolumeBrowserEvent::Cancel => {
+                    this.browser = None;
+                    cx.notify();
+                }
+            },
+        );
+        self.send(host, HostCommand::FetchStorage);
+        self.browser = Some((host, browser, sub));
+        cx.notify();
+    }
+
+    fn deliver_path(&mut self, target: BrowseFor, path: String, cx: &mut Context<Self>) {
+        self.browser = None;
+        match target {
+            BrowseFor::Wizard => {
+                if let Some((w, _)) = &self.wizard {
+                    w.update(cx, |w, cx| w.choose_path(path, cx));
+                }
+            }
+            BrowseFor::Settings => {
+                if let Some((_, d, _)) = &self.settings {
+                    d.update(cx, |d, cx| d.choose_media(path, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Opens Browse… for ISOs on `host` with nothing behind it, for
+    /// screenshot tests.
+    pub fn browse_for_test(&mut self, host: usize, cx: &mut Context<Self>) {
+        self.open_browser(host, BrowseKind::Iso, BrowseFor::Settings, cx);
+    }
+
+    pub fn volume_browser(&self) -> Option<Entity<VolumeBrowser>> {
+        self.browser.as_ref().map(|(_, b, _)| b.clone())
     }
 
     pub fn new_vm_wizard(&self) -> Option<Entity<NewVmWizard>> {
@@ -1332,6 +1422,12 @@ impl MainWindow {
                 self.no_vnc.insert(key, kind);
             }
             HostEvent::Storage(view) => {
+                if let Some((h, b, _)) = &self.browser
+                    && *h == host
+                {
+                    let v = view.clone();
+                    b.update(cx, |b, cx| b.set_storage(v, cx));
+                }
                 if let Some((h, m, _)) = &self.storage
                     && *h == host
                 {
@@ -2846,6 +2942,19 @@ impl Render for MainWindow {
                 ))
             }))
             .children(self.modal())
+            .children(self.browser.as_ref().map(|(_, b, _)| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::hsla(0., 0., 0., 0.35))
+                    .occlude()
+                    .child(div().w(px(760.)).h(px(480.)).shadow_lg().child(b.clone()))
+            }))
             .children(self.palette.as_ref().map(|(p, _)| {
                 div()
                     .id("palette-backdrop")

@@ -201,7 +201,7 @@ fn names_must_be_free_on_the_host(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn remote_hosts_have_no_browse_button(cx: &mut TestAppContext) {
+fn remote_hosts_browse_their_own_storage_too(cx: &mut TestAppContext) {
     let (view, cx, _) = wizard(cx);
     assert!(cx.debug_bounds("iso-browse").is_some());
     click(cx, "install-later");
@@ -210,7 +210,8 @@ fn remote_hosts_have_no_browse_button(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |w, _| w.host().index), 2);
     click(cx, "wizard-back");
     click(cx, "install-iso");
-    assert!(cx.debug_bounds("iso-browse").is_none());
+    // Remote hosts browse the host's storage pools, like virt-manager.
+    assert!(cx.debug_bounds("iso-browse").is_some());
 }
 
 #[gpui::test]

@@ -227,3 +227,24 @@ fn files_kept_by_snapshots_count_as_used() {
         "the VM's own use is the one shown"
     );
 }
+
+#[test]
+fn browse_offers_isos_for_cd_drives_and_the_rest_for_disks() {
+    use vo_core::storage::{BrowseKind, browsable};
+    let vol = |name: &str, format: &str| vo_libvirt::VolumeInfo {
+        name: name.into(),
+        path: format!("/images/{name}"),
+        format: format.into(),
+        capacity: 1,
+        allocation: 1,
+    };
+    let vols = [
+        vol("win11.qcow2", "qcow2"),
+        vol("Fedora-41.iso", "raw"),
+        vol("arch.iso", "iso"),
+        vol("data.img", "raw"),
+    ];
+    let names = |k| -> Vec<String> { browsable(&vols, k).into_iter().map(|v| v.name).collect() };
+    assert_eq!(names(BrowseKind::Iso), ["arch.iso", "Fedora-41.iso"]);
+    assert_eq!(names(BrowseKind::Disk), ["data.img", "win11.qcow2"]);
+}

@@ -287,3 +287,30 @@ pub fn parse_size(text: &str) -> Option<u64> {
     let bytes = n * (1u64 << shift) as f64;
     (bytes >= 1.0).then_some(bytes as u64)
 }
+
+/// What a Browse… button is looking for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowseKind {
+    /// An installer or CD image.
+    Iso,
+    /// A disk image (qcow2, raw…).
+    Disk,
+}
+
+fn is_iso(v: &VolumeInfo) -> bool {
+    v.format == "iso" || v.name.to_ascii_lowercase().ends_with(".iso")
+}
+
+/// The volumes a Browse… button offers, by name.
+pub fn browsable(volumes: &[VolumeInfo], kind: BrowseKind) -> Vec<VolumeInfo> {
+    let mut out: Vec<VolumeInfo> = volumes
+        .iter()
+        .filter(|v| match kind {
+            BrowseKind::Iso => is_iso(v),
+            BrowseKind::Disk => !is_iso(v),
+        })
+        .cloned()
+        .collect();
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
+}

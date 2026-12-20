@@ -77,6 +77,11 @@ pub enum WizardEvent {
         /// Disks to unpack from an .ova first, on this computer.
         unpack: Option<Unpack>,
     },
+    /// Browse… for an ISO or disk image on the host (library index).
+    Browse {
+        host: usize,
+        kind: vo_core::storage::BrowseKind,
+    },
     Cancel,
 }
 
@@ -94,6 +99,8 @@ pub struct NewVmWizard {
     step: WizardStep,
     source: InstallSource,
     iso: String,
+    /// A path picked with Browse…, put in the field at the next draw.
+    chosen: Option<String>,
     disk_image: String,
     vmx_path: String,
     /// The .vmx or .ova read from `vmx_path`, or why it couldn't be.
@@ -156,6 +163,7 @@ impl NewVmWizard {
             step: WizardStep::Install,
             source: InstallSource::Iso,
             iso: String::new(),
+            chosen: None,
             disk_image: String::new(),
             vmx_path: String::new(),
             vmx: None,
@@ -269,6 +277,22 @@ impl NewVmWizard {
     pub fn set_disk_image(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.set_source(InstallSource::DiskImage, cx);
         self.set_path(path, window, cx);
+    }
+
+    /// Takes the path picked with Browse… for the current source.
+    pub fn choose_path(&mut self, path: String, cx: &mut Context<Self>) {
+        self.chosen = Some(path);
+        cx.notify();
+    }
+
+    /// The path typed or picked for the current source.
+    pub fn path(&self) -> &str {
+        match self.source {
+            InstallSource::Iso => &self.iso,
+            InstallSource::DiskImage => &self.disk_image,
+            InstallSource::Vmware => &self.vmx_path,
+            InstallSource::Later => "",
+        }
     }
 
     fn set_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -861,13 +885,26 @@ impl NewVmWizard {
                         .gap(px(8.))
                         .pl(px(26.))
                         .child(self.input_box(id, input))
-                        .when(local, |d| {
+                        // VMware files are read here, so they're only
+                        // browsed for on this computer; images are on the
+                        // host, so its storage pools are browsed.
+                        .when(local || source != InstallSource::Vmware, |d| {
                             d.child(
                                 button(&t, "Browse…")
                                     .id("iso-browse")
                                     .debug_selector(|| "iso-browse".into())
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.browse(window, cx)
+                                        let kind = match this.source {
+                                            InstallSource::Iso => vo_core::storage::BrowseKind::Iso,
+                                            InstallSource::DiskImage => {
+                                                vo_core::storage::BrowseKind::Disk
+                                            }
+                                            _ => return this.browse(window, cx),
+                                        };
+                                        cx.emit(WizardEvent::Browse {
+                                            host: this.hosts[this.host].index,
+                                            kind,
+                                        })
                                     })),
                             )
                         }),
@@ -1297,6 +1334,14 @@ impl Render for NewVmWizard {
         self.theme = crate::theme::active(cx);
         let t = self.theme;
         let page = match self.step {
+            _ if self.chosen.is_some() => {
+                // Draw the field first, then put the picked path in it.
+                let page = self.install_page(window, cx).into_any_element();
+                if let Some(p) = self.chosen.take() {
+                    self.set_path(&p, window, cx);
+                }
+                page
+            }
             WizardStep::Install => self.install_page(window, cx).into_any_element(),
             WizardStep::Name => self.name_page(window, cx).into_any_element(),
             WizardStep::Disk => self.disk_page(cx).into_any_element(),

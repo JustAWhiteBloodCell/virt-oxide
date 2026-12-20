@@ -57,6 +57,8 @@ pub enum SettingsEvent {
         /// Disk images to create before saving.
         volumes: Vec<NewVolume>,
     },
+    /// Browse… for an ISO for the CD/DVD drive shown.
+    BrowseIso,
     /// Cancel, or OK with nothing changed.
     Close,
 }
@@ -67,6 +69,8 @@ pub struct SettingsDialog {
     /// `domain` with the disk and network edits made so far.
     edited: Domain,
     text: Option<TextField>,
+    /// An ISO picked with Browse…, put in the field at the next draw.
+    chosen_media: Option<String>,
     resources: HostResources,
     /// Disks added here whose images don't exist yet, by image path.
     new_volumes: Vec<(String, NewVolume)>,
@@ -98,6 +102,7 @@ impl SettingsDialog {
             d3: domain.display3d(),
             edited: domain.clone(),
             text: None,
+            chosen_media: None,
             resources: HostResources::default(),
             new_volumes: Vec::new(),
             domain,
@@ -312,6 +317,13 @@ impl SettingsDialog {
     }
 
     /// Puts an ISO in the current page's drive; `None` or blank ejects.
+    /// Puts the ISO picked with Browse… in the CD/DVD drive shown.
+    pub fn choose_media(&mut self, path: String, cx: &mut Context<Self>) {
+        self.set_media(Some(&path), cx);
+        self.chosen_media = Some(path);
+        cx.notify();
+    }
+
     pub fn set_media(&mut self, iso: Option<&str>, cx: &mut Context<Self>) {
         if let SettingsPage::Disk(i) = self.page
             && let Some(d) = self.disks().get(i)
@@ -727,18 +739,32 @@ impl SettingsDialog {
                 window,
                 cx,
             );
+            if let Some(p) = self.chosen_media.take() {
+                input.update(cx, |i, cx| i.set_value(p, window, cx));
+            }
             page = page.child(self.field("cd-iso", "ISO image", input)).child(
-                div().flex().gap(px(8.)).child(
-                    button(&self.theme, "Eject")
-                        .id("cd-eject")
-                        .debug_selector(|| "cd-eject".into())
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.set_media(None, cx);
-                            if let Some(f) = &this.text {
-                                f.input.update(cx, |i, cx| i.set_value("", window, cx));
-                            }
-                        })),
-                ),
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        button(&self.theme, "Browse…")
+                            .id("cd-browse")
+                            .debug_selector(|| "cd-browse".into())
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                cx.emit(SettingsEvent::BrowseIso)
+                            })),
+                    )
+                    .child(
+                        button(&self.theme, "Eject")
+                            .id("cd-eject")
+                            .debug_selector(|| "cd-eject".into())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.set_media(None, cx);
+                                if let Some(f) = &this.text {
+                                    f.input.update(cx, |i, cx| i.set_value("", window, cx));
+                                }
+                            })),
+                    ),
             );
         } else {
             page = page.child(self.info_row(
