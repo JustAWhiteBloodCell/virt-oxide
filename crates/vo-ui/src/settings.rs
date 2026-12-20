@@ -40,6 +40,8 @@ pub enum SettingsPage {
     Usb,
     /// Host folders shared over virtiofs.
     Folders,
+    /// Tablet, agents, entropy and sound.
+    Integration,
     Firmware,
 }
 
@@ -481,6 +483,15 @@ impl SettingsDialog {
                 n => format!("{n} folders"),
             },
             Some(SettingsPage::Folders),
+        ));
+        let extras = vo_model::Extra::ALL
+            .iter()
+            .filter(|&&e| self.edited.has_extra(e))
+            .count();
+        rows.push((
+            "Guest integration".into(),
+            format!("{extras} of {}", vo_model::Extra::ALL.len()),
+            Some(SettingsPage::Integration),
         ));
         let usb = self.edited.usb_hostdevs().len();
         rows.push((
@@ -1258,6 +1269,82 @@ impl SettingsDialog {
     /// Passes the card at `address` through with its other functions, or
     /// gives it back to the host. An address that isn't a host GPU is
     /// toggled on its own.
+    fn integration_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use vo_model::Extra;
+        let t = self.theme;
+        let about = |e: Extra| match e {
+            Extra::Tablet => (
+                "tablet",
+                "USB tablet",
+                "An absolute pointer: the guest's cursor lands where yours is. Without it the pointer drifts.",
+            ),
+            Extra::GuestAgent => (
+                "guest-agent",
+                "QEMU guest agent channel",
+                "Lets the host shut the guest down cleanly and read its IP addresses (qemu-guest-agent in the guest).",
+            ),
+            Extra::SpiceAgent => (
+                "spice-agent",
+                "SPICE agent channel",
+                "Clipboard sharing and resizing with a SPICE display (spice-vdagent in the guest).",
+            ),
+            Extra::Rng => (
+                "rng",
+                "Random number generator",
+                "Host entropy, so the guest doesn't stall waiting for randomness at boot.",
+            ),
+            Extra::Sound => (
+                "sound",
+                "Sound card",
+                "Intel HD Audio, played through the display.",
+            ),
+        };
+        div()
+            .id("settings-integration-page")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(page_title("Guest integration"))
+            .children(Extra::ALL.into_iter().map(|e| {
+                let (slug, title, detail) = about(e);
+                let on = self.edited.has_extra(e);
+                let id = format!("settings-extra-{slug}");
+                let sel = id.clone();
+                div()
+                    .id(SharedString::from(id))
+                    .debug_selector(move || sel.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .cursor_pointer()
+                    .child(checkbox(&t, on))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(
+                                div()
+                                    .text_size(text_xs())
+                                    .text_color(t.text_muted)
+                                    .child(detail),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let on = this.edited.has_extra(e);
+                        this.edited.set_extra(e, !on);
+                        cx.notify();
+                    }))
+            }))
+    }
+
     /// What the Shared folders page's path field holds.
     pub fn set_new_folder(&mut self, path: &str, cx: &mut Context<Self>) {
         self.new_folder = path.to_owned();
@@ -1904,6 +1991,7 @@ fn page_slug(p: SettingsPage) -> String {
         SettingsPage::Display => "display".into(),
         SettingsPage::Usb => "usb".into(),
         SettingsPage::Folders => "folders".into(),
+        SettingsPage::Integration => "integration".into(),
         SettingsPage::Firmware => "firmware".into(),
     }
 }
@@ -1996,6 +2084,7 @@ impl Render for SettingsDialog {
             SettingsPage::Display => self.display_page(cx).into_any_element(),
             SettingsPage::Usb => self.usb_page(cx).into_any_element(),
             SettingsPage::Folders => self.folders_page(window, cx).into_any_element(),
+            SettingsPage::Integration => self.integration_page(cx).into_any_element(),
             SettingsPage::Firmware => div()
                 .flex()
                 .flex_col()

@@ -371,3 +371,31 @@ fn settings_folders_page() {
     });
     assert_snapshot!("settings_folders_page", image);
 }
+
+#[gpui::test]
+fn guest_integration_devices_are_ticked_on_and_off(cx: &mut TestAppContext) {
+    use vo_model::Extra;
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-integration");
+    assert_eq!(
+        view.read_with(cx, |d, _| d.page()),
+        SettingsPage::Integration
+    );
+    let had = fixtures::arch_gpu().has_extra(Extra::Tablet);
+    click(cx, "settings-extra-tablet");
+    assert_eq!(saved(&view, cx).has_extra(Extra::Tablet), !had);
+    click(cx, "settings-extra-spice-agent");
+    assert!(saved(&view, cx).has_extra(Extra::SpiceAgent));
+}
+
+#[test]
+fn settings_integration_page() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx);
+        d.show(SettingsPage::Integration, cx);
+        d
+    });
+    assert_snapshot!("settings_integration_page", image);
+}

@@ -209,6 +209,32 @@ impl Domain {
         });
     }
 
+    /// Whether the VM has guest integration device `e`.
+    pub fn has_extra(&self, e: Extra) -> bool {
+        let Some(devices) = self.root.get_child("devices") else {
+            return false;
+        };
+        devices
+            .children
+            .iter()
+            .filter_map(XMLNode::as_element)
+            .any(|el| e.matches(el))
+    }
+
+    /// Adds or removes guest integration device `e`.
+    pub fn set_extra(&mut self, e: Extra, on: bool) {
+        if on {
+            if !self.has_extra(e) {
+                let el = Element::parse(e.xml().as_bytes()).expect("built-in XML parses");
+                insert_device(&mut self.root, &el.name.clone(), el);
+            }
+        } else if let Some(devices) = self.root.get_mut_child("devices") {
+            devices
+                .children
+                .retain(|n| !n.as_element().is_some_and(|el| e.matches(el)));
+        }
+    }
+
     /// Host folders shared with the guest over virtiofs.
     pub fn shared_folders(&self) -> Vec<SharedFolder> {
         let Some(devices) = self.root.get_child("devices") else {
@@ -482,6 +508,61 @@ impl Domain {
                 !is_override(e) || e.children.iter().any(|c| c.as_element().is_some())
             })
         });
+    }
+}
+
+/// Devices that make a guest pleasant to use, as virt-manager adds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Extra {
+    /// An absolute pointer, so the mouse lands where it's pointed.
+    Tablet,
+    /// The QEMU guest agent's channel (clean shutdown, IP addresses).
+    GuestAgent,
+    /// The SPICE agent's channel (clipboard, resizing, pointer).
+    SpiceAgent,
+    /// Host entropy for the guest's random numbers.
+    Rng,
+    /// An Intel HDA sound card.
+    Sound,
+}
+
+impl Extra {
+    pub const ALL: [Extra; 5] = [
+        Extra::Tablet,
+        Extra::GuestAgent,
+        Extra::SpiceAgent,
+        Extra::Rng,
+        Extra::Sound,
+    ];
+
+    fn xml(self) -> &'static str {
+        match self {
+            Self::Tablet => "<input type='tablet' bus='usb'/>",
+            Self::GuestAgent => {
+                "<channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel>"
+            }
+            Self::SpiceAgent => {
+                "<channel type='spicevmc'><target type='virtio' name='com.redhat.spice.0'/></channel>"
+            }
+            Self::Rng => "<rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>",
+            Self::Sound => "<sound model='ich9'/>",
+        }
+    }
+
+    fn matches(self, el: &Element) -> bool {
+        let channel = |name: &str| {
+            el.name == "channel"
+                && el
+                    .get_child("target")
+                    .is_some_and(|t| attr(t, "name") == Some(name))
+        };
+        match self {
+            Self::Tablet => el.name == "input" && attr(el, "type") == Some("tablet"),
+            Self::GuestAgent => channel("org.qemu.guest_agent.0"),
+            Self::SpiceAgent => channel("com.redhat.spice.0"),
+            Self::Rng => el.name == "rng",
+            Self::Sound => el.name == "sound",
+        }
     }
 }
 

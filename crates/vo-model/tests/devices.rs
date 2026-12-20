@@ -300,3 +300,30 @@ fn a_folder_tag_comes_from_its_name() {
     );
     assert_eq!(vo_model::folder_tag("/"), "share");
 }
+
+#[test]
+fn guest_integration_devices_switch_on_and_off() {
+    use vo_model::Extra;
+    let mut d = arch();
+    for e in Extra::ALL {
+        d.set_extra(e, false);
+        assert!(!d.has_extra(e), "{e:?}");
+        d.set_extra(e, true);
+        d.set_extra(e, true); // once is enough
+        assert!(d.has_extra(e), "{e:?}");
+    }
+    let xml = d.to_xml();
+    assert_eq!(xml.matches("type=\"tablet\"").count(), 1, "{xml}");
+    assert!(xml.contains("org.qemu.guest_agent.0"));
+    assert!(xml.contains("com.redhat.spice.0"));
+    assert!(xml.contains("<sound model=\"ich9\""));
+    assert!(xml.contains("/dev/urandom"));
+    for e in Extra::ALL {
+        d.set_extra(e, false);
+    }
+    let xml = d.to_xml();
+    for gone in ["tablet", "guest_agent", "spice.0", "<sound", "<rng"] {
+        assert!(!xml.contains(gone), "{gone} in {xml}");
+    }
+    assert_eq!(Domain::parse(&xml).unwrap(), d);
+}

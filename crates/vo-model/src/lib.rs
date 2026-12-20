@@ -8,7 +8,7 @@
 
 mod display;
 pub mod network;
-pub use display::{Accel, Display3d, SharedFolder, folder_tag};
+pub use display::{Accel, Display3d, Extra, SharedFolder, folder_tag};
 mod power;
 pub use power::PowerState;
 

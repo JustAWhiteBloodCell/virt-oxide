@@ -68,6 +68,10 @@ so it follows the device to any port. The change takes effect at the next
 power on. To plug a device into a running VM right away (and keep it in
 its definition), use the USB button in the toolbar.
 
+**Guest integration** (VM Settings) adds or removes the USB tablet (it
+fixes a drifting pointer), the QEMU and SPICE agent channels, a virtio RNG
+and a sound card.
+
 **Shared folders** (VM Settings) share host folders with the guest over
 virtiofs. virt-oxide turns on the shared memory virtiofs needs. Mount a
 folder in a Linux guest with `mount -t virtiofs <tag> /mnt/<tag>`.
