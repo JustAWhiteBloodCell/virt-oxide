@@ -82,9 +82,11 @@ fn windows_11_definition() {
     assert_eq!(nics.len(), 1);
     assert_eq!(nics[0].source, NetSource::Network("default".into()));
     assert_eq!(nics[0].model.as_deref(), Some("e1000e"));
-    // Guest agent channel and a console we can open.
+    // Guest agent channel and a console we can open: SPICE, with its
+    // agent's channel on so clipboard and resizing work.
     assert!(xml.contains("org.qemu.guest_agent.0"), "{xml}");
-    assert!(xml.contains("<graphics type=\"vnc\""), "{xml}");
+    assert!(xml.contains("<graphics type=\"spice\""), "{xml}");
+    assert!(dom.has_extra(vo_model::Extra::SpiceAgent), "{xml}");
     // Boots the installer first.
     let cd = xml.find("<boot dev=\"cdrom\"").expect("cdrom boot");
     let hd = xml.find("<boot dev=\"hd\"").expect("hd boot");
@@ -344,4 +346,42 @@ fn bhyve_refuses_to_boot_qcow2_in_place() {
         vm.to_xml()
             .contains("<backend model=\"random\">/dev/random<")
     );
+}
+
+#[test]
+fn a_raw_disk_is_an_img_file_in_raw_format() {
+    let mut vm = win11();
+    vm.disk_format = vo_core::new_vm::DiskFormat::Raw;
+    let v = &vm.volumes()[0];
+    assert_eq!((v.name.as_str(), v.format.as_str()), ("win11.img", "raw"));
+    let xml = vm.to_xml();
+    assert!(
+        xml.contains("<driver name=\"qemu\" type=\"raw\" />\n      <source file=\"/var/lib/libvirt/images/win11.img\""),
+        "{xml}"
+    );
+}
+
+#[test]
+fn a_scsi_disk_gets_a_virtio_scsi_controller() {
+    let mut vm = win11();
+    vm.disk_bus = DiskBus::Scsi;
+    let xml = vm.to_xml();
+    let dom = Domain::parse(&xml).unwrap();
+    assert_eq!(dom.disks()[0].bus, DiskBus::Scsi);
+    assert!(
+        xml.contains("<controller type=\"scsi\" model=\"virtio-scsi\" />"),
+        "{xml}"
+    );
+    // Other buses don't need one.
+    assert!(!win11().to_xml().contains("virtio-scsi"));
+}
+
+#[test]
+fn no_network_means_no_adapter() {
+    let mut vm = win11();
+    vm.network = None;
+    assert!(Domain::parse(&vm.to_xml()).unwrap().interfaces().is_empty());
+    vm.network = Some(NetSource::Bridge("br0".into()));
+    let dom = Domain::parse(&vm.to_xml()).unwrap();
+    assert_eq!(dom.interfaces()[0].source, NetSource::Bridge("br0".into()));
 }

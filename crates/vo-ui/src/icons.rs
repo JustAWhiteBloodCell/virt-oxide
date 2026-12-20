@@ -29,6 +29,7 @@ pub enum Icon {
     Terminal,
     Usb,
     Dock,
+    Check,
 }
 
 impl Icon {
@@ -60,6 +61,7 @@ impl Icon {
             Self::Usb => icon!("usb.svg"),
             Self::Terminal => icon!("square-terminal.svg"),
             Self::Dock => icon!("app-window.svg"),
+            Self::Check => icon!("check.svg"),
         }
     }
 }
@@ -104,6 +106,11 @@ fn raster(icon: Icon, color: Hsla, device_px: u32, cx: &App) -> Arc<RenderImage>
 /// shown at on the window's display, so it's never scaled (scaling a
 /// bitmap made thin strokes jagged).
 pub fn icon(icon: Icon, side: f32, color: Hsla, _cx: &App) -> impl IntoElement + use<> {
+    icon_element(icon, side, color)
+}
+
+/// [`icon`], for code without the app at hand.
+pub fn icon_element(icon: Icon, side: f32, color: Hsla) -> impl IntoElement + use<> {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {

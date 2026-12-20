@@ -12,10 +12,11 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use vo_core::firmware::FirmwareCaps;
 use vo_core::host::{HostResources, NewVolume};
-use vo_core::new_vm::{NewVm, StorageChoice};
+use vo_core::new_vm::{DiskFormat, NewVm, StorageChoice};
 use vo_core::osinfo::{OsDb, OsProfile};
 use vo_core::ova::Unpack;
 use vo_core::vmx::VmxConfig;
+use vo_model::NetSource;
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, checkbox, mono, primary_button, radio};
@@ -54,13 +55,15 @@ pub enum WizardStep {
     Install,
     Name,
     Disk,
+    Network,
     Ready,
 }
 
-const STEPS: [(WizardStep, &str); 4] = [
+const STEPS: [(WizardStep, &str); 5] = [
     (WizardStep::Install, "Install from"),
     (WizardStep::Name, "Name and location"),
     (WizardStep::Disk, "Disk"),
+    (WizardStep::Network, "Network"),
     (WizardStep::Ready, "Ready to create"),
 ];
 
@@ -74,6 +77,9 @@ pub enum WizardEvent {
         /// Disk images to create first.
         volumes: Vec<NewVolume>,
         power_on: bool,
+        /// Open VM Settings once it's defined, and power on (if asked)
+        /// when Settings closes.
+        customize: bool,
         /// Disks to unpack from an .ova first, on this computer.
         unpack: Option<Unpack>,
     },
@@ -117,6 +123,14 @@ pub struct NewVmWizard {
     name_edited: bool,
     disk_edited: bool,
     power_on: bool,
+    customize: bool,
+    /// The disk step's Advanced options are showing.
+    advanced: bool,
+    /// What the user picked, kept when the VM is remade from an OS.
+    picked_bus: Option<vo_model::DiskBus>,
+    picked_format: Option<DiskFormat>,
+    picked_network: Option<Option<NetSource>>,
+    picked_nic: Option<String>,
     error: Option<String>,
     text: Option<TextField>,
 }
@@ -175,6 +189,12 @@ impl NewVmWizard {
             name_edited: false,
             disk_edited: false,
             power_on: true,
+            customize: false,
+            advanced: false,
+            picked_bus: None,
+            picked_format: None,
+            picked_network: None,
+            picked_nic: None,
             error: None,
             text: None,
         };
@@ -235,7 +255,7 @@ impl NewVmWizard {
         if !host.resources.networks.iter().any(|n| n.active) {
             // No virtual network to join: QEMU's user-mode networking still
             // gets the guest online.
-            vm.network = vo_model::NetSource::User;
+            vm.network = Some(vo_model::NetSource::User);
         } else if let Some(net) = host.resources.networks.iter().find(|n| n.active)
             && !host
                 .resources
@@ -243,7 +263,19 @@ impl NewVmWizard {
                 .iter()
                 .any(|n| n.name == "default" && n.active)
         {
-            vm.network = vo_model::NetSource::Network(net.name.clone());
+            vm.network = Some(vo_model::NetSource::Network(net.name.clone()));
+        }
+        if let Some(bus) = &self.picked_bus {
+            vm.disk_bus = bus.clone();
+        }
+        if let Some(f) = self.picked_format {
+            vm.disk_format = f;
+        }
+        if let Some(n) = &self.picked_network {
+            vm.network = n.clone();
+        }
+        if let Some(m) = &self.picked_nic {
+            vm.nic_model = m.clone();
         }
         self.vm = vm;
     }
@@ -444,6 +476,53 @@ impl NewVmWizard {
         cx.notify();
     }
 
+    /// Unfolds the disk step's Advanced options (screenshots).
+    pub fn show_advanced(&mut self, cx: &mut Context<Self>) {
+        self.advanced = true;
+        cx.notify();
+    }
+
+    pub fn set_customize(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.customize = on;
+        cx.notify();
+    }
+
+    pub fn set_disk_bus(&mut self, bus: vo_model::DiskBus, cx: &mut Context<Self>) {
+        self.picked_bus = Some(bus.clone());
+        self.vm.disk_bus = bus;
+        cx.notify();
+    }
+
+    pub fn set_disk_format(&mut self, f: DiskFormat, cx: &mut Context<Self>) {
+        self.picked_format = Some(f);
+        self.vm.disk_format = f;
+        cx.notify();
+    }
+
+    /// What the network adapter joins; `None` for no adapter.
+    pub fn set_network(&mut self, n: Option<NetSource>, cx: &mut Context<Self>) {
+        self.picked_network = Some(n.clone());
+        self.vm.network = n;
+        cx.notify();
+    }
+
+    pub fn set_nic_model(&mut self, model: &str, cx: &mut Context<Self>) {
+        self.picked_nic = Some(model.to_owned());
+        self.vm.nic_model = model.to_owned();
+        cx.notify();
+    }
+
+    /// The bridge, host interface or network name typed for the adapter.
+    fn set_network_name(&mut self, name: String, cx: &mut Context<Self>) {
+        let name = name.trim().to_owned();
+        let n = match &self.vm.network {
+            Some(NetSource::Bridge(_)) => NetSource::Bridge(name),
+            Some(NetSource::Direct(_)) => NetSource::Direct(name),
+            _ => return,
+        };
+        self.set_network(Some(n), cx);
+    }
+
     /// Jumps to a step without checking the ones before (screenshots).
     pub fn go_to(&mut self, step: WizardStep, cx: &mut Context<Self>) {
         self.step = step;
@@ -499,9 +578,10 @@ impl NewVmWizard {
         self.step = match self.step {
             WizardStep::Install => WizardStep::Name,
             // An existing image needs no new disk.
-            WizardStep::Name if existing => WizardStep::Ready,
+            WizardStep::Name if existing => WizardStep::Network,
             WizardStep::Name => WizardStep::Disk,
-            WizardStep::Disk | WizardStep::Ready => WizardStep::Ready,
+            WizardStep::Disk => WizardStep::Network,
+            WizardStep::Network | WizardStep::Ready => WizardStep::Ready,
         };
         cx.notify();
     }
@@ -519,8 +599,9 @@ impl NewVmWizard {
         self.step = match self.step {
             WizardStep::Install | WizardStep::Name => WizardStep::Install,
             WizardStep::Disk => WizardStep::Name,
-            WizardStep::Ready if self.skips_disk_step() => WizardStep::Name,
-            WizardStep::Ready => WizardStep::Disk,
+            WizardStep::Network if self.skips_disk_step() => WizardStep::Name,
+            WizardStep::Network => WizardStep::Disk,
+            WizardStep::Ready => WizardStep::Network,
         };
         cx.notify();
     }
@@ -539,6 +620,7 @@ impl NewVmWizard {
             xml: vm.to_xml(),
             volumes: vm.volumes(),
             power_on: self.power_on,
+            customize: self.customize,
             unpack: self
                 .unpack
                 .clone()
@@ -732,7 +814,7 @@ impl NewVmWizard {
                     bus_label(&vm.disk_bus),
                 ),
             ),
-            ("Network", format!("{} · {}", vm.network, vm.nic_model)),
+            ("Network", vm.network_summary()),
             ("Extras", extras.join(", ")),
         ]
     }
@@ -811,7 +893,9 @@ impl NewVmWizard {
                         format!(
                             "{nics} adapter{} on {} · {}",
                             if nics == 1 { "" } else { "s" },
-                            vm.network,
+                            vm.network
+                                .as_ref()
+                                .map_or("no network".into(), |n| n.to_string()),
                             std::iter::once(&vm.nic_model)
                                 .chain(&vm.extra_nics)
                                 .cloned()
@@ -1148,29 +1232,250 @@ impl NewVmWizard {
                             }))
                     })),
             )
+            .child(div().text_color(t.text_muted).child(format!(
+                "Recommended size for {}: {} GiB.",
+                self.vm.os.name, self.vm.os.disk_gib
+            )))
+            .child(div().text_color(t.text_muted).child(format!(
+                "{} file, {} bus.",
+                match self.vm.disk_format {
+                    DiskFormat::Qcow2 => "One qcow2",
+                    DiskFormat::Raw => "One raw",
+                },
+                bus_label(&self.vm.disk_bus)
+            )))
             .child(
                 div()
-                    .text_color(t.text_muted)
-                    .child(format!(
-                        "Recommended size for {}: {} GiB.",
-                        self.vm.os.name, self.vm.os.disk_gib
-                    )),
+                    .id("disk-advanced")
+                    .debug_selector(|| "disk-advanced".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_color(t.text_body)
+                    .child(if self.advanced { "▾" } else { "▸" })
+                    .child("Advanced")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.advanced = !this.advanced;
+                        cx.notify();
+                    })),
             )
+            .when(self.advanced, |d| d.child(self.disk_advanced(cx)))
+    }
+
+    fn disk_advanced(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use vo_model::DiskBus;
+        let t = self.theme;
+        let buses = [
+            ("virtio", "VirtIO", DiskBus::Virtio),
+            ("sata", "SATA", DiskBus::Sata),
+            ("scsi", "SCSI", DiskBus::Scsi),
+            ("ide", "IDE", DiskBus::Ide),
+        ];
+        let formats = [
+            ("qcow2", "qcow2", DiskFormat::Qcow2),
+            ("raw", "raw", DiskFormat::Raw),
+        ];
+        let hint = |text: &'static str| {
+            div()
+                .pl(px(LABEL_W + 6.))
+                .text_size(text_xs())
+                .text_color(t.text_muted)
+                .child(text)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .pl(px(14.))
             .child(
                 div()
-                    .px(px(16.))
-                    .py(px(12.))
-                    .rounded(px(10.))
-                    .bg(t.info_bg)
-                    .border_1()
-                    .border_color(t.info_border)
-                    .text_color(t.info_text)
-                    .line_height(px(19.))
-                    .child(format!(
-                        "Stored as one growable qcow2 file on a {} bus. It only takes the space the guest writes, and supports snapshots.",
-                        bus_label(&self.vm.disk_bus)
-                    )),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(self.label("Bus"))
+                    .children(buses.map(|(slug, label, bus)| {
+                        let on = self.vm.disk_bus == bus;
+                        self.chip(format!("disk-bus-{slug}"), label.into(), on)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.set_disk_bus(bus.clone(), cx)
+                            }))
+                    })),
             )
+            .child(hint(
+                "VirtIO is fastest but Windows needs its drivers during setup. SATA works everywhere.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(self.label("Format"))
+                    .children(formats.map(|(slug, label, f)| {
+                        let on = self.vm.disk_format == f;
+                        self.chip(format!("disk-format-{slug}"), label.into(), on)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.set_disk_format(f, cx)
+                            }))
+                    })),
+            )
+            .child(hint(
+                "qcow2 grows as the guest writes and can take snapshots while off. raw is a little faster.",
+            ))
+    }
+
+    fn network_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let kind = |n: &Option<NetSource>| match n {
+            Some(NetSource::Network(n)) if n == "default" => "nat",
+            Some(NetSource::Network(_)) => "network",
+            Some(NetSource::Bridge(_)) => "bridge",
+            Some(NetSource::Direct(_)) => "direct",
+            Some(NetSource::User) => "user",
+            Some(NetSource::Other(_)) => "other",
+            None => "none",
+        };
+        let current = kind(&self.vm.network);
+        let others: Vec<String> = self.hosts[self.host]
+            .resources
+            .networks
+            .iter()
+            .filter(|n| n.name != "default")
+            .map(|n| n.name.clone())
+            .collect();
+        let mut choices: Vec<(&'static str, &'static str, &'static str, Option<NetSource>)> =
+            vec![(
+                "nat",
+                "NAT",
+                "Shares the host's connection (libvirt's default network).",
+                Some(NetSource::Network("default".into())),
+            )];
+        if let Some(first) = others.first() {
+            choices.push((
+                "network",
+                "Virtual network",
+                "Another libvirt network on this host.",
+                Some(NetSource::Network(first.clone())),
+            ));
+        }
+        choices.extend([
+            (
+                "bridge",
+                "Bridged",
+                "On the host's LAN through a bridge such as br0.",
+                Some(NetSource::Bridge("br0".into())),
+            ),
+            (
+                "direct",
+                "macvtap",
+                "On the LAN through a host interface. The host can't reach the guest.",
+                Some(NetSource::Direct("eth0".into())),
+            ),
+            (
+                "user",
+                "User mode",
+                "Needs no setup. No connections in.",
+                Some(NetSource::User),
+            ),
+            ("none", "None", "No network adapter.", None),
+        ]);
+        let mut radios = div().flex().flex_col().gap(px(2.));
+        for (slug, label, hint, source) in choices {
+            let id = format!("wizard-net-{slug}");
+            let sel = id.clone();
+            radios = radios.child(
+                div()
+                    .id(SharedString::from(id))
+                    .debug_selector(move || sel.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(30.))
+                    .child(radio(&t, current == slug))
+                    .child(div().w(px(120.)).flex_none().child(label))
+                    .child(
+                        div()
+                            .text_size(text_xs())
+                            .text_color(t.text_muted)
+                            .child(hint),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if kind(&this.vm.network) != slug {
+                            this.set_network(source.clone(), cx)
+                        }
+                    })),
+            );
+        }
+        let detail: Option<gpui::AnyElement> = match self.vm.network.clone() {
+            Some(NetSource::Network(n)) if n != "default" => Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(self.label("Network"))
+                    .children(others.into_iter().map(|o| {
+                        let on = o == n;
+                        let pick = o.clone();
+                        self.chip(format!("wizard-net-name-{o}"), o, on)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.set_network(Some(NetSource::Network(pick.clone())), cx)
+                            }))
+                    }))
+                    .into_any_element(),
+            ),
+            Some(NetSource::Bridge(b)) => {
+                Some(self.net_name_field("Bridge", "net-bridge", &b, window, cx))
+            }
+            Some(NetSource::Direct(d)) => {
+                Some(self.net_name_field("Host interface", "net-direct", &d, window, cx))
+            }
+            _ => None,
+        };
+        let models = [
+            ("virtio", "VirtIO"),
+            ("e1000e", "e1000e"),
+            ("rtl8139", "RTL8139"),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(page_title("Network"))
+            .child(radios)
+            .children(detail)
+            .when(self.vm.network.is_some(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(self.label("Adapter"))
+                        .children(models.map(|(m, label)| {
+                            let on = self.vm.nic_model == m;
+                            self.chip(format!("wizard-nic-{m}"), label.into(), on)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.set_nic_model(m, cx)
+                                }))
+                        })),
+                )
+            })
+    }
+
+    fn net_name_field(
+        &mut self,
+        label: &'static str,
+        key: &'static str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let input = self.text_field(key, value, "", Self::set_network_name, window, cx);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(self.label(label))
+            .child(self.input_box("wizard-net-name", input))
+            .into_any_element()
     }
 
     fn ready_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1208,10 +1513,11 @@ impl NewVmWizard {
                 "CD/DVD",
                 vm.iso.clone().unwrap_or_else(|| "Empty drive".into()),
             ),
-            ("Network", format!("{} · {}", vm.network, vm.nic_model)),
-            ("Console", "VNC, opens in the VM's tab".into()),
+            ("Network", vm.network_summary()),
+            ("Console", "SPICE, opens in the VM's tab".into()),
         ];
         let power_on = self.power_on;
+        let customize = self.customize;
         div()
             .flex()
             .flex_col()
@@ -1264,6 +1570,20 @@ impl NewVmWizard {
                     .child("Power on this virtual machine after creation")
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.set_power_on(!power_on, cx)
+                    })),
+            )
+            .child(
+                div()
+                    .id("customize")
+                    .debug_selector(|| "customize".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(28.))
+                    .child(checkbox(&t, customize))
+                    .child("Edit configuration before starting")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.set_customize(!customize, cx)
                     })),
             )
     }
@@ -1345,6 +1665,7 @@ impl Render for NewVmWizard {
             WizardStep::Install => self.install_page(window, cx).into_any_element(),
             WizardStep::Name => self.name_page(window, cx).into_any_element(),
             WizardStep::Disk => self.disk_page(cx).into_any_element(),
+            WizardStep::Network => self.network_page(window, cx).into_any_element(),
             WizardStep::Ready => self.ready_page(cx).into_any_element(),
         };
         let last = self.step == WizardStep::Ready;

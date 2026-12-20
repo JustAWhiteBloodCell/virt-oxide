@@ -98,7 +98,16 @@ pub fn checkbox(t: &Theme, checked: bool) -> impl IntoElement {
         .rounded(px(4.))
         .border_1()
         .border_color(if checked { t.accent } else { t.border_strong })
-        .when(checked, |d| d.bg(t.accent))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(checked, |d| {
+            d.bg(t.accent).child(crate::icons::icon_element(
+                crate::icons::Icon::Check,
+                12.,
+                gpui::white(),
+            ))
+        })
 }
 
 /// A text field drawn like the app's other controls.

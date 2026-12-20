@@ -116,6 +116,8 @@ fn typical_path_creates_and_powers_on(cx: &mut TestAppContext) {
     assert_eq!(step(&view, cx), WizardStep::Disk);
     click(cx, "disk-preset-40");
     click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Network);
+    click(cx, "wizard-next");
     assert_eq!(step(&view, cx), WizardStep::Ready);
     click(cx, "wizard-finish");
 
@@ -268,6 +270,7 @@ fn the_main_window_creates_the_vm_on_its_host(cx: &mut TestAppContext) {
     click(cx, "wizard-next");
     click(cx, "wizard-next");
     click(cx, "wizard-next");
+    click(cx, "wizard-next");
     assert_eq!(step(&wizard, cx), WizardStep::Ready);
     sent.0.borrow_mut().clear();
     click(cx, "wizard-finish");
@@ -287,6 +290,170 @@ fn the_main_window_creates_the_vm_on_its_host(cx: &mut TestAppContext) {
     assert_eq!(
         view.read_with(cx, |w, _| w.active_tab_title().to_owned()),
         "win11"
+    );
+}
+
+#[gpui::test]
+fn the_network_step_picks_what_the_adapter_joins(cx: &mut TestAppContext) {
+    let (view, cx, events) = wizard(cx);
+    click(cx, "install-later");
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Network);
+    let net = |view: &Entity<NewVmWizard>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |w, _| w.vm().network.clone())
+    };
+    assert_eq!(
+        net(&view, cx),
+        Some(vo_model::NetSource::Network("default".into())),
+        "NAT by default"
+    );
+    click(cx, "wizard-net-bridge");
+    type_into(cx, "wizard-net-name", "br-lan");
+    assert_eq!(
+        net(&view, cx),
+        Some(vo_model::NetSource::Bridge("br-lan".into()))
+    );
+    click(cx, "wizard-net-direct");
+    type_into(cx, "wizard-net-name", "enp5s0");
+    assert_eq!(
+        net(&view, cx),
+        Some(vo_model::NetSource::Direct("enp5s0".into()))
+    );
+    click(cx, "wizard-nic-e1000e");
+    assert_eq!(
+        view.read_with(cx, |w, _| w.vm().nic_model.clone()),
+        "e1000e"
+    );
+    click(cx, "wizard-net-none");
+    assert_eq!(net(&view, cx), None);
+    assert!(
+        cx.debug_bounds("wizard-nic-e1000e").is_none(),
+        "no adapter, no model"
+    );
+    // Going back to change the OS keeps the choice.
+    click(cx, "wizard-back");
+    click(cx, "wizard-back");
+    click(cx, "wizard-back");
+    click(cx, "os-other");
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    assert_eq!(net(&view, cx), None);
+    click(cx, "wizard-net-user");
+    click(cx, "wizard-next");
+    click(cx, "wizard-finish");
+    let events = events.borrow();
+    let [WizardEvent::Create { xml, .. }] = events.as_slice() else {
+        panic!("one Create event, got {events:?}");
+    };
+    let d = Domain::parse(xml).unwrap();
+    assert_eq!(d.interfaces()[0].source, vo_model::NetSource::User);
+}
+
+#[gpui::test]
+fn advanced_disk_options_pick_the_bus_and_format(cx: &mut TestAppContext) {
+    let (view, cx, events) = wizard(cx);
+    click(cx, "install-later");
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Disk);
+    assert!(cx.debug_bounds("disk-bus-scsi").is_none(), "folded away");
+    click(cx, "disk-advanced");
+    click(cx, "disk-bus-scsi");
+    click(cx, "disk-format-raw");
+    let vm = view.read_with(cx, |w, _| w.vm().clone());
+    assert_eq!(vm.disk_bus, DiskBus::Scsi);
+    assert_eq!(vm.disk_format, vo_core::new_vm::DiskFormat::Raw);
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    click(cx, "wizard-finish");
+    let events = events.borrow();
+    let [WizardEvent::Create { xml, volumes, .. }] = events.as_slice() else {
+        panic!("one Create event, got {events:?}");
+    };
+    assert_eq!(volumes[0].format, "raw");
+    assert_eq!(Domain::parse(xml).unwrap().disks()[0].bus, DiskBus::Scsi);
+}
+
+#[gpui::test]
+fn edit_configuration_before_starting(cx: &mut TestAppContext) {
+    let (view, cx, events) = wizard(cx);
+    click(cx, "install-later");
+    for _ in 0..3 {
+        click(cx, "wizard-next");
+    }
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Ready);
+    click(cx, "customize");
+    click(cx, "wizard-finish");
+    let events = events.borrow();
+    let [
+        WizardEvent::Create {
+            customize,
+            power_on,
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("one Create event, got {events:?}");
+    };
+    assert!(customize);
+    assert!(power_on);
+}
+
+#[gpui::test]
+fn customizing_opens_settings_and_starts_the_vm_after(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let sent = Recorder::default();
+    let link = sent.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(0, Rc::new(link));
+        w.set_os_db(Arc::new(OsDb::builtin()));
+        w.apply(0, HostEvent::Resources(fixtures::local_resources()), cx);
+        w
+    });
+    click(cx, "home-new-vm");
+    click(cx, "install-later");
+    for _ in 0..4 {
+        click(cx, "wizard-next");
+    }
+    click(cx, "customize");
+    sent.0.borrow_mut().clear();
+    click(cx, "wizard-finish");
+    let cmds = sent.0.borrow().clone();
+    let [HostCommand::Define { xml, .. }] = cmds.as_slice() else {
+        panic!("Define only, no Start yet: {cmds:?}");
+    };
+    let name = Domain::parse(xml).unwrap().name().to_owned();
+    assert!(view.read_with(cx, |w, _| !w.settings_dialog().is_some()));
+    // Once it's defined, Settings opens on it.
+    let stored = xml.replacen(
+        &format!("<name>{name}</name>"),
+        &format!("<name>{name}</name>\n  <uuid>8a4f2c1e-1111-4222-8333-944455556666</uuid>"),
+        1,
+    );
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Xml {
+                name: name.clone(),
+                xml: stored,
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |w, _| w.settings_dialog().is_some()));
+    sent.0.borrow_mut().clear();
+    click(cx, "settings-cancel");
+    let cmds = sent.0.borrow().clone();
+    assert_eq!(
+        cmds,
+        [HostCommand::Start(name)],
+        "starts once Settings closes"
     );
 }
 
@@ -376,9 +543,33 @@ fn wizard_disk() {
             cx,
         );
         w.go_to(WizardStep::Disk, cx);
+        w.show_advanced(cx);
         w
     });
     assert_snapshot!("wizard_disk", image);
+}
+
+#[test]
+fn wizard_network() {
+    let mut s = snap();
+    let image = s.render_view(size(px(920.), px(620.)), |window, cx| {
+        vo_ui::init_components(cx);
+        let mut w = NewVmWizard::new(
+            Arc::new(OsDb::builtin()),
+            vec![local_host(), remote_host()],
+            0,
+            cx,
+        );
+        w.set_iso(
+            "/home/will/Downloads/Fedora-Workstation-Live-x86_64-41-1.4.iso",
+            window,
+            cx,
+        );
+        w.set_network(Some(vo_model::NetSource::Bridge("br0".into())), cx);
+        w.go_to(WizardStep::Network, cx);
+        w
+    });
+    assert_snapshot!("wizard_network", image);
 }
 
 #[gpui::test]
@@ -400,10 +591,12 @@ fn booting_an_existing_disk_image(cx: &mut TestAppContext) {
     click(cx, "wizard-next");
     assert!(cx.debug_bounds("pool-default").is_none(), "no new disk");
     click(cx, "wizard-next");
-    assert_eq!(step(&view, cx), WizardStep::Ready, "Disk step skipped");
+    assert_eq!(step(&view, cx), WizardStep::Network, "Disk step skipped");
     click(cx, "wizard-back");
     assert_eq!(step(&view, cx), WizardStep::Name);
     click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Ready);
     click(cx, "wizard-finish");
     let events = events.borrow();
     let [WizardEvent::Create { xml, volumes, .. }] = events.as_slice() else {
@@ -450,6 +643,8 @@ fn importing_a_vmware_vm(cx: &mut TestAppContext) {
         cx.debug_bounds("pool-default").is_some(),
         "disks go to a pool"
     );
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Network);
     click(cx, "wizard-next");
     assert_eq!(step(&view, cx), WizardStep::Ready);
     click(cx, "wizard-finish");
@@ -540,6 +735,7 @@ fn importing_an_ova_appliance(cx: &mut TestAppContext) {
     click(cx, "install-vmware");
     type_into(cx, "vmx-path", &ova);
     assert!(cx.debug_bounds("vmx-found").is_some(), "the .ovf was read");
+    click(cx, "wizard-next");
     click(cx, "wizard-next");
     click(cx, "wizard-next");
     sent.0.borrow_mut().clear();

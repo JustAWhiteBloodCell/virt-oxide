@@ -49,8 +49,11 @@ pub struct NewVm {
     /// storage pool as qcow2, in order, instead of a new disk.
     pub imports: Vec<String>,
     pub disk_bus: DiskBus,
+    /// The new disk's image format.
+    pub disk_format: DiskFormat,
     pub storage: Option<StorageChoice>,
-    pub network: NetSource,
+    /// What the network adapter joins; `None` for no adapter at all.
+    pub network: Option<NetSource>,
     pub nic_model: String,
     /// More adapters on the same network, by model.
     pub extra_nics: Vec<String>,
@@ -92,8 +95,9 @@ impl NewVm {
             existing_disk: None,
             imports: Vec::new(),
             disk_bus: os.disk_bus.clone(),
+            disk_format: DiskFormat::Qcow2,
             storage: None,
-            network: NetSource::Network("default".into()),
+            network: Some(NetSource::Network("default".into())),
             nic_model: if bhyve {
                 bhyve_nic_model(&os.nic_model).to_owned()
             } else {
@@ -159,17 +163,33 @@ impl NewVm {
         Ok(())
     }
 
+    /// "NAT (default) · virtio", or that there's no adapter.
+    pub fn network_summary(&self) -> String {
+        match &self.network {
+            Some(n) => format!("{n} · {}", self.nic_model),
+            None => "No network adapter".into(),
+        }
+    }
+
     fn is_bhyve(&self) -> bool {
         self.domain_type == "bhyve"
     }
 
-    /// qcow2 under QEMU; bhyve reads raw images only.
+    /// As chosen under QEMU; bhyve reads raw images only.
     fn image_format(&self) -> &'static str {
-        if self.is_bhyve() { "raw" } else { "qcow2" }
+        if self.is_bhyve() {
+            "raw"
+        } else {
+            self.disk_format.as_str()
+        }
     }
 
     fn image_ext(&self) -> &'static str {
-        if self.is_bhyve() { "img" } else { "qcow2" }
+        if self.image_format() == "raw" {
+            "img"
+        } else {
+            "qcow2"
+        }
     }
 
     fn disk_file_name(&self) -> String {
@@ -336,7 +356,10 @@ impl NewVm {
         xml += "    <controller type=\"usb\" model=\"qemu-xhci\" ports=\"15\"/>\n";
         xml += "    <input type=\"tablet\" bus=\"usb\"/>\n";
         xml += "    <channel type=\"unix\">\n      <target type=\"virtio\" name=\"org.qemu.guest_agent.0\"/>\n    </channel>\n";
-        xml += "    <graphics type=\"vnc\" port=\"-1\" autoport=\"yes\">\n      <listen type=\"address\" address=\"127.0.0.1\"/>\n    </graphics>\n";
+        // SPICE, as virt-manager does, with the agent's channel for
+        // clipboard sharing and resizing.
+        xml += "    <channel type=\"spicevmc\">\n      <target type=\"virtio\" name=\"com.redhat.spice.0\"/>\n    </channel>\n";
+        xml += "    <graphics type=\"spice\" port=\"-1\" autoport=\"yes\">\n      <listen type=\"address\" address=\"127.0.0.1\"/>\n      <image compression=\"off\"/>\n    </graphics>\n";
         xml += &format!(
             "    <video>\n      <model type=\"{}\"/>\n    </video>\n",
             if linux { "virtio" } else { "vga" }
@@ -410,6 +433,13 @@ impl NewVm {
         if !self.is_bhyve() || self.iso.is_some() {
             dom.add_disk(&NewDisk::cdrom(self.iso.as_deref(), DiskBus::Sata));
         }
+        if self.disk_bus == DiskBus::Scsi {
+            // libvirt would pick an LSI controller, which few guests drive.
+            dom.add_device_xml("<controller type='scsi' model='virtio-scsi'/>");
+        }
+        let Some(network) = &self.network else {
+            return dom.to_xml();
+        };
         for model in std::iter::once(&self.nic_model).chain(&self.extra_nics) {
             let model = if self.is_bhyve() {
                 bhyve_nic_model(model)
@@ -417,13 +447,32 @@ impl NewVm {
                 model
             };
             dom.add_interface(&Interface {
-                source: self.network.clone(),
+                source: network.clone(),
                 model: Some(model.to_owned()),
                 mac: None,
                 link_up: true,
             });
         }
         dom.to_xml()
+    }
+}
+
+/// A new disk image's format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiskFormat {
+    /// Grows as the guest writes; snapshots of a shut-off VM.
+    #[default]
+    Qcow2,
+    /// Plain bytes: a little faster, no internal snapshots.
+    Raw,
+}
+
+impl DiskFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Qcow2 => "qcow2",
+            Self::Raw => "raw",
+        }
     }
 }
 

@@ -612,6 +612,14 @@ impl Domain {
         target
     }
 
+    /// Adds a device given as XML (`<controller type='scsi' .../>`) next
+    /// to others of its kind.
+    pub fn add_device_xml(&mut self, xml: &str) {
+        let el = Element::parse(xml.as_bytes()).expect("device XML parses");
+        let kind = el.name.clone();
+        insert_device(&mut self.root, &kind, el);
+    }
+
     /// Removes a disk from the VM. The image file stays on disk.
     pub fn remove_disk(&mut self, target: &str) -> Result<(), ModelError> {
         let devices = self

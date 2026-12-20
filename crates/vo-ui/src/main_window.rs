@@ -171,6 +171,11 @@ pub struct MainWindow {
     open_menu: Option<&'static str>,
     /// The open menu's submenu, by its item's slug.
     open_submenu: Option<String>,
+    /// A VM just created to edit before starting: opens Settings once it's
+    /// defined. `bool`: power it on after.
+    customize_pending: Option<(VmKey, bool)>,
+    /// Power on this VM when its Settings close.
+    start_after_settings: Option<VmKey>,
     /// Just the console, filling the screen (VMware's Full Screen).
     full_screen: bool,
     delete_vm: Option<(VmKey, Entity<DeleteVmDialog>, Subscription)>,
@@ -253,6 +258,8 @@ impl MainWindow {
             palette: None,
             open_menu: None,
             open_submenu: None,
+            customize_pending: None,
+            start_after_settings: None,
             full_screen: false,
             delete_vm: None,
             rename_vm: None,
@@ -900,6 +907,9 @@ impl MainWindow {
                     },
                 );
             }
+            if let Some((h, name)) = this.start_after_settings.take() {
+                this.send(h, HostCommand::Start(name));
+            }
             this.settings = None;
             cx.notify();
         });
@@ -1130,11 +1140,17 @@ impl MainWindow {
                 xml,
                 volumes,
                 power_on,
+                customize,
                 unpack,
             } = ev
             {
                 this.notice = None;
-                let (host, name, power_on) = (*host, name.clone(), *power_on);
+                let (host, name) = (*host, name.clone());
+                if *customize {
+                    this.customize_pending = Some(((host, name.clone()), *power_on));
+                }
+                // With Settings first, power on waits until it closes.
+                let power_on = *power_on && !*customize;
                 let define = HostCommand::Define {
                     xml: xml.clone(),
                     snapshot_first: None,
@@ -1894,6 +1910,25 @@ impl MainWindow {
                             "The host sent XML virt-oxide cannot read: {e}"
                         )),
                     };
+                }
+                let key = (host, name.clone());
+                if self
+                    .customize_pending
+                    .as_ref()
+                    .is_some_and(|(k, _)| *k == key)
+                {
+                    let (key, power_on) = self.customize_pending.take().expect("checked");
+                    if let Some(i) = self
+                        .tabs
+                        .iter()
+                        .position(|t| (t.host, &t.name) == (host, &name))
+                    {
+                        self.active = Some(i);
+                    }
+                    self.open_settings(cx);
+                    if power_on && self.settings.is_some() {
+                        self.start_after_settings = Some(key);
+                    }
                 }
             }
             HostEvent::Failed {
