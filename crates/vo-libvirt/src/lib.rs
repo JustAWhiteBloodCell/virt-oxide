@@ -499,6 +499,30 @@ pub trait Hypervisor: Send {
     fn destroy(&mut self, name: &str) -> Result<()>;
     /// Freezes the guest's vCPUs in memory (libvirt `suspend`).
     fn pause(&mut self, name: &str) -> Result<()>;
+    /// Asks the guest to restart.
+    fn reboot(&mut self, _name: &str) -> Result<()> {
+        Err(HypervisorError::Libvirt(
+            "this connection can't restart VMs".into(),
+        ))
+    }
+    /// Presses the reset button.
+    fn reset(&mut self, _name: &str) -> Result<()> {
+        Err(HypervisorError::Libvirt(
+            "this connection can't reset VMs".into(),
+        ))
+    }
+    /// Renames a VM that isn't running.
+    fn rename(&mut self, _name: &str, _new_name: &str) -> Result<()> {
+        Err(HypervisorError::Libvirt(
+            "this connection can't rename VMs".into(),
+        ))
+    }
+    /// Deletes the storage volume at `path` (a disk image).
+    fn delete_volume_at(&mut self, _path: &str) -> Result<()> {
+        Err(HypervisorError::Libvirt(
+            "this connection can't delete disk images".into(),
+        ))
+    }
     /// Unfreezes a paused guest.
     fn resume(&mut self, name: &str) -> Result<()>;
     /// `virConnectGetDomainCapabilities` XML for KVM on x86_64 q35.
@@ -646,6 +670,7 @@ pub struct FakeHypervisor {
     /// Text SPICE guests copy once their consoles open, as spice-vdagent
     /// would offer it.
     guest_clipboard: Option<String>,
+    restarts: Arc<Mutex<Vec<(String, &'static str)>>>,
 }
 
 impl std::fmt::Debug for FakeHypervisor {
@@ -821,6 +846,11 @@ impl FakeHypervisor {
         self
     }
 
+    /// Every restart and reset asked of a VM, as (VM, "reboot" or "reset").
+    pub fn restarts(&self) -> Vec<(String, &'static str)> {
+        self.restarts.lock().expect("restarts").clone()
+    }
+
     /// SPICE guests run spice-vdagent and copy `text` once a console opens.
     pub fn with_guest_clipboard(mut self, text: &str) -> Self {
         self.guest_clipboard = Some(text.to_owned());
@@ -840,6 +870,17 @@ impl FakeHypervisor {
         self.domains
             .get(name)
             .ok_or_else(|| HypervisorError::NoSuchDomain(name.to_owned()))
+    }
+
+    fn restart(&mut self, name: &str, how: &'static str) -> Result<()> {
+        if self.state(name)? != PowerState::Running {
+            return Err(HypervisorError::NotRunning(name.to_owned()));
+        }
+        self.restarts
+            .lock()
+            .expect("restarts")
+            .push((name.to_owned(), how));
+        Ok(())
     }
 
     fn set_state(&mut self, name: &str, state: PowerState) -> Result<()> {
@@ -926,6 +967,51 @@ impl Hypervisor for FakeHypervisor {
             return Err(HypervisorError::NotRunning(name.to_owned()));
         }
         self.set_state(name, PowerState::Paused)
+    }
+
+    fn reboot(&mut self, name: &str) -> Result<()> {
+        self.restart(name, "reboot")
+    }
+
+    fn reset(&mut self, name: &str) -> Result<()> {
+        self.restart(name, "reset")
+    }
+
+    fn rename(&mut self, name: &str, new_name: &str) -> Result<()> {
+        if self.state(name)? != PowerState::ShutOff {
+            return Err(HypervisorError::Libvirt(
+                "cannot rename active domain".into(),
+            ));
+        }
+        if self.domains.contains_key(new_name) {
+            return Err(HypervisorError::Libvirt(format!(
+                "domain '{new_name}' already exists"
+            )));
+        }
+        let (xml, state) = self.domains.remove(name).expect("checked above");
+        let xml = xml.replacen(
+            &format!("<name>{name}</name>"),
+            &format!("<name>{new_name}</name>"),
+            1,
+        );
+        self.domains.insert(new_name.to_owned(), (xml, state));
+        if let Some(s) = self.snapshots.remove(name) {
+            self.snapshots.insert(new_name.to_owned(), s);
+        }
+        if let Some(c) = self.current.remove(name) {
+            self.current.insert(new_name.to_owned(), c);
+        }
+        Ok(())
+    }
+
+    fn delete_volume_at(&mut self, path: &str) -> Result<()> {
+        let i = self
+            .volumes
+            .iter()
+            .position(|(_, v)| v.path == path)
+            .ok_or_else(|| HypervisorError::Libvirt(format!("no storage volume at {path}")))?;
+        self.volumes.remove(i);
+        Ok(())
     }
 
     fn resume(&mut self, name: &str) -> Result<()> {

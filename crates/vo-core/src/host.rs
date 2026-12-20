@@ -37,6 +37,20 @@ pub enum HostCommand {
     PowerOff(String),
     Pause(String),
     Resume(String),
+    /// Ask the guest to restart.
+    Reboot(String),
+    /// Press the reset button.
+    Reset(String),
+    /// Remove a powered-off VM, and delete these disk images with it.
+    Delete {
+        name: String,
+        disks: Vec<String>,
+    },
+    /// Rename a powered-off VM.
+    Rename {
+        name: String,
+        new_name: String,
+    },
     /// Save a new definition (from the Settings dialog), after taking a
     /// snapshot if asked. The worker answers with [`HostEvent::Xml`] holding
     /// what libvirt stored.
@@ -163,7 +177,11 @@ impl HostCommand {
             | Self::Shutdown(n)
             | Self::PowerOff(n)
             | Self::Pause(n)
-            | Self::Resume(n) => Some(n.clone()),
+            | Self::Resume(n)
+            | Self::Reboot(n)
+            | Self::Reset(n)
+            | Self::Delete { name: n, .. }
+            | Self::Rename { name: n, .. } => Some(n.clone()),
         }
     }
 
@@ -193,6 +211,10 @@ impl HostCommand {
             Self::PowerOff(_) => "power off",
             Self::Pause(_) => "pause",
             Self::Resume(_) => "resume",
+            Self::Reboot(_) => "restart",
+            Self::Reset(_) => "reset",
+            Self::Delete { .. } => "delete",
+            Self::Rename { .. } => "rename",
             Self::Define { .. } => "save the settings of",
             Self::FetchSnapshots(_) => "list the snapshots of",
             Self::TakeSnapshot { .. } => "take a snapshot of",
@@ -474,6 +496,14 @@ where
             HostCommand::Shutdown(n) => hv.shutdown(n),
             HostCommand::PowerOff(n) => hv.destroy(n),
             HostCommand::Pause(n) => hv.pause(n),
+            HostCommand::Reboot(n) => hv.reboot(n),
+            HostCommand::Reset(n) => hv.reset(n),
+            HostCommand::Delete { name, disks } => delete_vm(hv.as_mut(), name, disks),
+            HostCommand::Rename { name, new_name } => hv.rename(name, new_name).map(|()| {
+                if let Some(g) = self.gpu.remove(name) {
+                    self.gpu.insert(new_name.clone(), g);
+                }
+            }),
             HostCommand::Resume(n) => hv.resume(n),
             HostCommand::FetchCaps => {
                 let caps = hv
@@ -883,4 +913,30 @@ pub fn list_vms(h: &dyn Hypervisor, gpu: &mut HashMap<String, bool>) -> Result<V
         .collect();
     vms.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(vms)
+}
+
+/// Removes a powered-off VM, then the disk images asked for. A disk that
+/// won't go (already gone, outside any pool) fails the command after the
+/// VM itself is gone, so the error names what's left behind.
+fn delete_vm(hv: &mut dyn Hypervisor, name: &str, disks: &[String]) -> vo_libvirt::Result<()> {
+    if hv.state(name)? != PowerState::ShutOff {
+        return Err(vo_libvirt::HypervisorError::Libvirt(format!(
+            "{name} is running. Power it off first."
+        )));
+    }
+    hv.undefine(name)?;
+    let mut left = Vec::new();
+    for d in disks {
+        if let Err(e) = hv.delete_volume_at(d) {
+            left.push(format!("{d} ({e})"));
+        }
+    }
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(vo_libvirt::HypervisorError::Libvirt(format!(
+            "{name} was removed, but these disks were not deleted: {}",
+            left.join(", ")
+        )))
+    }
 }

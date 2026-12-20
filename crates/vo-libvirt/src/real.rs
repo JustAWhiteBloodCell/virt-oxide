@@ -193,6 +193,24 @@ impl Hypervisor for LibvirtHypervisor {
         self.lookup(name)?.destroy().map(|_| ()).map_err(lv)
     }
 
+    fn reboot(&mut self, name: &str) -> Result<()> {
+        // Default method: ACPI or the guest agent, whichever the guest takes.
+        self.lookup(name)?.reboot(0).map(|_| ()).map_err(lv)
+    }
+
+    fn reset(&mut self, name: &str) -> Result<()> {
+        self.lookup(name)?.reset().map(|_| ()).map_err(lv)
+    }
+
+    fn rename(&mut self, name: &str, new_name: &str) -> Result<()> {
+        self.lookup(name)?.rename(new_name, 0).map_err(lv)
+    }
+
+    fn delete_volume_at(&mut self, path: &str) -> Result<()> {
+        let v = self.conn.lookup_storage_vol_by_path(path).map_err(lv)?;
+        v.delete(0).map_err(lv)
+    }
+
     fn pause(&mut self, name: &str) -> Result<()> {
         self.lookup(name)?.suspend().map(|_| ()).map_err(lv)
     }

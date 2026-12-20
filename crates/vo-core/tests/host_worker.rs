@@ -1123,3 +1123,114 @@ fn resources_include_the_hosts_pci_devices() {
     };
     assert_eq!(r.pci, vec![gpu]);
 }
+
+/// Skips events until one matches.
+fn until(rx: &mpsc::Receiver<HostEvent>, f: impl Fn(&HostEvent) -> bool) -> HostEvent {
+    loop {
+        let ev = next(rx);
+        if f(&ev) {
+            return ev;
+        }
+    }
+}
+
+#[test]
+fn restart_and_reset_reach_a_running_vm_only() {
+    let h = fake();
+    let (w, rx) = spawn(h.clone());
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::Reboot("win11-dev".into()));
+    w.send(HostCommand::Reset("win11-dev".into()));
+    w.send(HostCommand::Reboot("arch-gpu".into()));
+    assert_eq!(
+        until(&rx, |e| matches!(e, HostEvent::Failed { .. })),
+        HostEvent::Failed {
+            name: "arch-gpu".into(),
+            action: "restart",
+            error: HypervisorError::NotRunning("arch-gpu".into()).to_string(),
+        }
+    );
+    assert_eq!(
+        h.restarts(),
+        vec![
+            ("win11-dev".to_owned(), "reboot"),
+            ("win11-dev".to_owned(), "reset")
+        ]
+    );
+}
+
+#[test]
+fn deleting_a_vm_removes_it_and_only_the_disks_asked_for() {
+    let h = fake()
+        .with_pool("default", "/var/lib/libvirt/images", 100 << 30)
+        .with_volume("default", "arch.qcow2", "qcow2", 20 << 30, 1 << 30)
+        .with_volume("default", "arch-data.qcow2", "qcow2", 20 << 30, 1 << 30);
+    let (w, rx) = spawn(h);
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::Delete {
+        name: "arch-gpu".into(),
+        disks: vec!["/var/lib/libvirt/images/arch.qcow2".into()],
+    });
+    assert_eq!(
+        next(&rx),
+        HostEvent::Domains(vec![vm("win11-dev", PowerState::Running, false)])
+    );
+    w.send(HostCommand::FetchStorage);
+    let HostEvent::Storage(s) = until(&rx, |e| matches!(e, HostEvent::Storage(_))) else {
+        unreachable!()
+    };
+    let left: Vec<&str> = s.volumes["default"]
+        .iter()
+        .map(|v| v.name.as_str())
+        .collect();
+    assert_eq!(left, ["arch-data.qcow2"]);
+}
+
+#[test]
+fn a_running_vm_is_not_deleted_or_renamed() {
+    let (w, rx) = spawn(fake());
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::Delete {
+        name: "win11-dev".into(),
+        disks: vec![],
+    });
+    let HostEvent::Failed { action, error, .. } = next(&rx) else {
+        panic!("expected a failure")
+    };
+    assert_eq!(action, "delete");
+    assert!(error.contains("Power it off first"), "{error}");
+    w.send(HostCommand::Rename {
+        name: "win11-dev".into(),
+        new_name: "win11".into(),
+    });
+    let HostEvent::Failed { action, .. } = next(&rx) else {
+        panic!("expected a failure")
+    };
+    assert_eq!(action, "rename");
+}
+
+#[test]
+fn renaming_keeps_the_vm_under_its_new_name() {
+    let (w, rx) = spawn(fake());
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::Rename {
+        name: "arch-gpu".into(),
+        new_name: "arch-workstation".into(),
+    });
+    assert_eq!(
+        next(&rx),
+        HostEvent::Domains(vec![
+            vm("arch-workstation", PowerState::ShutOff, true),
+            vm("win11-dev", PowerState::Running, false),
+        ])
+    );
+    w.send(HostCommand::FetchXml("arch-workstation".into()));
+    let HostEvent::Xml { xml, .. } = next(&rx) else {
+        panic!("expected xml")
+    };
+    assert!(xml.contains("<name>arch-workstation</name>"));
+}
