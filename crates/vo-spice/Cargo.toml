@@ -8,6 +8,7 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+vo-vnc.workspace = true
 thiserror.workspace = true
 shakenfist-spice-protocol = "0.4"
 shakenfist-spice-compression = { version = "0.4", default-features = false, features = ["quic", "glz", "lz", "lz4", "jpeg"] }

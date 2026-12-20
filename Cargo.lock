@@ -7041,6 +7041,7 @@ dependencies = [
  "shakenfist-spice-protocol",
  "thiserror 2.0.21",
  "tokio",
+ "vo-vnc",
 ]
 
 [[package]]

@@ -53,7 +53,7 @@ fn handshake_then_negotiates_bgrx_and_encodings() {
             .chunks(4)
             .map(|c| i32::from_be_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
-        assert_eq!(encs, [1, 0, -223]);
+        assert_eq!(encs, [1, 0, -223, -258], "and QEMU's extended key event");
     });
     let c = Client::connect(client).unwrap();
     assert_eq!((c.width(), c.height()), (4, 2));
@@ -182,6 +182,60 @@ fn sends_keys_and_pointer_events() {
     c.key(false, keysym::RETURN).unwrap();
     c.pointer(0b001, 3, 1).unwrap();
     t.join().unwrap();
+}
+
+/// Servers that take raw scancodes (QEMU, bhyve) get them, so their own
+/// keymap (say `keymap='en-gb'` on the VM) can't change what keys type.
+#[test]
+fn sends_scancodes_once_the_server_offers_extended_key_events() {
+    let (mut server, client) = UnixStream::pair().unwrap();
+    let t = thread::spawn(move || {
+        serve_handshake(&mut server);
+        read_n(&mut server, 20);
+        let head = read_n(&mut server, 4);
+        read_n(
+            &mut server,
+            4 * u16::from_be_bytes([head[2], head[3]]) as usize,
+        );
+        // Before the server says yes: a plain key event.
+        assert_eq!(read_n(&mut server, 8), [4, 1, 0, 0, 0, 0, 0, b'|']);
+        // The server acknowledges with the pseudo-rectangle.
+        let mut m = vec![0u8, 0, 0, 1];
+        m.extend([0, 0, 0, 0, 0, 4, 0, 2]);
+        m.extend((-258i32).to_be_bytes());
+        server.write_all(&m).unwrap();
+        // QEMU client message 255, subtype 0, down, keysym, XT keycode.
+        let mut want = vec![255u8, 0, 0, 1];
+        want.extend((b'|' as u32).to_be_bytes());
+        want.extend(0x2bu32.to_be_bytes());
+        assert_eq!(read_n(&mut server, 12), want, "| is the backslash key");
+        let mut want = vec![255u8, 0, 0, 0];
+        want.extend(0xffffu32.to_be_bytes());
+        want.extend(0xd3u32.to_be_bytes());
+        assert_eq!(read_n(&mut server, 12), want, "E0 keys set the high bit");
+        // A keysym with no PC key still goes as a plain key event.
+        assert_eq!(read_n(&mut server, 8), [4, 1, 0, 0, 0, 0, 0x20, 0xac]);
+    });
+    let mut c = Client::connect(client).unwrap();
+    c.key(true, b'|' as u32).unwrap();
+    let ServerMessage::Update(rects) = c.read_message().unwrap() else {
+        panic!("expected an update")
+    };
+    assert!(rects.is_empty(), "nothing to draw");
+    c.key(true, b'|' as u32).unwrap();
+    c.key(false, 0xffff).unwrap();
+    c.key(true, 0x20ac).unwrap();
+    t.join().unwrap();
+}
+
+#[test]
+fn backspace_and_shifted_symbols_have_scancodes() {
+    use vo_vnc::keysym::scancode;
+    assert_eq!(scancode(0xff08), Some(0x0e), "BackSpace");
+    assert_eq!(scancode(b'|' as u32), Some(0x2b));
+    assert_eq!(scancode(b'"' as u32), Some(0x28));
+    assert_eq!(scancode(0xffff), Some(0x153), "Delete has an E0 prefix");
+    assert_eq!(scancode(0x20ac), None);
 }
 
 #[test]

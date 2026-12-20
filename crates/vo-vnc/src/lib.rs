@@ -3,13 +3,14 @@
 //!
 //! Supported: RFB 3.8, security type None, Raw and CopyRect encodings, the
 //! DesktopSize pseudo-encoding (guest resolution changes), key and pointer
-//! events. The pixel format is set to 32-bit BGRX so frames go to the GPU
+//! events, with scancodes where the server takes QEMU's extended key event. The pixel format is set to 32-bit BGRX so frames go to the GPU
 //! without conversion.
 //!
 //! Reading blocks, so the console runs [`Client::read_message`] on its own
 //! thread and sends input from the UI thread through an [`InputSender`].
 
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub mod fake;
@@ -54,6 +55,8 @@ pub type Result<T> = std::result::Result<T, VncError>;
 const ENC_RAW: i32 = 0;
 const ENC_COPYRECT: i32 = 1;
 const ENC_DESKTOP_SIZE: i32 = -223;
+/// QEMU's extended key event: the server takes raw scancodes too.
+const ENC_EXT_KEY: i32 = -258;
 
 /// Pixel data of one rectangle of an update.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +92,8 @@ pub enum ServerMessage {
 #[derive(Clone)]
 pub struct InputSender {
     w: Arc<Mutex<Box<dyn Write + Send>>>,
+    /// The server said it takes scancodes (QEMU, bhyve).
+    ext_keys: Arc<AtomicBool>,
 }
 
 impl InputSender {
@@ -99,8 +104,20 @@ impl InputSender {
         Ok(())
     }
 
-    /// A key press or release, as an X keysym (see [`keysym`]).
+    /// A key press or release, as an X keysym (see [`keysym`]). Where the
+    /// server takes scancodes the key's scancode goes along, as gtk-vnc
+    /// sends it, so the server's own keymap setting doesn't apply.
     pub fn key(&self, down: bool, keysym: u32) -> Result<()> {
+        if self.ext_keys.load(Ordering::SeqCst)
+            && let Some(code) = keysym::scancode(keysym)
+        {
+            // XT keycode, with the high bit standing for the E0 prefix.
+            let xt = (code & 0x7f) | if code >= 0x100 { 0x80 } else { 0 };
+            let mut m = vec![255, 0, 0, down as u8];
+            m.extend(keysym.to_be_bytes());
+            m.extend(xt.to_be_bytes());
+            return self.send(&m);
+        }
         let mut m = vec![4, down as u8, 0, 0];
         m.extend(keysym.to_be_bytes());
         self.send(&m)
@@ -204,7 +221,7 @@ impl Client {
         spf.extend(255u16.to_be_bytes());
         spf.extend([16, 8, 0, 0, 0, 0]);
         w.write_all(&spf)?;
-        let encs = [ENC_COPYRECT, ENC_RAW, ENC_DESKTOP_SIZE];
+        let encs = [ENC_COPYRECT, ENC_RAW, ENC_DESKTOP_SIZE, ENC_EXT_KEY];
         let mut se = vec![2u8, 0];
         se.extend((encs.len() as u16).to_be_bytes());
         for e in encs {
@@ -217,6 +234,7 @@ impl Client {
             r,
             input: InputSender {
                 w: Arc::new(Mutex::new(w)),
+                ext_keys: Arc::new(AtomicBool::new(false)),
             },
             width,
             height,
@@ -279,6 +297,11 @@ impl Client {
                             self.width = w;
                             self.height = h;
                             RectData::DesktopSize
+                        }
+                        ENC_EXT_KEY => {
+                            // Only an acknowledgement; nothing to draw.
+                            self.input.ext_keys.store(true, Ordering::SeqCst);
+                            continue;
                         }
                         other => {
                             return Err(VncError::Protocol(format!(
