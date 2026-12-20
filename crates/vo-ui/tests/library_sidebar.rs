@@ -133,7 +133,7 @@ fn a_long_library_scrolls(cx: &mut TestAppContext) {
     let window_h = cx.update(|w, _| w.viewport_size().height);
     let last = cx.debug_bounds("library-vm-vm-59").expect("listed");
     assert!(last.top() > window_h, "the list runs past the window");
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position: first.center(),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-3000.))),
         modifiers: Modifiers::none(),
