@@ -465,11 +465,7 @@ fn run_display(
         match change {
             Change::None => {}
             Change::Resized(width, height) => {
-                shared
-                    .agent
-                    .lock()
-                    .expect("agent")
-                    .resized(u32::from(width), u32::from(height));
+                shared.agent.lock().expect("agent").resized(width, height);
                 if !shared.connected.swap(true, Ordering::SeqCst) {
                     (shared.emit)(Event::Connected { width, height });
                 }
