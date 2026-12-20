@@ -531,3 +531,54 @@ fn keys_follow_the_pointer_with_a_relative_mouse_too(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!console.read_with(cx, |c, _| c.grabbed()), "given back");
 }
+
+#[gpui::test]
+fn the_guest_resizes_to_fit_the_console(cx: &mut TestAppContext) {
+    // virt-viewer's auto resize (Will: "VMs not auto resizing with spice
+    // vdagent"): with the agent, the guest is asked for a screen the size
+    // of the console, in device pixels, and asked again when it changes.
+    let h = fixtures::local_system()
+        .with_domain(fixtures::ARCH_GPU_XML, PowerState::Running)
+        .with_guest_clipboard("x");
+    let (view, cx) = window(h.clone(), cx);
+    wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    let asked = |h: &vo_libvirt::FakeHypervisor| {
+        h.spice_input("arch-gpu")
+            .iter()
+            .rev()
+            .find_map(|i| match i {
+                vo_spice::fake::Input::AgentMonitors(m) => Some(m[0]),
+                _ => None,
+            })
+    };
+    let fits = |cx: &mut VisualTestContext, h: &vo_libvirt::FakeHypervisor| {
+        let Some(b) = cx.debug_bounds("console") else {
+            return false;
+        };
+        let scale = cx.update(|window, _| window.scale_factor());
+        let want = (
+            (f32::from(b.size.width) * scale) as u32,
+            (f32::from(b.size.height) * scale) as u32,
+        );
+        asked(h).map(|(w, h, _, _)| (w, h)) == Some(want)
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !fits(cx, &h) {
+        assert!(std::time::Instant::now() < end, "asked {:?}", asked(&h));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // A bigger window: asked again.
+    cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(1000.)));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !fits(cx, &h) {
+        assert!(std::time::Instant::now() < end, "asked {:?}", asked(&h));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}

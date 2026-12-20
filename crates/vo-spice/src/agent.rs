@@ -53,6 +53,8 @@ pub(crate) struct Agent {
     /// The guest's screen, and what the agent was last told.
     size: Option<(u32, u32)>,
     told: Option<(u32, u32)>,
+    /// The size the console asked for, which wins over the guest's own.
+    wanted: Option<(u32, u32)>,
     /// Agent data received so far, cut into whole messages.
     incoming: Vec<u8>,
     /// Text the host copied, given to the guest when it pastes.
@@ -90,8 +92,19 @@ impl Agent {
         self.flush();
     }
 
-    /// The guest's screen is now `width`x`height`.
+    /// The guest's screen is now `width`x`height`. Until the console asks
+    /// for a size of its own, that is the layout the agent hears.
     pub(crate) fn resized(&mut self, width: u32, height: u32) {
+        if self.wanted.is_none() {
+            self.size = Some((width, height));
+            self.flush();
+        }
+    }
+
+    /// The console wants the guest's screen to be `width`x`height`: the
+    /// agent hears it as the monitor layout and resizes the guest.
+    pub(crate) fn want(&mut self, width: u32, height: u32) {
+        self.wanted = Some((width, height));
         self.size = Some((width, height));
         self.flush();
     }

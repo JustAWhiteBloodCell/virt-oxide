@@ -238,6 +238,14 @@ impl Console {
         self.shared.dirty.load(Ordering::SeqCst)
     }
 
+    /// Asks the guest to make its screen `width`x`height` device pixels:
+    /// SPICE through spice-vdagent. VNC can't ask, so nothing happens.
+    pub fn request_resolution(&self, width: u32, height: u32) {
+        if let Some(s) = &self.spice {
+            s.request_resolution(width, height);
+        }
+    }
+
     /// Sends a key to the guest. Dropped if the session isn't up.
     pub fn key(&self, down: bool, keysym: u32) {
         if let Some(s) = &self.spice {

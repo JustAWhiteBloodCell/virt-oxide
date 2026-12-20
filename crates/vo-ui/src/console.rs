@@ -54,6 +54,11 @@ pub struct ConsoleView {
     /// Modifier state as last sent to the guest.
     mods: Modifiers,
     focus: FocusHandle,
+    /// The console's size in device pixels, as last laid out.
+    area: Rc<Cell<(u32, u32)>>,
+    /// The guest size last asked for, and the wait before asking again.
+    asked: Option<(u32, u32)>,
+    resize: Option<gpui::Task<()>>,
 }
 
 impl EventEmitter<ConsoleViewEvent> for ConsoleView {}
@@ -86,7 +91,35 @@ impl ConsoleView {
             held: HashMap::new(),
             mods: Modifiers::default(),
             focus: cx.focus_handle(),
+            area: Rc::new(Cell::new((0, 0))),
+            asked: None,
+            resize: None,
         }
+    }
+
+    /// Asks the guest to fit the console, as virt-viewer's auto resize
+    /// does, once the size has held still for a moment (a window drag
+    /// shouldn't send a resize per frame).
+    fn fit_guest(&mut self, cx: &mut Context<Self>) {
+        let area = self.area.get();
+        if area.0 == 0 || area.1 == 0 || self.asked == Some(area) || self.resize.is_some() {
+            return;
+        }
+        self.resize = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.resize = None;
+                let area = v.area.get();
+                if v.asked != Some(area) {
+                    v.asked = Some(area);
+                    v.console.request_resolution(area.0, area.1);
+                }
+                // The size may have moved again while waiting.
+                v.fit_guest(cx);
+            });
+        }));
     }
 
     pub fn name(&self) -> &str {
@@ -399,12 +432,15 @@ impl Render for ConsoleView {
             self.release(cx);
         }
         self.take_frame();
+        self.fit_guest(cx);
         for old in self.stale.drain(..) {
             let _ = window.drop_image(old);
         }
         let t = &self.theme;
         let image = self.image.clone();
         let painted = self.painted.clone();
+        let area = self.area.clone();
+        let me = cx.entity().downgrade();
         div()
             .id("console")
             .debug_selector(|| "console".into())
@@ -433,7 +469,19 @@ impl Render for ConsoleView {
             .map(|d| match image {
                 Some(image) => d.child(
                     canvas(
-                        move |bounds, _, _| {
+                        move |bounds, window, app| {
+                            let scale = window.scale_factor();
+                            let now = (
+                                (f32::from(bounds.size.width) * scale) as u32,
+                                (f32::from(bounds.size.height) * scale) as u32,
+                            );
+                            if area.replace(now) != now {
+                                // Ask the guest to fit, once it holds still.
+                                let me = me.clone();
+                                app.defer(move |cx| {
+                                    let _ = me.update(cx, |v, cx| v.fit_guest(cx));
+                                });
+                            }
                             let s = image.size(0);
                             let fitted = fit(bounds, s.width.0 as u16, s.height.0 as u16);
                             painted.set(fitted);

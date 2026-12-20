@@ -773,6 +773,9 @@ pub trait Hypervisor: Send {
     }
 }
 
+/// One fake SPICE display's record of what its console sent.
+type SpiceLog = Arc<Mutex<Vec<vo_spice::fake::Input>>>;
+
 /// In-memory hypervisor. Domains keep their XML exactly as defined.
 #[derive(Clone, Default)]
 pub struct FakeHypervisor {
@@ -803,6 +806,8 @@ pub struct FakeHypervisor {
     guest_clipboard: Option<String>,
     /// SPICE displays offer only server mouse mode (no tablet, no agent).
     server_mouse_only: bool,
+    /// What SPICE consoles sent, by VM name.
+    spice_logs: Arc<Mutex<BTreeMap<String, SpiceLog>>>,
     restarts: Arc<Mutex<Vec<(String, &'static str)>>>,
     autostart: BTreeSet<String>,
     stat_reads: Arc<std::sync::atomic::AtomicU64>,
@@ -1011,6 +1016,14 @@ impl FakeHypervisor {
         let consoles = self.consoles.lock().expect("console logs");
         consoles
             .get(name)
+            .map(|log| log.lock().expect("input log").clone())
+            .unwrap_or_default()
+    }
+
+    /// Everything `name`'s SPICE consoles sent so far, agent messages too.
+    pub fn spice_input(&self, name: &str) -> Vec<vo_spice::fake::Input> {
+        let logs = self.spice_logs.lock().expect("spice logs");
+        logs.get(name)
             .map(|log| log.lock().expect("input log").clone())
             .unwrap_or_default()
     }
@@ -1398,6 +1411,10 @@ impl Hypervisor for FakeHypervisor {
             if self.server_mouse_only {
                 fake.mouse_modes = 1;
             }
+            self.spice_logs
+                .lock()
+                .expect("spice logs")
+                .insert(name.to_owned(), fake.input_log());
             let s = fake.serve();
             return Ok(Graphics::Spice(SpiceSockets {
                 main: s.main,

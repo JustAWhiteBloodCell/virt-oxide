@@ -375,3 +375,34 @@ fn client_mouse_mode_is_taken_when_the_agent_offers_it_later() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[test]
+fn the_guest_is_asked_to_fit_the_console() {
+    // virt-viewer's auto resize (Will: "VMs not auto resizing with spice
+    // vdagent"): the console's size goes to the agent as the monitor
+    // layout, and the guest resizes its screen to match.
+    let mut fake = FakeSpice::new(64, 48);
+    fake.agent = true;
+    let log = fake.input_log();
+    let (s, rx) = start(fake);
+    settled(&s, &rx);
+    s.request_resolution(1600, 900);
+    let end = Instant::now() + WAIT;
+    loop {
+        let got = log.lock().unwrap().clone();
+        let last = got.iter().rev().find_map(|i| match i {
+            Input::AgentMonitors(m) => Some(m.clone()),
+            _ => None,
+        });
+        if last == Some(vec![(1600, 900, 0, 0)]) {
+            break;
+        }
+        assert!(Instant::now() < end, "never asked: {got:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The same size again isn't sent twice.
+    let before = log.lock().unwrap().len();
+    s.request_resolution(1600, 900);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(log.lock().unwrap().len(), before);
+}

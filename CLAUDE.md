@@ -72,6 +72,7 @@ each new one.
 | Help did nothing | `help_explains_each_step`, `help_explains_the_page_that_is_open` |
 | Buttons gave no hover/press feedback | `buttons_lighten_under_the_pointer_and_dim_when_pressed` |
 | Crosshair over a grabbed console | `pointing_at_the_console_sends_input_without_a_click` |
+| Guest didn't resize with the window (spice-vdagent) | `the_guest_is_asked_to_fit_the_console`, `the_guest_resizes_to_fit_the_console` |
 | Library rows squashed in a short window | `rows_keep_their_height_in_a_short_window` |
 | Window size not remembered (VMware remembers) | `resizing_the_window_is_remembered`, `open_tabs_come_back_at_the_next_start`, `a_vms_window_comes_back_at_its_last_size` |
 | Hosts couldn't fold; no tray | `a_host_folds_shut_and_stays_that_way`, `tests/tray.rs` |

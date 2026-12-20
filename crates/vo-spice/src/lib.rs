@@ -233,6 +233,13 @@ impl Session {
         self.shared.client_mouse.load(Ordering::SeqCst)
     }
 
+    /// Asks the guest, through spice-vdagent, to make its screen
+    /// `width`x`height` device pixels, as virt-viewer's auto resize does.
+    /// Without the agent nothing happens.
+    pub fn request_resolution(&self, width: u32, height: u32) {
+        self.shared.agent.lock().expect("agent").want(width, height);
+    }
+
     /// Whether a frame is waiting for [`Session::take_frame`].
     pub fn has_frame(&self) -> bool {
         self.shared.dirty.load(Ordering::SeqCst)
