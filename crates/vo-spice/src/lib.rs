@@ -82,6 +82,9 @@ pub enum Event {
     Frame,
     /// The session ended: `None` when we hung up or the VM went away.
     Closed(Option<String>),
+    /// Text copied in the guest, for the host's clipboard. Needs
+    /// spice-vdagent in the guest.
+    GuestClipboard(String),
 }
 
 /// A copy of the guest's screen, BGRA, cursor included.
@@ -314,6 +317,12 @@ impl Session {
         }
     }
 
+    /// Offers text the host copied to the guest, for its next paste.
+    /// Does nothing without spice-vdagent in the guest.
+    pub fn set_clipboard(&self, text: &str) {
+        self.shared.agent.lock().expect("agent").host_copied(text);
+    }
+
     /// Hangs up. The session ends with `Closed(None)`.
     pub fn close(&self) {
         self.shared.closing.store(true, Ordering::SeqCst);
@@ -416,6 +425,14 @@ fn run_main(sockets: Sockets, options: Options, shared: &Arc<Shared>) -> Result<
                     .start(ch.sender(), tokens);
             }
             main_server::AGENT_DISCONNECTED => shared.agent.lock().expect("agent").stop(),
+            main_server::AGENT_DATA => {
+                let replies = shared.agent.lock().expect("agent").data(&body);
+                for r in replies {
+                    if let agent::Reply::GuestClipboard(text) = r {
+                        (shared.emit)(Event::GuestClipboard(text));
+                    }
+                }
+            }
             main_server::AGENT_TOKEN => {
                 if let Some(n) = word() {
                     shared.agent.lock().expect("agent").add_tokens(n);

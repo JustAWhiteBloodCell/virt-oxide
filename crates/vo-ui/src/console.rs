@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use gpui::{
-    Bounds, Context, Corners, EventEmitter, FocusHandle, KeyDownEvent, KeyUpEvent, Modifiers,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, RenderImage, ScrollEvent, Window, canvas, div, point, prelude::*, px, size,
+    Bounds, ClipboardItem, Context, Corners, EventEmitter, FocusHandle, KeyDownEvent, KeyUpEvent,
+    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, RenderImage, ScrollEvent, Window, canvas, div, point, prelude::*, px, size,
 };
 use vo_core::console::{Console, ConsoleEvent, Frame, Graphics};
 use vo_vnc::keysym;
@@ -111,6 +111,9 @@ impl ConsoleView {
         match ev {
             ConsoleEvent::Connected { width, height, .. } => self.guest = Some((width, height)),
             ConsoleEvent::Frame | ConsoleEvent::Bell => {}
+            ConsoleEvent::Clipboard(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
             ConsoleEvent::Closed(reason) => {
                 self.grabbed = false;
                 cx.emit(ConsoleViewEvent::Closed(reason));
@@ -122,6 +125,10 @@ impl ConsoleView {
     /// Gives the guest the keyboard and mouse.
     pub fn grab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        // Whatever the host copied last is there to paste in the guest.
+        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+            self.console.set_clipboard(&text);
+        }
         if !self.grabbed {
             self.grabbed = true;
             // Modifiers already held (Ctrl of Ctrl+G) aren't the guest's.

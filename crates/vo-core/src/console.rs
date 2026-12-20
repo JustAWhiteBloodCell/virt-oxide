@@ -64,6 +64,9 @@ pub enum ConsoleEvent {
     /// The session ended: `None` when we hung up or the VM's display went
     /// away (it powered off), otherwise what went wrong.
     Closed(Option<String>),
+    /// Text copied in the guest (SPICE with spice-vdagent), for the
+    /// host's clipboard.
+    Clipboard(String),
 }
 
 /// A copy of the guest's screen, 32-bit BGRA, row by row.
@@ -123,6 +126,7 @@ impl Console {
                 },
                 vo_spice::Event::Frame => ConsoleEvent::Frame,
                 vo_spice::Event::Closed(reason) => ConsoleEvent::Closed(reason),
+                vo_spice::Event::GuestClipboard(text) => ConsoleEvent::Clipboard(text),
             })
         });
         Self {
@@ -216,6 +220,14 @@ impl Console {
         }
         if let Some(input) = self.input() {
             let _ = input.pointer(buttons, x, y);
+        }
+    }
+
+    /// Offers text copied on the host to the guest. Only SPICE guests
+    /// running spice-vdagent take it; it's ignored otherwise.
+    pub fn set_clipboard(&self, text: &str) {
+        if let Some(s) = &self.spice {
+            s.set_clipboard(text);
         }
     }
 

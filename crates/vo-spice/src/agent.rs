@@ -8,11 +8,23 @@
 //! announce our capabilities and send the guest's screen as one monitor at
 //! its current size, which changes nothing in the guest but where the
 //! pointer lands.
+//!
+//! The agent also shares the clipboard, text only: when the guest copies,
+//! it offers ("grabs"), we ask for the text, and it arrives as
+//! [`crate::Event::GuestClipboard`]; when the host copies, we offer, and
+//! the agent asks when something in the guest pastes.
+//!
+//! Agent messages travel in chunks of at most 2 KiB of AGENT_DATA, each
+//! costing a token the server hands out; chunks wait in a queue for tokens.
+
+use std::collections::VecDeque;
 
 use shakenfist_spice_protocol::constants::main_client;
 use shakenfist_spice_protocol::constants::vd_agent::{
-    VD_AGENT_ANNOUNCE_CAPABILITIES, VD_AGENT_CAP_MONITORS_CONFIG, VD_AGENT_CAP_MOUSE_STATE,
-    VD_AGENT_CAP_REPLY, VD_AGENT_MONITORS_CONFIG,
+    VD_AGENT_ANNOUNCE_CAPABILITIES, VD_AGENT_CAP_CLIPBOARD_BY_DEMAND, VD_AGENT_CAP_MONITORS_CONFIG,
+    VD_AGENT_CAP_MOUSE_STATE, VD_AGENT_CAP_REPLY, VD_AGENT_CLIPBOARD, VD_AGENT_CLIPBOARD_GRAB,
+    VD_AGENT_CLIPBOARD_REQUEST, VD_AGENT_CLIPBOARD_UTF8_TEXT, VD_AGENT_MAX_DATA_SIZE,
+    VD_AGENT_MONITORS_CONFIG,
 };
 use shakenfist_spice_protocol::messages::WireType;
 use shakenfist_spice_protocol::messages::vd_agent::{
@@ -21,16 +33,32 @@ use shakenfist_spice_protocol::messages::vd_agent::{
 
 use crate::wire::Sender;
 
+/// What an agent message asks of the session.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reply {
+    None,
+    /// The guest copied this text.
+    GuestClipboard(String),
+}
+
 #[derive(Default)]
 pub(crate) struct Agent {
     /// The main channel, while the agent is up.
     sender: Option<Sender>,
     /// Messages the server lets us send it now.
     tokens: u32,
+    /// AGENT_DATA bodies waiting for tokens.
+    queue: VecDeque<Vec<u8>>,
     caps_sent: bool,
     /// The guest's screen, and what the agent was last told.
     size: Option<(u32, u32)>,
     told: Option<(u32, u32)>,
+    /// Agent data received so far, cut into whole messages.
+    incoming: Vec<u8>,
+    /// Text the host copied, given to the guest when it pastes.
+    host_text: Option<String>,
+    /// Text the guest copied last, so it isn't offered straight back.
+    guest_text: Option<String>,
 }
 
 impl Agent {
@@ -45,6 +73,8 @@ impl Agent {
         }
         self.sender = Some(main);
         self.tokens = tokens;
+        self.queue.clear();
+        self.incoming.clear();
         self.caps_sent = false;
         self.told = None;
         self.flush();
@@ -52,6 +82,7 @@ impl Agent {
 
     pub(crate) fn stop(&mut self) {
         self.sender = None;
+        self.queue.clear();
     }
 
     pub(crate) fn add_tokens(&mut self, n: u32) {
@@ -65,11 +96,83 @@ impl Agent {
         self.flush();
     }
 
+    /// The host copied `text`: offer it to the guest.
+    pub(crate) fn host_copied(&mut self, text: &str) {
+        if self.guest_text.as_deref() == Some(text) || self.host_text.as_deref() == Some(text) {
+            return;
+        }
+        self.host_text = Some(text.to_owned());
+        self.message(
+            VD_AGENT_CLIPBOARD_GRAB,
+            &VD_AGENT_CLIPBOARD_UTF8_TEXT.to_le_bytes(),
+        );
+        self.drain();
+    }
+
+    /// A chunk of AGENT_DATA from the server.
+    pub(crate) fn data(&mut self, chunk: &[u8]) -> Vec<Reply> {
+        self.incoming.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        while self.incoming.len() >= VdAgentMessageHeader::SIZE {
+            let size =
+                u32::from_le_bytes(self.incoming[16..20].try_into().expect("4 bytes")) as usize;
+            if self.incoming.len() < VdAgentMessageHeader::SIZE + size {
+                break;
+            }
+            let msg: Vec<u8> = self
+                .incoming
+                .drain(..VdAgentMessageHeader::SIZE + size)
+                .collect();
+            let kind = u32::from_le_bytes(msg[4..8].try_into().expect("4 bytes"));
+            out.push(self.handle(kind, &msg[VdAgentMessageHeader::SIZE..]));
+        }
+        self.drain();
+        out
+    }
+
+    fn handle(&mut self, kind: u32, body: &[u8]) -> Reply {
+        let word = |i: usize| {
+            body.get(i..i + 4)
+                .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
+        };
+        match kind {
+            VD_AGENT_CLIPBOARD_GRAB => {
+                // Any text type will do; we ask for UTF-8.
+                let offers_text =
+                    (0..body.len() / 4).any(|i| word(i * 4) == Some(VD_AGENT_CLIPBOARD_UTF8_TEXT));
+                if offers_text {
+                    self.message(
+                        VD_AGENT_CLIPBOARD_REQUEST,
+                        &VD_AGENT_CLIPBOARD_UTF8_TEXT.to_le_bytes(),
+                    );
+                }
+                Reply::None
+            }
+            VD_AGENT_CLIPBOARD if word(0) == Some(VD_AGENT_CLIPBOARD_UTF8_TEXT) => {
+                let text = String::from_utf8_lossy(&body[4..])
+                    .trim_end_matches('\0')
+                    .to_owned();
+                self.guest_text = Some(text.clone());
+                self.host_text = None;
+                Reply::GuestClipboard(text)
+            }
+            VD_AGENT_CLIPBOARD_REQUEST if word(0) == Some(VD_AGENT_CLIPBOARD_UTF8_TEXT) => {
+                if let Some(text) = self.host_text.clone() {
+                    let mut b = VD_AGENT_CLIPBOARD_UTF8_TEXT.to_le_bytes().to_vec();
+                    b.extend_from_slice(text.as_bytes());
+                    self.message(VD_AGENT_CLIPBOARD, &b);
+                }
+                Reply::None
+            }
+            _ => Reply::None,
+        }
+    }
+
     fn flush(&mut self) {
         if self.sender.is_none() {
             return;
         }
-        if !self.caps_sent && self.tokens > 0 {
+        if !self.caps_sent {
             let mut caps = AnnounceCapabilities {
                 request: 1,
                 caps: Vec::new(),
@@ -78,19 +181,17 @@ impl Agent {
                 VD_AGENT_CAP_MOUSE_STATE,
                 VD_AGENT_CAP_MONITORS_CONFIG,
                 VD_AGENT_CAP_REPLY,
+                VD_AGENT_CAP_CLIPBOARD_BY_DEMAND,
             ] {
                 caps.set_capability(c);
             }
             let mut body = Vec::new();
             caps.write(&mut body);
-            if !self.send(VD_AGENT_ANNOUNCE_CAPABILITIES, &body) {
-                return;
-            }
+            self.message(VD_AGENT_ANNOUNCE_CAPABILITIES, &body);
             self.caps_sent = true;
         }
         if let Some((width, height)) = self.size
             && self.told != self.size
-            && self.tokens > 0
         {
             let mut body = Vec::new();
             MonitorsConfig {
@@ -105,24 +206,39 @@ impl Agent {
                 physical_sizes: Vec::new(),
             }
             .write(&mut body);
-            if self.send(VD_AGENT_MONITORS_CONFIG, &body) {
-                self.told = self.size;
-            }
+            self.message(VD_AGENT_MONITORS_CONFIG, &body);
+            self.told = self.size;
         }
+        self.drain();
     }
 
-    fn send(&mut self, kind: u32, body: &[u8]) -> bool {
-        let Some(main) = &self.sender else {
-            return false;
-        };
+    /// Queues one agent message, cut into AGENT_DATA chunks.
+    fn message(&mut self, kind: u32, body: &[u8]) {
+        if self.sender.is_none() {
+            return;
+        }
         let mut msg = Vec::with_capacity(VdAgentMessageHeader::SIZE + body.len());
         VdAgentMessageHeader::new(kind, body.len() as u32).write(&mut msg);
         msg.extend_from_slice(body);
-        if main.send(main_client::AGENT_DATA, &msg).is_err() {
-            self.sender = None;
-            return false;
+        for chunk in msg.chunks(VD_AGENT_MAX_DATA_SIZE as usize) {
+            self.queue.push_back(chunk.to_vec());
         }
-        self.tokens -= 1;
-        true
+    }
+
+    /// Sends queued chunks while there are tokens for them.
+    fn drain(&mut self) {
+        while self.tokens > 0
+            && let Some(chunk) = self.queue.front()
+        {
+            let Some(main) = &self.sender else {
+                return;
+            };
+            if main.send(main_client::AGENT_DATA, chunk).is_err() {
+                self.stop();
+                return;
+            }
+            self.queue.pop_front();
+            self.tokens -= 1;
+        }
     }
 }

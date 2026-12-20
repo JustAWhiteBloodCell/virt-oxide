@@ -276,3 +276,69 @@ fn without_an_agent_nothing_is_sent_to_it() {
         Input::AgentStart | Input::AgentCaps | Input::AgentMonitors(_)
     )));
 }
+
+fn wait_event(rx: &mpsc::Receiver<Event>, want: impl Fn(&Event) -> bool) -> Event {
+    let end = Instant::now() + WAIT;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(e) if want(&e) => return e,
+            Ok(_) => {}
+            Err(_) => panic!("event never came"),
+        }
+    }
+}
+
+fn wait_log(log: &std::sync::Mutex<Vec<Input>>, want: impl Fn(&Input) -> bool) -> Input {
+    let end = Instant::now() + WAIT;
+    loop {
+        if let Some(i) = log.lock().unwrap().iter().find(|i| want(i)) {
+            return i.clone();
+        }
+        assert!(
+            Instant::now() < end,
+            "never logged: {:?}",
+            log.lock().unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn text_copied_in_the_guest_reaches_the_host() {
+    let mut fake = FakeSpice::new(16, 16);
+    fake.agent = true;
+    fake.guest_clipboard = Some("hello from the guest".into());
+    let (_s, rx) = start(fake);
+    let e = wait_event(&rx, |e| matches!(e, Event::GuestClipboard(_)));
+    assert_eq!(e, Event::GuestClipboard("hello from the guest".into()));
+}
+
+#[test]
+fn text_copied_on_the_host_can_be_pasted_in_the_guest() {
+    let mut fake = FakeSpice::new(16, 16);
+    fake.agent = true;
+    let log = fake.input_log();
+    let (s, rx) = start(fake);
+    settled(&s, &rx);
+    wait_log(&log, |i| matches!(i, Input::AgentCaps));
+    s.set_clipboard("pasted € text");
+    let got = wait_log(&log, |i| matches!(i, Input::AgentClipboard(_)));
+    assert_eq!(got, Input::AgentClipboard("pasted € text".into()));
+}
+
+#[test]
+fn a_long_paste_is_split_into_agent_sized_chunks() {
+    let mut fake = FakeSpice::new(16, 16);
+    fake.agent = true;
+    let log = fake.input_log();
+    let (s, rx) = start(fake);
+    settled(&s, &rx);
+    wait_log(&log, |i| matches!(i, Input::AgentCaps));
+    let long: String = (0..9000)
+        .map(|i| char::from(b'a' + (i % 26) as u8))
+        .collect();
+    s.set_clipboard(&long);
+    let got = wait_log(&log, |i| matches!(i, Input::AgentClipboard(_)));
+    assert_eq!(got, Input::AgentClipboard(long));
+}

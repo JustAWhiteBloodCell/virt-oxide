@@ -20,9 +20,11 @@ the display directly; on `qemu+ssh://` hosts the console runs through
 `ssh -W` to the VM's VNC or SPICE port, with the same user, port and key as
 the host connection (keys or an agent: there is no password prompt). The
 SPICE client draws the screen, video streams and the guest cursor, and sends
-keys as PC scancodes for a US layout; SPICE's TLS-only ports, OpenGL
-scanout (`gl enable='yes'`), audio, USB redirection and clipboard are not
-supported yet. A VM whose display is something else (or that has none) gets
+keys as PC scancodes for a US layout. With spice-vdagent running in the
+guest it also tells the guest its screen layout and shares text on the
+clipboard both ways (host text is offered to the guest when you click into
+the console). SPICE's TLS-only ports, OpenGL scanout (`gl enable='yes'`),
+audio and USB redirection are not supported yet. A VM whose display is something else (or that has none) gets
 an "Add a VNC display" button on its Summary page.
 
 Running VMs show a live screenshot on their Summary page, refreshed every few

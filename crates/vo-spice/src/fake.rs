@@ -49,6 +49,8 @@ pub enum Input {
     AgentCaps,
     /// It sent the agent a monitor layout: (width, height, x, y) each.
     AgentMonitors(Vec<(u32, u32, i32, i32)>),
+    /// It pasted this text into the guest.
+    AgentClipboard(String),
 }
 
 /// The picture: `width`x`height` filled with `background` (BGRX), with a
@@ -61,6 +63,8 @@ pub struct FakeSpice {
     pub mouse_modes: u32,
     /// Whether the guest runs spice-vdagent.
     pub agent: bool,
+    /// Text the guest copies once the agent is up.
+    pub guest_clipboard: Option<String>,
     log: Arc<Mutex<Vec<Input>>>,
 }
 
@@ -72,6 +76,7 @@ impl FakeSpice {
             background: 0x0020_4060,
             mouse_modes: 3,
             agent: false,
+            guest_clipboard: None,
             log: Arc::default(),
         }
     }
@@ -89,7 +94,7 @@ impl FakeSpice {
         let (cur_c, cur_s) = pair();
         let log = self.log.clone();
         let modes = self.mouse_modes;
-        let agent = self.agent;
+        let agent = self.agent.then(|| self.guest_clipboard.clone());
         let main_log = log.clone();
         thread::spawn(move || {
             let _ = serve_main(main_s, modes, agent, &main_log);
@@ -159,12 +164,29 @@ fn send(s: &UnixStream, kind: u16, body: &[u8]) -> std::io::Result<()> {
     s.write_all(&make_message(kind, body))
 }
 
+/// Sends one agent message to the client, in one chunk.
+fn to_client(s: &UnixStream, kind: u32, body: &[u8]) -> std::io::Result<()> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(&1u32.to_le_bytes());
+    msg.extend_from_slice(&kind.to_le_bytes());
+    msg.extend_from_slice(&0u64.to_le_bytes());
+    msg.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    msg.extend_from_slice(body);
+    send(s, main_server::AGENT_DATA, &msg)
+}
+
+/// `agent`: `None` without one, else what the guest copies.
 fn serve_main(
     s: UnixStream,
     modes: u32,
-    agent: bool,
+    agent: Option<Option<String>>,
     log: &Mutex<Vec<Input>>,
 ) -> std::io::Result<()> {
+    use shakenfist_spice_protocol::constants::vd_agent as va;
+    let guest_copy = agent.clone().flatten();
+    let agent = agent.is_some();
+    // Client agent data arrives in chunks; whole messages are cut from this.
+    let mut pending: Vec<u8> = Vec::new();
     accept(&s)?;
     // Ack every two messages, like a real server asks for.
     let mut set_ack = 1u32.to_le_bytes().to_vec();
@@ -194,16 +216,54 @@ fn serve_main(
         }
         if kind == main_client::AGENT_START {
             log.lock().expect("log").push(Input::AgentStart);
+            // The agent says what it can do, and copies if asked to.
+            let mut caps = 0u32.to_le_bytes().to_vec();
+            caps.extend_from_slice(&(1u32 << va::VD_AGENT_CAP_CLIPBOARD_BY_DEMAND).to_le_bytes());
+            to_client(&s, va::VD_AGENT_ANNOUNCE_CAPABILITIES, &caps)?;
+            if guest_copy.is_some() {
+                to_client(
+                    &s,
+                    va::VD_AGENT_CLIPBOARD_GRAB,
+                    &va::VD_AGENT_CLIPBOARD_UTF8_TEXT.to_le_bytes(),
+                )?;
+            }
         }
-        if kind == main_client::AGENT_DATA && body.len() >= 20 {
-            let u32_at = |i: usize| u32::from_le_bytes(body[i..i + 4].try_into().expect("4"));
-            let data = &body[20..];
+        if kind == main_client::AGENT_DATA {
+            pending.extend_from_slice(&body);
+        }
+        while pending.len() >= 20 {
+            let size = u32::from_le_bytes(pending[16..20].try_into().expect("4")) as usize;
+            if pending.len() < 20 + size {
+                break;
+            }
+            let msg: Vec<u8> = pending.drain(..20 + size).collect();
+            let kind = u32::from_le_bytes(msg[4..8].try_into().expect("4"));
+            let data = &msg[20..];
             let d32 = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().expect("4"));
-            match u32_at(4) {
-                shakenfist_spice_protocol::constants::vd_agent::VD_AGENT_ANNOUNCE_CAPABILITIES => {
+            match kind {
+                va::VD_AGENT_ANNOUNCE_CAPABILITIES => {
                     log.lock().expect("log").push(Input::AgentCaps)
                 }
-                shakenfist_spice_protocol::constants::vd_agent::VD_AGENT_MONITORS_CONFIG => {
+                va::VD_AGENT_CLIPBOARD_GRAB => {
+                    // The client has text: ask for it.
+                    to_client(
+                        &s,
+                        va::VD_AGENT_CLIPBOARD_REQUEST,
+                        &va::VD_AGENT_CLIPBOARD_UTF8_TEXT.to_le_bytes(),
+                    )?;
+                }
+                va::VD_AGENT_CLIPBOARD_REQUEST => {
+                    if let Some(text) = &guest_copy {
+                        let mut b = va::VD_AGENT_CLIPBOARD_UTF8_TEXT.to_le_bytes().to_vec();
+                        b.extend_from_slice(text.as_bytes());
+                        to_client(&s, va::VD_AGENT_CLIPBOARD, &b)?;
+                    }
+                }
+                va::VD_AGENT_CLIPBOARD => {
+                    let text = String::from_utf8_lossy(&data[4..]).into_owned();
+                    log.lock().expect("log").push(Input::AgentClipboard(text));
+                }
+                va::VD_AGENT_MONITORS_CONFIG => {
                     let n = d32(0) as usize;
                     let monitors = (0..n)
                         .map(|m| {

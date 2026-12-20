@@ -255,3 +255,37 @@ fn a_display_that_never_speaks_vnc_times_out() {
         other => panic!("expected a timeout, got {other:?}"),
     }
 }
+
+#[test]
+fn a_spice_console_shares_the_clipboard_both_ways() {
+    let mut fake = vo_spice::fake::FakeSpice::new(64, 48);
+    fake.agent = true;
+    fake.guest_clipboard = Some("from the guest".into());
+    let log = fake.input_log();
+    let s = fake.serve();
+    let sockets = vo_libvirt::SpiceSockets {
+        main: s.main,
+        display: s.display,
+        inputs: s.inputs,
+        cursor: s.cursor.expect("cursor channel"),
+        local: true,
+    };
+    let (tx, rx) = mpsc::channel();
+    let console = Console::start_spice(sockets, WAIT, move |ev| {
+        let _ = tx.send(ev);
+    });
+    let end = std::time::Instant::now() + WAIT;
+    loop {
+        let ev = rx.recv_timeout(WAIT).expect("an event");
+        if ev == ConsoleEvent::Clipboard("from the guest".into()) {
+            break;
+        }
+        assert!(std::time::Instant::now() < end, "no clipboard");
+    }
+    console.set_clipboard("from the host");
+    let want = vo_spice::fake::Input::AgentClipboard("from the host".into());
+    while !log.lock().unwrap().contains(&want) {
+        assert!(std::time::Instant::now() < end, "the guest never got it");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

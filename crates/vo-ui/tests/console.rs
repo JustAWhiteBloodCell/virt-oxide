@@ -366,3 +366,17 @@ fn tab_goes_to_the_guest_not_to_focus_navigation(cx: &mut TestAppContext) {
         "focus stayed put"
     );
 }
+
+#[gpui::test]
+fn text_copied_in_a_spice_guest_lands_on_the_host_clipboard(cx: &mut TestAppContext) {
+    // arch-gpu has a SPICE display; its guest runs spice-vdagent.
+    let h = fixtures::local_system()
+        .with_domain(fixtures::ARCH_GPU_XML, PowerState::Running)
+        .with_guest_clipboard("copied in arch");
+    let (view, cx) = window(h, cx);
+    wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    wait_until(&view, cx, "the guest's clipboard", |_, cx| {
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref() == Some("copied in arch")
+    });
+}

@@ -643,6 +643,9 @@ pub struct FakeHypervisor {
     /// (pool, name, source) of each imported volume.
     imports: Vec<(String, String, String)>,
     watchers: Arc<Mutex<Vec<Notify>>>,
+    /// Text SPICE guests copy once their consoles open, as spice-vdagent
+    /// would offer it.
+    guest_clipboard: Option<String>,
 }
 
 impl std::fmt::Debug for FakeHypervisor {
@@ -815,6 +818,12 @@ impl FakeHypervisor {
             .name()
             .to_owned();
         self.domains.insert(name, (xml.to_owned(), state));
+        self
+    }
+
+    /// SPICE guests run spice-vdagent and copy `text` once a console opens.
+    pub fn with_guest_clipboard(mut self, text: &str) -> Self {
+        self.guest_clipboard = Some(text.to_owned());
         self
     }
 
@@ -1052,7 +1061,10 @@ impl Hypervisor for FakeHypervisor {
                     kind: displays[0].clone(),
                 });
             }
-            let s = vo_spice::fake::FakeSpice::new(1024, 768).serve();
+            let mut fake = vo_spice::fake::FakeSpice::new(1024, 768);
+            fake.agent = self.guest_clipboard.is_some();
+            fake.guest_clipboard = self.guest_clipboard.clone();
+            let s = fake.serve();
             return Ok(Graphics::Spice(SpiceSockets {
                 main: s.main,
                 display: s.display,
