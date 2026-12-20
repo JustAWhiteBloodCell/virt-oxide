@@ -1,0 +1,209 @@
+//! The real stack: libvirtd running QEMU, not the fakes. Each test defines
+//! what the app would define and drives what the app would drive, and
+//! libvirt and QEMU say whether it works.
+//!
+//! They run when `VO_REAL_LIBVIRT` names a libvirt URI (CI's `real-stack`
+//! job sets `qemu:///system`); without it they pass without doing
+//! anything. Every VM they make is called `vo-real-*` and is removed
+//! afterwards, even when the test fails.
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use vo_core::console::{Console, ConsoleEvent};
+use vo_core::firmware::FirmwareCaps;
+use vo_core::new_vm::NewVm;
+use vo_core::osinfo::OsDb;
+use vo_libvirt::{Hypervisor, LibvirtHypervisor};
+use vo_model::PowerState;
+use vo_model::{DiskBus, Domain, Firmware};
+
+fn hypervisor() -> Option<LibvirtHypervisor> {
+    let uri = std::env::var("VO_REAL_LIBVIRT").ok()?;
+    Some(LibvirtHypervisor::open(&uri).expect("VO_REAL_LIBVIRT connects"))
+}
+
+macro_rules! real_or_skip {
+    () => {
+        match hypervisor() {
+            Some(hv) => hv,
+            None => {
+                eprintln!("VO_REAL_LIBVIRT unset: skipped");
+                return;
+            }
+        }
+    };
+}
+
+/// Removes a test VM however the test ends.
+struct Cleanup<'a>(&'a mut LibvirtHypervisor, Vec<String>);
+
+impl Cleanup<'_> {
+    fn define(&mut self, xml: &str) -> Result<(), String> {
+        let name = Domain::parse(xml).expect("parses").name().to_owned();
+        if !self.1.contains(&name) {
+            self.1.push(name);
+        }
+        self.0.define_xml(xml).map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for Cleanup<'_> {
+    fn drop(&mut self) {
+        for name in &self.1 {
+            let _ = self.0.destroy(name);
+            let _ = self.0.undefine(name);
+        }
+    }
+}
+
+fn caps(hv: &LibvirtHypervisor) -> FirmwareCaps {
+    let xml = hv.domain_capabilities().expect("domain capabilities");
+    FirmwareCaps::from_domcaps_xml(&xml).expect("domain capabilities parse")
+}
+
+fn fixtures() -> OsDb {
+    OsDb::load_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/osinfo"))
+        .expect("fixtures")
+}
+
+/// What the New VM wizard makes, for each kind of guest it has special
+/// cases for, is a definition libvirt takes, and libvirt keeps what
+/// matters: the machine type and the disk bus.
+#[test]
+fn libvirt_accepts_every_kind_of_new_vm() {
+    let mut hv = real_or_skip!();
+    let caps = caps(&hv);
+    let db = fixtures();
+    let disk = std::env::temp_dir().join("vo-real-disk.qcow2");
+    std::fs::write(&disk, b"").unwrap();
+    let mut c = Cleanup(&mut hv, Vec::new());
+    for (id, machine, bus) in [
+        ("fedora41", "q35", DiskBus::Virtio),
+        ("haikur1beta4", "q35", DiskBus::Sata),
+        ("netbsd10.0", "q35", DiskBus::Sata),
+        ("winxp", "i440fx", DiskBus::Ide),
+        ("win98", "i440fx", DiskBus::Ide),
+    ] {
+        let mut vm = NewVm::new(&db.profile(id).unwrap(), &caps, &[]);
+        vm.name = format!("vo-real-{id}");
+        vm.firmware = Firmware::Bios;
+        vm.tpm = false;
+        vm.existing_disk = Some(disk.to_string_lossy().into_owned());
+        vm.iso = Some("/nonexistent/installer.iso".into());
+        let xml = vm.to_xml();
+        c.define(&xml)
+            .unwrap_or_else(|e| panic!("{id}: libvirt refused it: {e}\n{xml}"));
+        let kept = Domain::parse(&c.0.domain_xml(&vm.name).unwrap()).unwrap();
+        assert!(
+            kept.machine().is_some_and(|m| m.contains(machine)),
+            "{id}: machine {:?}",
+            kept.machine()
+        );
+        assert_eq!(kept.disks()[0].bus, bus, "{id}");
+    }
+}
+
+/// Will moved a disk from virtio to SATA next to a SATA CD and libvirt
+/// refused the save ("target 'sda' duplicated"). The real libvirt takes it.
+#[test]
+fn libvirt_accepts_a_disk_moved_to_the_cds_bus() {
+    let mut hv = real_or_skip!();
+    let xml = "<domain type='qemu'><name>vo-real-bus</name><memory unit='MiB'>64</memory>\
+        <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+        <disk type='file' device='disk'><driver name='qemu' type='raw'/>\
+        <source file='/var/lib/libvirt/images/vo-real-bus.img'/><target dev='vda' bus='virtio'/></disk>\
+        <disk type='file' device='cdrom'><target dev='sda' bus='sata'/><readonly/></disk>\
+        </devices></domain>";
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(xml).expect("the starting point is valid");
+    let mut d = Domain::parse(&c.0.domain_xml("vo-real-bus").unwrap()).unwrap();
+    d.set_disk_bus("vda", DiskBus::Sata).unwrap();
+    c.define(&d.to_xml())
+        .unwrap_or_else(|e| panic!("libvirt refused the bus change: {e}"));
+}
+
+/// Starts `xml` and opens its console the way a tab does, and waits for
+/// the firmware's first picture.
+fn first_frame(c: &mut Cleanup<'_>, xml: &str) -> (Console, mpsc::Receiver<ConsoleEvent>) {
+    let name = Domain::parse(xml).unwrap().name().to_owned();
+    c.define(xml).expect("defines");
+    c.0.start(&name).expect("starts");
+    assert_eq!(c.0.state(&name).unwrap(), PowerState::Running);
+    let graphics = c.0.open_graphics(&name).expect("console opens");
+    let (tx, rx) = mpsc::channel();
+    let console = Console::open(graphics, move |e| {
+        let _ = tx.send(e);
+    });
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut connected = false;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(ConsoleEvent::Connected { width, height, .. }) => {
+                assert!(width > 0 && height > 0);
+                connected = true;
+            }
+            Ok(ConsoleEvent::Frame) => {
+                if let Some(f) = console.take_frame()
+                    && f.bgra.chunks(4).any(|p| p[..3] != [0, 0, 0])
+                {
+                    break;
+                }
+            }
+            Ok(ConsoleEvent::Closed(e)) => panic!("console closed: {e:?}"),
+            Ok(_) => {}
+            Err(_) => panic!("no picture within 90 s (connected: {connected})"),
+        }
+    }
+    assert!(connected, "a frame came before Connected");
+    (console, rx)
+}
+
+fn domain_type(hv: &LibvirtHypervisor) -> &'static str {
+    if caps(hv).kvm { "kvm" } else { "qemu" }
+}
+
+/// A VNC console shows the firmware, and QEMU offers extended key events,
+/// so keys go as scancodes and the guest's keymap can't turn `|` into `\`.
+#[test]
+fn a_vnc_console_shows_the_guest_and_sends_scancodes() {
+    let mut hv = real_or_skip!();
+    let ty = domain_type(&hv);
+    let xml = format!(
+        "<domain type='{ty}'><name>vo-real-vnc</name><memory unit='MiB'>128</memory>\
+         <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+         <graphics type='vnc' autoport='yes'><listen type='address' address='127.0.0.1'/></graphics>\
+         <video><model type='vga'/></video></devices></domain>"
+    );
+    let mut c = Cleanup(&mut hv, Vec::new());
+    let (console, _rx) = first_frame(&mut c, &xml);
+    assert!(console.sends_scancodes(), "QEMU offers extended key events");
+    // Typing doesn't break the session.
+    for keysym in [0x7c, 0x5c, 0xff08] {
+        console.key(true, keysym);
+        console.key(false, keysym);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(c.0.state("vo-real-vnc").unwrap(), PowerState::Running);
+}
+
+/// The New VM wizard's own definition (SPICE, as virt-manager makes it)
+/// boots and its console shows the firmware.
+#[test]
+fn a_new_vms_spice_console_shows_the_guest() {
+    let mut hv = real_or_skip!();
+    let caps = caps(&hv);
+    let mut vm = NewVm::new(&OsDb::builtin().profile("fedora41").unwrap(), &caps, &[]);
+    vm.name = "vo-real-spice".into();
+    vm.firmware = Firmware::Bios;
+    vm.memory_mib = 256;
+    vm.vcpus = 1;
+    vm.disk_gib = 0;
+    vm.network = None;
+    let xml = vm.to_xml();
+    let mut c = Cleanup(&mut hv, Vec::new());
+    let (console, _rx) = first_frame(&mut c, &xml);
+    assert!(console.sends_scancodes());
+}

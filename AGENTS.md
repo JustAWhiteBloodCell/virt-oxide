@@ -37,6 +37,17 @@ Known traps, each covered by a test:
 - Controls drawn with `.invisible()` + `group_hover` have no bounds until
   the pointer is over their group; tests move the pointer there first.
 
+## The real stack
+
+`crates/vo-core/tests/real_stack.rs` runs the app's own code against a real
+libvirtd and QEMU when `VO_REAL_LIBVIRT` is set (CI's `real-stack` job sets
+`qemu:///system`): libvirt must accept what we define, and consoles must
+show the guest. Anything the fakes can't prove belongs there. Locally:
+
+```
+VO_REAL_LIBVIRT=qemu:///system cargo test -p vo-core --test real_stack -- --test-threads=1
+```
+
 ## Regression index
 
 Every complaint so far, and the test that keeps it fixed. Add a row with
@@ -78,7 +89,7 @@ each new one.
 | Hosts couldn't fold; no tray | `a_host_folds_shut_and_stays_that_way`, `tests/tray.rs` |
 | Wanted an AppImage (release build) | `an_appimage_launches_the_appimage_not_its_mount`, CI `appimage` job |
 | Haiku got a virtio disk it can't boot | `haiku_gets_a_disk_and_adapter_it_can_boot_and_use`, `uncommon_oses_get_buses_they_have_drivers_for` |
-| Disk moved to SATA clashed with the CD's `sda` | `changing_a_disks_bus_gives_it_a_free_name_on_that_bus` |
+| Disk moved to SATA clashed with the CD's `sda` | `changing_a_disks_bus_gives_it_a_free_name_on_that_bus`, real stack `libvirt_accepts_a_disk_moved_to_the_cds_bus` |
 | Wanted an XML editor (advanced) | `tests/xml_editor.rs`, `a_devices_xml_can_be_read_and_replaced` |
 | XP detected as Windows 3.1, NT 4 as Server 2012 | `windows_xp_is_detected_from_its_volume_id`, `old_windows_discs_are_known_by_their_tag_files`, `old_windows_is_guessed_from_its_product_name` |
 | XP/2000/9x had no IDE (q35) | `old_windows_gets_the_pc_machine_with_ide` |

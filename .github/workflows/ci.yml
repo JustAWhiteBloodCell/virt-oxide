@@ -39,7 +39,37 @@ jobs:
             crates/*/tests/snapshots/*.diff.png
           if-no-files-found: ignore
 
-  rpm:
+  real-stack:
+    # The same app code against a real libvirtd running QEMU, not the
+    # fakes: definitions libvirt must accept, consoles that must show the
+    # guest. Uses KVM when the runner has it, plain QEMU otherwise.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvirt-dev pkg-config clang \
+            libvirt-daemon-system qemu-system-x86 qemu-utils ovmf \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libfontconfig-dev
+      - name: Let the runner use libvirt and KVM
+        run: |
+          [ -e /dev/kvm ] && sudo chmod 666 /dev/kvm || echo "no KVM: QEMU emulates"
+          sudo systemctl start libvirtd
+          sudo chmod 666 /var/run/libvirt/libvirt-sock
+          virsh -c qemu:///system version
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Real-stack tests
+        env:
+          VO_REAL_LIBVIRT: qemu:///system
+        run: cargo test -p vo-core --test real_stack -- --test-threads=1
+
     # Builds the Fedora package the way Copr would: vendored crates, no
     # network during rpmbuild. The RPM is kept as a build artifact. Fedora
     # runs in docker rather than as a job container, so the runner's unused

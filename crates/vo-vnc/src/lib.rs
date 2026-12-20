@@ -104,6 +104,12 @@ impl InputSender {
         Ok(())
     }
 
+    /// The server offered QEMU's extended key events, so keys go as
+    /// scancodes.
+    pub fn extended_keys(&self) -> bool {
+        self.ext_keys.load(Ordering::SeqCst)
+    }
+
     /// A key press or release, as an X keysym (see [`keysym`]). Where the
     /// server takes scancodes the key's scancode goes along, as gtk-vnc
     /// sends it, so the server's own keymap setting doesn't apply.

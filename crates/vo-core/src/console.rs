@@ -247,6 +247,19 @@ impl Console {
     }
 
     /// Sends a key to the guest. Dropped if the session isn't up.
+    /// Keys go to the guest as scancodes, whatever its keymap: a VNC
+    /// server that offered extended key events, or SPICE (always).
+    pub fn sends_scancodes(&self) -> bool {
+        self.spice.is_some()
+            || self
+                .shared
+                .input
+                .lock()
+                .expect("input lock")
+                .as_ref()
+                .is_some_and(|i| i.extended_keys())
+    }
+
     pub fn key(&self, down: bool, keysym: u32) {
         if let Some(s) = &self.spice {
             return s.key(down, keysym);

@@ -24,5 +24,7 @@ regex.workspace = true
 tar.workspace = true
 
 [dev-dependencies]
+# The real-stack tests (tests/real_stack.rs) talk to a real libvirtd.
+vo-libvirt.workspace = true
 insta.workspace = true
 tar.workspace = true
