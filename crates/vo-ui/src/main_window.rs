@@ -249,6 +249,8 @@ pub struct MainWindow {
     host_order: Vec<usize>,
     /// Hosts taken out of the library. Their indexes stay, unused.
     removed: HashSet<usize>,
+    /// Hosts folded shut in the library, by URI.
+    collapsed: HashSet<String>,
     /// Last screenshot of each VM, by (host, name).
     screens: HashMap<(usize, String), Arc<RenderImage>>,
     /// VM tabs shown in windows of their own.
@@ -325,6 +327,7 @@ impl MainWindow {
             hosts_file: None,
             host_order: (0..hosts.len()).collect(),
             removed: HashSet::new(),
+            collapsed: HashSet::new(),
             screens: HashMap::new(),
             consoles: HashMap::new(),
             serials: HashMap::new(),
@@ -460,6 +463,9 @@ impl MainWindow {
         self.toolbar_labels = prefs.get("toolbar_labels").as_deref() == Some("true");
         if let Some(open) = prefs.get("library_open") {
             self.library_open = open != "false";
+        }
+        if let Some(c) = prefs.get("library_collapsed") {
+            self.collapsed = c.split_whitespace().map(str::to_owned).collect();
         }
         self.prefs = Some(prefs);
     }
@@ -905,6 +911,29 @@ impl MainWindow {
         self.uris[host] = None;
         self.hosts[host].vms.clear();
         self.hosts[host].status = HostStatus::Offline;
+        cx.notify();
+    }
+
+    /// Whether the host's VMs are folded away in the library.
+    pub fn host_collapsed(&self, host: usize) -> bool {
+        self.uris[host]
+            .as_ref()
+            .is_some_and(|u| self.collapsed.contains(u))
+    }
+
+    /// Folds a host's VMs away in the library, or shows them again.
+    pub fn toggle_host(&mut self, host: usize, cx: &mut Context<Self>) {
+        let Some(uri) = self.uris[host].clone() else {
+            return;
+        };
+        if !self.collapsed.remove(&uri) {
+            self.collapsed.insert(uri);
+        }
+        if let Some(p) = &self.prefs {
+            let mut v: Vec<&str> = self.collapsed.iter().map(String::as_str).collect();
+            v.sort();
+            p.set("library_collapsed", &v.join(" "));
+        }
         cx.notify();
     }
 
@@ -3184,6 +3213,7 @@ impl MainWindow {
             .border_color(t.border)
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .justify_between()
                     .items_center()
@@ -3229,6 +3259,7 @@ impl MainWindow {
         let last = order.len().saturating_sub(1);
         for (pos, &hi) in order.iter().enumerate() {
             let host = &self.hosts[hi];
+            let collapsed = self.host_collapsed(hi);
             let offline = host.status != HostStatus::Connected;
             let tag = match host.status {
                 HostStatus::Offline => "offline",
@@ -3240,15 +3271,30 @@ impl MainWindow {
                     .id(SharedString::from(format!("library-host-{hi}")))
                     .group(SharedString::from(format!("library-host-{hi}")))
                     .debug_selector(move || format!("library-host-{hi}"))
+                    .flex_none()
                     .h(px(30.))
                     .px(px(8.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(t.border))
                     .when(pos > 0, |d| d.mt(px(6.)))
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_host(hi, cx)),
+                    )
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if offline { t.text_muted } else { t.text })
+                    .child(
+                        div()
+                            .debug_selector(move || format!("library-host-fold-{hi}"))
+                            .flex_none()
+                            .w(px(10.))
+                            .text_color(t.text_muted)
+                            .child(if collapsed { "▸" } else { "▾" }),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -3267,6 +3313,9 @@ impl MainWindow {
                             .child(tag),
                     ),
             );
+            if collapsed {
+                continue;
+            }
             for vm in &host.vms {
                 let is_sel = selected == Some((hi, vm.name.as_str()));
                 let name = vm.name.clone();
@@ -3304,6 +3353,7 @@ impl MainWindow {
                     div()
                         .id(SharedString::from(format!("library-vm-{}", vm.name)))
                         .debug_selector(|| format!("library-vm-{}", vm.name))
+                        .flex_none()
                         .h(px(30.))
                         .pl(px(28.))
                         .pr(px(8.))
@@ -3379,20 +3429,31 @@ impl MainWindow {
             .invisible()
             .group_hover(group, |s| s.visible())
             .when(up, |d| {
-                d.child(control(format!("host-up-{hi}"), "↑", "Move up").on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.move_host(hi, -1, cx)),
-                ))
+                d.child(
+                    control(format!("host-up-{hi}"), "↑", "Move up").on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.move_host(hi, -1, cx)
+                        },
+                    )),
+                )
             })
             .when(down, |d| {
                 d.child(
-                    control(format!("host-down-{hi}"), "↓", "Move down").on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.move_host(hi, 1, cx)),
-                    ),
+                    control(format!("host-down-{hi}"), "↓", "Move down").on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.move_host(hi, 1, cx)
+                        },
+                    )),
                 )
             })
             .child(
                 control(format!("host-remove-{hi}"), "×", "Remove from the library").on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.remove_host(hi, cx)),
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.remove_host(hi, cx)
+                    }),
                 ),
             )
     }
@@ -3788,6 +3849,7 @@ impl MainWindow {
                     .child(
                         button(t, "Create a New Virtual Machine")
                             .id("home-new-vm")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "home-new-vm".into())
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.open_new_vm(cx)),
@@ -3797,6 +3859,7 @@ impl MainWindow {
                     .child(
                         button(t, "Virtual Network Editor")
                             .id("home-networks")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "home-networks".into())
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.open_networks(window, cx)
@@ -3805,6 +3868,7 @@ impl MainWindow {
                     .child(
                         button(t, "Virtual Storage Manager")
                             .id("home-storage")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "home-storage".into())
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.open_storage(window, cx)
@@ -3813,6 +3877,7 @@ impl MainWindow {
                     .child(
                         button(t, "Connect to a Host")
                             .id("home-connect")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "home-connect".into())
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.open_connect(window, cx)
@@ -3846,6 +3911,7 @@ impl MainWindow {
                     .child(
                         button(&t, "Show Window")
                             .id("popped-out-show")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "popped-out-show".into())
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.show_console(cx)),
@@ -3854,6 +3920,7 @@ impl MainWindow {
                     .child(
                         crate::widgets::primary_button(&t, "Bring Back to Tab")
                             .id("popped-out-dock")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "popped-out-dock".into())
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_pop_out(cx)),

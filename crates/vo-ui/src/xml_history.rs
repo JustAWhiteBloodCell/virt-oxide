@@ -457,6 +457,7 @@ impl Render for XmlHistoryDialog {
                             .child(
                                 button(&t, "Close")
                                     .id("xmlh-close")
+                                    .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "xmlh-close".into())
                                     .cursor_pointer()
                                     .on_click(

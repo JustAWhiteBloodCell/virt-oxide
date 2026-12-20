@@ -154,6 +154,7 @@ impl Render for DeleteVmDialog {
                     .child(
                         button(&t, "Cancel")
                             .id("delete-cancel")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "delete-cancel".into())
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(DeleteVmEvent::Cancel)
@@ -330,6 +331,7 @@ impl Render for RenameVmDialog {
                     .child(
                         button(&t, "Cancel")
                             .id("rename-cancel")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "rename-cancel".into())
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(RenameVmEvent::Cancel)

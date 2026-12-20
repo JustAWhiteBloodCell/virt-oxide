@@ -250,6 +250,7 @@ impl Render for PopOutWindow {
                 .child(
                     button(&t, "Reconnect")
                         .id("pop-reconnect")
+                        .active(|s| s.opacity(0.75))
                         .debug_selector(|| "pop-reconnect".into())
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             let host = this.host;
@@ -271,6 +272,7 @@ impl Render for PopOutWindow {
                 d.child(
                     primary_button(&t, "Power On")
                         .id("pop-power-on")
+                        .active(|s| s.opacity(0.75))
                         .debug_selector(|| "pop-power-on".into())
                         .on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.power(Power::On, cx)),

@@ -268,6 +268,7 @@ impl Render for VolumeBrowser {
                         d.child(
                             button(&t, "Browse Local…")
                                 .id("browse-local")
+                                .active(|s| s.opacity(0.75))
                                 .debug_selector(|| "browse-local".into())
                                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                     cx.emit(VolumeBrowserEvent::BrowseLocal)
@@ -278,6 +279,7 @@ impl Render for VolumeBrowser {
                     .child(
                         button(&t, "Cancel")
                             .id("browse-cancel")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "browse-cancel".into())
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(VolumeBrowserEvent::Cancel)

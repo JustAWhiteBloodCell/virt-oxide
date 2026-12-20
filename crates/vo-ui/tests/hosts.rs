@@ -156,3 +156,60 @@ fn the_new_vm_wizard_starts_on_this_computer(cx: &mut TestAppContext) {
     // And the host is picked on the first step.
     assert!(cx.debug_bounds("wizard-host-1").is_some());
 }
+
+fn wait_connected(view: &Entity<MainWindow>, cx: &mut VisualTestContext) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while view.read_with(cx, |w, _| {
+        w.hosts()
+            .iter()
+            .any(|h| h.status != vo_core::library::HostStatus::Connected)
+    }) {
+        assert!(std::time::Instant::now() < deadline);
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn a_host_folds_shut_and_stays_that_way(cx: &mut TestAppContext) {
+    let (view, cx, file) = window(cx, "fold");
+    let prefs = vo_core::prefs::Prefs::at(file.with_file_name("settings"));
+    view.update(cx, |w, _| w.set_prefs(prefs.clone()));
+    view.update(cx, |w, cx| {
+        w.add_host("qemu+ssh://will@nas/system", true, cx)
+    });
+    wait_connected(&view, cx);
+    assert!(cx.debug_bounds("library-vm-nas-vm").is_some());
+    let label = cx.debug_bounds("library-host-fold-1").unwrap();
+    cx.simulate_click(label.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("library-vm-nas-vm").is_none(), "folded");
+    assert!(cx.debug_bounds("library-vm-local-vm").is_some());
+    assert_eq!(
+        prefs.get("library_collapsed").as_deref(),
+        Some("qemu+ssh://will@nas/system")
+    );
+    // A new window (the next start) reads it back.
+    view.update(cx, |w, cx| {
+        w.set_prefs(prefs.clone());
+        cx.notify()
+    });
+    assert!(view.read_with(cx, |w, _| w.host_collapsed(1)));
+    let label = cx.debug_bounds("library-host-fold-1").unwrap();
+    cx.simulate_click(label.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("library-vm-nas-vm").is_some(), "open again");
+}
+
+#[gpui::test]
+fn rows_keep_their_height_in_a_short_window(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx, "short");
+    view.update(cx, |w, cx| {
+        w.add_host("qemu+ssh://will@nas/system", true, cx)
+    });
+    wait_connected(&view, cx);
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(140.)));
+    cx.run_until_parked();
+    let row = cx.debug_bounds("library-vm-nas-vm").expect("drawn");
+    assert_eq!(row.size.height, gpui::px(30.), "not squashed");
+}

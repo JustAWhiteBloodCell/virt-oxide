@@ -741,6 +741,7 @@ impl SettingsDialog {
         div().flex().child(
             button(&self.theme, "Remove")
                 .id("device-remove")
+                .active(|s| s.opacity(0.75))
                 .debug_selector(|| "device-remove".into())
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.remove_device(cx))),
         )
@@ -803,6 +804,7 @@ impl SettingsDialog {
                     .child(
                         button(&self.theme, "Browse…")
                             .id("cd-browse")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "cd-browse".into())
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(SettingsEvent::BrowseIso)
@@ -811,6 +813,7 @@ impl SettingsDialog {
                     .child(
                         button(&self.theme, "Eject")
                             .id("cd-eject")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "cd-eject".into())
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.set_media(None, cx);
@@ -1111,6 +1114,7 @@ impl SettingsDialog {
             let sel = id.clone();
             button(&t, glyph)
                 .id(SharedString::from(id))
+                .active(|s| s.opacity(0.75))
                 .debug_selector(move || sel.clone())
                 .w(px(32.))
                 .px(px(0.))
@@ -1592,6 +1596,7 @@ impl SettingsDialog {
                     .child(
                         button(&t, "Remove")
                             .id(SharedString::from(id))
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(move || sel.clone())
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.edited.remove_shared_folder(&tag);
@@ -2341,6 +2346,7 @@ impl Render for SettingsDialog {
                             .child(
                                 button(&t, if self.help { "Hide help" } else { "Help" })
                                     .id("settings-help")
+                                    .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "settings-help".into())
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.help = !this.help;
@@ -2351,6 +2357,7 @@ impl Render for SettingsDialog {
                             .child(
                                 button(&t, "Cancel")
                                     .id("settings-cancel")
+                                    .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "settings-cancel".into())
                                     .on_click(
                                         cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx)),
@@ -2359,6 +2366,7 @@ impl Render for SettingsDialog {
                             .child(
                                 primary_button(&t, "OK")
                                     .id("settings-ok")
+                                    .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "settings-ok".into())
                                     .on_click(
                                         cx.listener(|this, _: &ClickEvent, _, cx| this.ok(cx)),

@@ -552,6 +552,7 @@ impl StorageManager {
                 let on = self.tool == Some(tool);
                 button(&t, label)
                     .id(id)
+                    .active(|s| s.opacity(0.75))
                     .debug_selector(move || id.to_owned())
                     .cursor_pointer()
                     .when(off, |d| d.text_color(t.off))
@@ -745,6 +746,7 @@ impl StorageManager {
                     .child(
                         primary_button(&t, go_label)
                             .id("sto-go")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "sto-go".into())
                             .min_w(px(84.))
                             .when(!can_go, |d| d.opacity(0.5))
@@ -754,6 +756,7 @@ impl StorageManager {
                     .child(
                         button(&t, "Cancel")
                             .id("sto-cancel")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "sto-cancel".into())
                             .w(px(84.))
                             .cursor_pointer()
@@ -864,6 +867,7 @@ impl Render for StorageManager {
                     .child(
                         button(&t, "Close")
                             .id("sto-close")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "sto-close".into())
                             .w(px(84.))
                             .cursor_pointer()

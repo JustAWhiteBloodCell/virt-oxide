@@ -1103,6 +1103,7 @@ impl NetworkEditor {
                     .child(
                         button(&t, "Reserve")
                             .id("net-reserve")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "net-reserve".into())
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1210,6 +1211,7 @@ impl Render for NetworkEditor {
                             .child(
                                 button(&t, "Add Network")
                                     .id("net-add")
+                                    .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "net-add".into())
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1219,6 +1221,7 @@ impl Render for NetworkEditor {
                             .child(
                                 button(&t, "Remove Network")
                                     .id("net-remove")
+                                    .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "net-remove".into())
                                     .cursor_pointer()
                                     .when(self.selected.is_none(), |d| d.text_color(t.off))
@@ -1267,6 +1270,7 @@ impl Render for NetworkEditor {
                     .child(
                         primary_button(&t, "OK")
                             .id("net-ok")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "net-ok".into())
                             .w(px(84.))
                             .when(!can_ok, |d| d.opacity(0.5))
@@ -1278,6 +1282,7 @@ impl Render for NetworkEditor {
                     .child(
                         button(&t, "Cancel")
                             .id("net-cancel")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "net-cancel".into())
                             .w(px(84.))
                             .cursor_pointer()
@@ -1286,6 +1291,7 @@ impl Render for NetworkEditor {
                     .child(
                         button(&t, "Apply")
                             .id("net-apply")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "net-apply".into())
                             .w(px(84.))
                             .when(!can_ok, |d| d.text_color(t.off))

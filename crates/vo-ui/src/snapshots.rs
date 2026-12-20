@@ -680,6 +680,7 @@ impl SnapshotManager {
                     .child(
                         primary_button(&t, "Take Snapshot")
                             .id("snap-take-confirm")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "snap-take-confirm".into())
                             .flex_1()
                             .cursor_pointer()
@@ -690,6 +691,7 @@ impl SnapshotManager {
                     .child(
                         button(&t, "Cancel")
                             .id("snap-cancel")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "snap-cancel".into())
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
@@ -728,6 +730,7 @@ impl SnapshotManager {
                     .child(
                         primary_button(&t, ok)
                             .id("snap-confirm")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "snap-confirm".into())
                             .flex_1()
                             .cursor_pointer()
@@ -736,6 +739,7 @@ impl SnapshotManager {
                     .child(
                         button(&t, "Cancel")
                             .id("snap-cancel")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "snap-cancel".into())
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
@@ -810,7 +814,10 @@ fn action(
             .text_color(t.off)
             .cursor_default(),
     };
-    b.id(id).debug_selector(move || id.to_owned()).w_full()
+    b.id(id)
+        .debug_selector(move || id.to_owned())
+        .w_full()
+        .when(enabled, |d| d.active(|s| s.opacity(0.75)))
 }
 
 impl Render for SnapshotManager {
@@ -890,6 +897,7 @@ impl Render for SnapshotManager {
                     .child(
                         button(&t, "Close")
                             .id("snap-close")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "snap-close".into())
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close(cx))),

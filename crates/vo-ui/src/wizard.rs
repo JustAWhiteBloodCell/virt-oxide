@@ -1002,6 +1002,7 @@ impl NewVmWizard {
                             d.child(
                                 button(&t, "Browse…")
                                     .id("iso-browse")
+                                    .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "iso-browse".into())
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                         let kind = match this.source {
@@ -1189,6 +1190,7 @@ impl NewVmWizard {
                            cx: &mut Context<Self>| {
             button(&t, glyph)
                 .id(id)
+                .active(|s| s.opacity(0.75))
                 .debug_selector(move || id.to_owned())
                 .w(px(32.))
                 .px(px(0.))
@@ -1737,6 +1739,7 @@ impl Render for NewVmWizard {
                             .child(
                                 button(&t, if self.help { "Hide help" } else { "Help" })
                                     .id("wizard-help")
+                                    .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "wizard-help".into())
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.help = !this.help;
@@ -1758,6 +1761,7 @@ impl Render for NewVmWizard {
                                 d.child(
                                     button(&t, "Back")
                                         .id("wizard-back")
+                                        .active(|s| s.opacity(0.75))
                                         .debug_selector(|| "wizard-back".into())
                                         .on_click(
                                             cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1769,6 +1773,7 @@ impl Render for NewVmWizard {
                             .child(if last {
                                 primary_button(&t, "Finish")
                                     .id("wizard-finish")
+                                    .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "wizard-finish".into())
                                     .on_click(
                                         cx.listener(|this, _: &ClickEvent, _, cx| this.finish(cx)),
@@ -1776,6 +1781,7 @@ impl Render for NewVmWizard {
                             } else {
                                 primary_button(&t, "Next")
                                     .id("wizard-next")
+                                    .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "wizard-next".into())
                                     .on_click(
                                         cx.listener(|this, _: &ClickEvent, _, cx| this.next(cx)),
@@ -1784,6 +1790,7 @@ impl Render for NewVmWizard {
                             .child(
                                 button(&t, "Cancel")
                                     .id("wizard-cancel")
+                                    .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "wizard-cancel".into())
                                     .on_click(
                                         cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx)),

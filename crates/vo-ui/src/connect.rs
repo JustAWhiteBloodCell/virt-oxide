@@ -456,6 +456,7 @@ impl Render for ConnectDialog {
                     .child(
                         button(&t, "Test connection")
                             .id("connect-test")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "connect-test".into())
                             .when(!valid, |d| d.opacity(0.5))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.test(cx))),
@@ -464,12 +465,14 @@ impl Render for ConnectDialog {
                     .child(
                         button(&t, "Cancel")
                             .id("connect-cancel")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "connect-cancel".into())
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ConnectEvent::Close))),
                     )
                     .child(
                         primary_button(&t, "Connect")
                             .id("connect-ok")
+                            .active(|s| s.opacity(0.75))
                             .debug_selector(|| "connect-ok".into())
                             .when(!valid, |d| d.opacity(0.5))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.connect(cx))),
