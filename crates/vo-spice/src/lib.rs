@@ -354,7 +354,8 @@ fn run_main(sockets: Sockets, options: Options, shared: &Arc<Shared>) -> Result<
     };
     timer.set_read_timeout(None)?;
     let session = init.session_id;
-    if init.supported_mouse_modes & MOUSE_MODE_CLIENT != 0 {
+    let mut asked_client = init.supported_mouse_modes & MOUSE_MODE_CLIENT != 0;
+    if asked_client {
         ch.send(
             main_client::MOUSE_MODE_REQUEST,
             &MOUSE_MODE_CLIENT.to_le_bytes(),
@@ -399,7 +400,20 @@ fn run_main(sockets: Sockets, options: Options, shared: &Arc<Shared>) -> Result<
     loop {
         let (kind, body) = ch.next()?;
         if kind == main_server::MOUSE_MODE && body.len() >= 4 {
+            let supported = u16::from_le_bytes([body[0], body[1]]);
             let current = u16::from_le_bytes([body[2], body[3]]);
+            // Client mode turns up later when the guest has no tablet and
+            // spice-vdagent starts: take it, as at connect. Server mode
+            // sends relative motion that the guest accelerates, so the
+            // pointer drifts. Ask once per offer, in case it's refused.
+            let offers_client = u32::from(supported) & MOUSE_MODE_CLIENT != 0;
+            if offers_client && u32::from(current) != MOUSE_MODE_CLIENT && !asked_client {
+                ch.send(
+                    main_client::MOUSE_MODE_REQUEST,
+                    &MOUSE_MODE_CLIENT.to_le_bytes(),
+                )?;
+            }
+            asked_client = offers_client;
             shared
                 .client_mouse
                 .store(u32::from(current) == MOUSE_MODE_CLIENT, Ordering::SeqCst);

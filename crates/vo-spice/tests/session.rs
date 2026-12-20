@@ -342,3 +342,36 @@ fn a_long_paste_is_split_into_agent_sized_chunks() {
     let got = wait_log(&log, |i| matches!(i, Input::AgentClipboard(_)));
     assert_eq!(got, Input::AgentClipboard(long));
 }
+
+#[test]
+fn client_mouse_mode_is_taken_when_the_agent_offers_it_later() {
+    // No USB tablet: QEMU offers client mode only once spice-vdagent runs.
+    // Staying in server mode sends relative motion that the guest
+    // accelerates, so the pointer drifts further the more it moves.
+    let mut fake = FakeSpice::new(64, 48);
+    fake.agent = true;
+    fake.agent_connects_later = true;
+    let log = fake.input_log();
+    let (s, rx) = start(fake);
+    settled(&s, &rx);
+    let end = Instant::now() + WAIT;
+    while !log.lock().unwrap().contains(&Input::MouseModeRequest(2)) {
+        assert!(
+            Instant::now() < end,
+            "never asked for client mode: {:?}",
+            log.lock().unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    s.pointer(0, 40, 30);
+    let want = Input::Position {
+        x: 40,
+        y: 30,
+        buttons: 0,
+    };
+    while !log.lock().unwrap().contains(&want) {
+        assert!(Instant::now() < end, "got {:?}", log.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

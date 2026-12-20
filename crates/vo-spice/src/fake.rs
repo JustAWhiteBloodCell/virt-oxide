@@ -65,6 +65,9 @@ pub struct FakeSpice {
     pub agent: bool,
     /// Text the guest copies once the agent is up.
     pub guest_clipboard: Option<String>,
+    /// As QEMU with no USB tablet: only server mouse mode at first, then
+    /// spice-vdagent starts in the guest and client mode becomes possible.
+    pub agent_connects_later: bool,
     log: Arc<Mutex<Vec<Input>>>,
 }
 
@@ -77,6 +80,7 @@ impl FakeSpice {
             mouse_modes: 3,
             agent: false,
             guest_clipboard: None,
+            agent_connects_later: false,
             log: Arc::default(),
         }
     }
@@ -95,9 +99,10 @@ impl FakeSpice {
         let log = self.log.clone();
         let modes = self.mouse_modes;
         let agent = self.agent.then(|| self.guest_clipboard.clone());
+        let late = self.agent_connects_later;
         let main_log = log.clone();
         thread::spawn(move || {
-            let _ = serve_main(main_s, modes, agent, &main_log);
+            let _ = serve_main(main_s, modes, agent, late, &main_log);
         });
         let (w, h, bg) = (self.width, self.height, self.background);
         thread::spawn(move || {
@@ -180,6 +185,7 @@ fn serve_main(
     s: UnixStream,
     modes: u32,
     agent: Option<Option<String>>,
+    late: bool,
     log: &Mutex<Vec<Input>>,
 ) -> std::io::Result<()> {
     use shakenfist_spice_protocol::constants::vd_agent as va;
@@ -196,15 +202,26 @@ fn serve_main(
     MainInit {
         session_id: 42,
         display_channels_hint: 1,
-        supported_mouse_modes: modes,
+        supported_mouse_modes: if late { 1 } else { modes },
         current_mouse_mode: 1,
-        agent_connected: u32::from(agent),
-        agent_tokens: if agent { 10 } else { 0 },
+        agent_connected: u32::from(agent && !late),
+        agent_tokens: if agent && !late { 10 } else { 0 },
         multi_media_time: 0,
         ram_hint: 0,
     }
     .write(&mut init);
     send(&s, main_server::INIT, &init)?;
+    if late {
+        // The agent comes up: tokens for it, and client mode on offer.
+        send(
+            &s,
+            main_server::AGENT_CONNECTED_TOKENS,
+            &10u32.to_le_bytes(),
+        )?;
+        let mut m = (modes as u16).to_le_bytes().to_vec();
+        m.extend_from_slice(&1u16.to_le_bytes());
+        send(&s, main_server::MOUSE_MODE, &m)?;
+    }
     loop {
         let (kind, body) = read_msg(&s)?;
         if kind == main_client::MOUSE_MODE_REQUEST && body.len() >= 4 {
