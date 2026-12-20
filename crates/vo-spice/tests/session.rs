@@ -248,8 +248,11 @@ fn a_guest_agent_is_started_and_told_the_screen_layout() {
             Input::AgentMonitors(m) => Some(m.clone()),
             _ => None,
         });
-        if started && caps && monitors.is_some() {
-            assert_eq!(monitors.unwrap(), vec![(64, 48, 0, 0)]);
+        if started
+            && caps
+            && let Some(monitors) = monitors
+        {
+            assert_eq!(monitors, vec![(64, 48, 0, 0)]);
             // Start comes before any agent data.
             let start = got.iter().position(|i| matches!(i, Input::AgentStart));
             let data = got.iter().position(|i| matches!(i, Input::AgentCaps));
