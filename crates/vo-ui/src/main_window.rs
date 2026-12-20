@@ -186,6 +186,8 @@ pub struct MainWindow {
     browser: Option<(usize, Entity<VolumeBrowser>, Subscription)>,
     /// Where a library VM was right-clicked: its VM menu shows there.
     context_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// Where the USB menu (the host's devices for the open VM) shows.
+    usb_menu: Option<gpui::Point<gpui::Pixels>>,
     prefs: Option<vo_core::prefs::Prefs>,
     /// Where each VM's saved definitions are kept, shared with the host
     /// workers; `None` keeps no history.
@@ -250,6 +252,7 @@ impl MainWindow {
             cloning: Vec::new(),
             renaming: Vec::new(),
             context_menu: None,
+            usb_menu: None,
             browser: None,
             library_open: true,
             toolbar_labels: false,
@@ -2143,6 +2146,100 @@ impl MainWindow {
 
     /// A menu's items in a dropdown: under its title in the bar, or (with
     /// `at_pointer`) where a library VM was right-clicked.
+    /// The host's USB devices, ticked where the open VM has them.
+    fn usb_dropdown(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let i = self.active?;
+        let tab = &self.tabs[i];
+        let TabConfig::Loaded(domain) = &tab.config else {
+            return None;
+        };
+        let (host, name) = (tab.host, tab.name.clone());
+        let passed = domain.usb_hostdevs();
+        let mut rows: Vec<(u16, u16, String)> = self.resources[host]
+            .as_ref()
+            .map(|r| {
+                r.usb
+                    .iter()
+                    .map(|d| (d.vendor_id, d.product_id, d.label()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for &(v, p) in &passed {
+            if !rows.iter().any(|r| (r.0, r.1) == (v, p)) {
+                rows.push((v, p, format!("USB device {v:04x}:{p:04x} (unplugged)")));
+            }
+        }
+        let t = self.theme;
+        Some(
+            div()
+                .min_w(px(300.))
+                .py(px(4.))
+                .bg(t.panel)
+                .border_1()
+                .border_color(t.border)
+                .rounded(px(6.))
+                .shadow_lg()
+                .text_color(t.text)
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                    this.usb_menu = None;
+                    cx.notify();
+                }))
+                .when(rows.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .px(px(12.))
+                            .py(px(6.))
+                            .text_color(t.text_muted)
+                            .child("No USB devices on this host"),
+                    )
+                })
+                .children(rows.into_iter().map(|(v, p, label)| {
+                    let id = format!("usb-item-{v:04x}-{p:04x}");
+                    let on = passed.contains(&(v, p));
+                    let name = name.clone();
+                    div()
+                        .id(SharedString::from(id.clone()))
+                        .debug_selector(move || id.clone())
+                        .mx(px(4.))
+                        .px(px(8.))
+                        .h(px(28.))
+                        .rounded(px(4.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .hover(|d| d.bg(t.selection))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.usb_menu = None;
+                            this.notice = None;
+                            this.send(
+                                host,
+                                HostCommand::SetUsb {
+                                    name: name.clone(),
+                                    vendor: v,
+                                    product: p,
+                                    on: !on,
+                                },
+                            );
+                            cx.notify();
+                        }))
+                        .child(div().w(px(14.)).text_color(t.accent).child(if on {
+                            "✓"
+                        } else {
+                            ""
+                        }))
+                        .child(div().flex_1().child(label))
+                        .child(
+                            div()
+                                .text_color(t.text_muted)
+                                .text_xs()
+                                .child(format!("{v:04x}:{p:04x}")),
+                        )
+                })),
+        )
+    }
+
     fn menu_dropdown(
         &self,
         m: vo_core::menu::Menu,
@@ -2330,6 +2427,20 @@ impl MainWindow {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.open_snapshots(false, window, cx)
             }));
+        let loaded = self
+            .active
+            .is_some_and(|i| matches!(self.tabs[i].config, TabConfig::Loaded(_)));
+        let usb = self
+            .tool_button("tool-usb", Icon::Usb, "USB devices", None, loaded, None, cx)
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    if loaded {
+                        this.usb_menu = Some(ev.position);
+                        cx.notify();
+                    }
+                }),
+            );
         // Console and Summary are the two views of a running VM's tab.
         let running = self.active.is_some()
             && matches!(state, Some(PowerState::Running | PowerState::Paused));
@@ -2405,6 +2516,7 @@ impl MainWindow {
             .child(sep())
             .child(snapshot)
             .child(manager)
+            .child(usb)
             .when(view_toggle.is_some(), |d| d.child(sep()))
             .children(view_toggle)
             .children(console_tools.into_iter().flatten())
@@ -3341,6 +3453,14 @@ impl Render for MainWindow {
                     )
                 }
             })
+            .children(self.usb_menu.and_then(|at| {
+                Some(gpui::deferred(
+                    gpui::anchored()
+                        .position(at)
+                        .snap_to_window()
+                        .child(self.usb_dropdown(cx)?),
+                ))
+            }))
             .children(self.context_menu.and_then(|at| {
                 let vm = vo_core::menu::menus(&self.menu_context())
                     .into_iter()

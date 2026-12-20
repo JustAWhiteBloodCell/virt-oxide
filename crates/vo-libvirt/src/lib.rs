@@ -612,6 +612,17 @@ pub trait Hypervisor: Send {
     fn stats(&self, _name: &str) -> Result<DomainStats> {
         Err(unsupported("read usage counters"))
     }
+    /// Plugs host USB device `vendor:product` into the VM, or unplugs it:
+    /// now if it runs, and in its definition.
+    fn set_usb_hostdev(
+        &mut self,
+        _name: &str,
+        _vendor: u16,
+        _product: u16,
+        _on: bool,
+    ) -> Result<()> {
+        Err(unsupported("plug in USB devices"))
+    }
     /// Starts the VM when the host boots, or stops doing so.
     fn set_autostart(&mut self, _name: &str, _on: bool) -> Result<()> {
         Err(HypervisorError::Libvirt(
@@ -1121,6 +1132,19 @@ impl Hypervisor for FakeHypervisor {
             net_rx: tick * (192 << 10),
             net_tx: tick * (64 << 10),
         })
+    }
+
+    fn set_usb_hostdev(&mut self, name: &str, vendor: u16, product: u16, on: bool) -> Result<()> {
+        let mut d = Domain::parse(&self.domain_xml(name)?)
+            .map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+        if on {
+            d.add_usb_hostdev(vendor, product);
+        } else {
+            d.remove_usb_hostdev(vendor, product);
+        }
+        let entry = self.domains.get_mut(name).expect("read above");
+        entry.0 = d.to_xml();
+        Ok(())
     }
 
     fn set_autostart(&mut self, name: &str, on: bool) -> Result<()> {

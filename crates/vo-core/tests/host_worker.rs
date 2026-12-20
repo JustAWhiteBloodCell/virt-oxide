@@ -1389,3 +1389,37 @@ fn a_running_vm_reports_its_usage_counters() {
         }
     );
 }
+
+#[test]
+fn a_usb_device_plugs_into_a_running_vm_and_its_definition() {
+    let (w, rx) = spawn(fake());
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::SetUsb {
+        name: "win11-dev".into(),
+        vendor: 0x046d,
+        product: 0xc52b,
+        on: true,
+    });
+    let HostEvent::Xml { name, xml } = next(&rx) else {
+        panic!("expected the new definition")
+    };
+    assert_eq!(name, "win11-dev");
+    let d = vo_model::Domain::parse(&xml).unwrap();
+    assert_eq!(d.usb_hostdevs(), [(0x046d, 0xc52b)]);
+    w.send(HostCommand::SetUsb {
+        name: "win11-dev".into(),
+        vendor: 0x046d,
+        product: 0xc52b,
+        on: false,
+    });
+    let HostEvent::Xml { xml, .. } = next(&rx) else {
+        panic!("expected the new definition")
+    };
+    assert!(
+        vo_model::Domain::parse(&xml)
+            .unwrap()
+            .usb_hostdevs()
+            .is_empty()
+    );
+}

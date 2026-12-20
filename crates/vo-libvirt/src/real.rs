@@ -257,6 +257,23 @@ impl Hypervisor for LibvirtHypervisor {
         Ok(s)
     }
 
+    fn set_usb_hostdev(&mut self, name: &str, vendor: u16, product: u16, on: bool) -> Result<()> {
+        let d = self.lookup(name)?;
+        let xml = format!(
+            "<hostdev mode='subsystem' type='usb' managed='yes'><source>\
+             <vendor id='0x{vendor:04x}'/><product id='0x{product:04x}'/></source></hostdev>"
+        );
+        let mut flags = virt::sys::VIR_DOMAIN_AFFECT_CONFIG;
+        if d.is_active().map_err(lv)? {
+            flags |= virt::sys::VIR_DOMAIN_AFFECT_LIVE;
+        }
+        if on {
+            d.attach_device_flags(&xml, flags).map_err(lv)
+        } else {
+            d.detach_device_flags(&xml, flags).map_err(lv)
+        }
+    }
+
     fn set_autostart(&mut self, name: &str, on: bool) -> Result<()> {
         self.lookup(name)?.set_autostart(on).map(|_| ()).map_err(lv)
     }

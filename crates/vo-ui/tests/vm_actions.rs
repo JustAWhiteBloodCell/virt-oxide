@@ -449,3 +449,53 @@ fn main_window_usage_graphs() {
     });
     vo_snap::assert_snapshot!("main_window_usage_graphs", image);
 }
+
+#[gpui::test]
+fn the_usb_button_plugs_host_devices_into_the_open_vm(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Resources(fixtures::local_resources()), cx);
+        w.open_vm("win11-dev", fixtures::WIN11_XML, cx);
+    });
+    cx.run_until_parked();
+    sent.0.borrow_mut().clear();
+    click(cx, "tool-usb");
+    assert!(cx.debug_bounds("usb-item-1050-0407").is_some());
+    click(cx, "usb-item-046d-c52b");
+    assert_eq!(
+        *sent.0.borrow(),
+        vec![HostCommand::SetUsb {
+            name: "win11-dev".into(),
+            vendor: 0x046d,
+            product: 0xc52b,
+            on: true,
+        }]
+    );
+    assert!(cx.debug_bounds("usb-item-046d-c52b").is_none(), "closed");
+    // Once plugged in (the host sends the new definition), it's ticked and
+    // a click unplugs it.
+    let mut d = vo_model::Domain::parse(fixtures::WIN11_XML).unwrap();
+    d.add_usb_hostdev(0x046d, 0xc52b);
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Xml {
+                name: "win11-dev".into(),
+                xml: d.to_xml(),
+            },
+            cx,
+        )
+    });
+    sent.0.borrow_mut().clear();
+    click(cx, "tool-usb");
+    click(cx, "usb-item-046d-c52b");
+    assert_eq!(
+        *sent.0.borrow(),
+        vec![HostCommand::SetUsb {
+            name: "win11-dev".into(),
+            vendor: 0x046d,
+            product: 0xc52b,
+            on: false,
+        }]
+    );
+}

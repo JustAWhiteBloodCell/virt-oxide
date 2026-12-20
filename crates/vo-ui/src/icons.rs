@@ -26,6 +26,7 @@ pub enum Icon {
     SidebarClose,
     SidebarOpen,
     PopOut,
+    Usb,
     Dock,
 }
 
@@ -55,6 +56,7 @@ impl Icon {
             Self::SidebarClose => icon!("panel-left-close.svg"),
             Self::SidebarOpen => icon!("panel-left-open.svg"),
             Self::PopOut => icon!("square-arrow-out-up-right.svg"),
+            Self::Usb => icon!("usb.svg"),
             Self::Dock => icon!("app-window.svg"),
         }
     }

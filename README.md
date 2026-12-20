@@ -65,7 +65,8 @@ Host** (also on the Summary page) sets libvirt's autostart.
 VM Settings has a **USB devices** page that lists what's plugged into the
 host. Tick a device to pass it through. It's matched by vendor and product,
 so it follows the device to any port. The change takes effect at the next
-power on.
+power on. To plug a device into a running VM right away (and keep it in
+its definition), use the USB button in the toolbar.
 
 A running VM's Summary page graphs its CPU, memory, disk and network use
 over the last minute, read from libvirt every second. Memory shows what the

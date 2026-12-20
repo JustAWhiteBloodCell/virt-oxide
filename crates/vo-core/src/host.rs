@@ -57,6 +57,14 @@ pub enum HostCommand {
         name: String,
         new_name: String,
     },
+    /// Plug a host USB device into the VM or unplug it, live if it runs;
+    /// answered by [`HostEvent::Xml`] with the new definition.
+    SetUsb {
+        name: String,
+        vendor: u16,
+        product: u16,
+        on: bool,
+    },
     /// Start the VM when the host boots, or not.
     SetAutostart {
         name: String,
@@ -198,7 +206,8 @@ impl HostCommand {
             | Self::Delete { name: n, .. }
             | Self::Rename { name: n, .. }
             | Self::SetAutostart { name: n, .. }
-            | Self::Clone { name: n, .. } => Some(n.clone()),
+            | Self::Clone { name: n, .. }
+            | Self::SetUsb { name: n, .. } => Some(n.clone()),
         }
     }
 
@@ -235,6 +244,8 @@ impl HostCommand {
             Self::Rename { .. } => "rename",
             Self::SetAutostart { .. } => "change autostart of",
             Self::Clone { .. } => "clone",
+            Self::SetUsb { on: true, .. } => "plug a USB device into",
+            Self::SetUsb { on: false, .. } => "unplug a USB device from",
             Self::Define { .. } => "save the settings of",
             Self::FetchSnapshots(_) => "list the snapshots of",
             Self::TakeSnapshot { .. } => "take a snapshot of",
@@ -532,6 +543,20 @@ where
             }),
             HostCommand::SetAutostart { name, on } => hv.set_autostart(name, *on),
             HostCommand::Clone { name, new_name } => clone_vm(hv.as_mut(), name, new_name),
+            HostCommand::SetUsb {
+                name,
+                vendor,
+                product,
+                on,
+            } => hv
+                .set_usb_hostdev(name, *vendor, *product, *on)
+                .and_then(|()| hv.domain_xml(name))
+                .map(|xml| {
+                    (self.emit)(HostEvent::Xml {
+                        name: name.clone(),
+                        xml,
+                    })
+                }),
             HostCommand::Resume(n) => hv.resume(n),
             HostCommand::FetchCaps => {
                 let caps = hv
@@ -714,6 +739,7 @@ where
                 | HostCommand::FetchResources
                 | HostCommand::Screenshot(_)
                 | HostCommand::FetchStats(_)
+                | HostCommand::SetUsb { .. }
                 | HostCommand::OpenConsole(_)
                 | HostCommand::FetchSnapshots(_)
                 | HostCommand::FetchNetworks
