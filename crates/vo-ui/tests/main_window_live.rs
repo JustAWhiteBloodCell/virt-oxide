@@ -736,3 +736,63 @@ fn bhyve_hosts_have_no_pause_or_snapshots(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-e");
     assert_eq!(sent.take(), vec![HostCommand::Shutdown("win11-dev".into())]);
 }
+
+#[gpui::test]
+fn a_long_error_opens_in_full_and_copies(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx);
+    let error = format!(
+        "internal error: process exited while connecting to monitor: {} Could not open '/home/aaron/Downloads/iso/archlinux.iso': Permission denied",
+        "-blockdev {\"driver\":\"file\"} ".repeat(8)
+    );
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Failed {
+                name: "arch-gpu".into(),
+                action: "power on",
+                error: error.clone(),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("notice-panel").is_none());
+    let b = cx.debug_bounds("notice-details").expect("Details button");
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("notice-panel").is_some());
+    let b = cx.debug_bounds("notice-copy").unwrap();
+    cx.simulate_click(b.center(), Modifiers::none());
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(copied.ends_with("Permission denied"), "{copied}");
+    assert!(copied.contains("Could not power on arch-gpu"), "{copied}");
+    let b = cx.debug_bounds("notice-dismiss").unwrap();
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("notice-panel").is_none());
+    assert_eq!(
+        view.read_with(cx, |w, _| w.notice().map(str::to_owned)),
+        None
+    );
+}
+
+#[test]
+fn main_window_error_details() {
+    let mut s = snap();
+    let image = s.render_view(size(px(1280.), px(800.)), |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("arch-gpu", fixtures::ARCH_GPU_XML, cx);
+        w.apply(
+            0,
+            HostEvent::Failed {
+                name: "arch-gpu".into(),
+                action: "power on",
+                error: "internal error: process exited while connecting to monitor: 2026-12-20T16:30:54.444005Z qemu-system-x86_64: -blockdev {\"driver\":\"file\",\"filename\":\"/home/will/Downloads/iso/archlinux-2026.12.01-x86_64.iso\",\"node-name\":\"libvirt-1-storage\",\"read-only\":true}: Could not open '/home/will/Downloads/iso/archlinux-2026.12.01-x86_64.iso': Permission denied".into(),
+            },
+            cx,
+        );
+        w.show_notice_details(cx);
+        w
+    });
+    assert_snapshot!("main_window_error_details", image);
+}

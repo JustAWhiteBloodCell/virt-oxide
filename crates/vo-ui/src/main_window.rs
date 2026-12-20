@@ -239,6 +239,8 @@ pub struct MainWindow {
     active: Option<usize>,
     /// Last error from a host, shown in the status bar until the next action.
     notice: Option<String>,
+    /// The notice's whole text is showing.
+    notice_open: bool,
     focus: FocusHandle,
 }
 
@@ -294,6 +296,7 @@ impl MainWindow {
             tabs: Vec::new(),
             active: None,
             notice: None,
+            notice_open: false,
             focus: cx.focus_handle(),
         }
     }
@@ -2066,6 +2069,12 @@ impl MainWindow {
         self.screens.contains_key(&(host, name.to_owned()))
     }
 
+    /// Shows the notice's whole text, as its Details button does.
+    pub fn show_notice_details(&mut self, cx: &mut Context<Self>) {
+        self.notice_open = true;
+        cx.notify();
+    }
+
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
@@ -3458,7 +3467,7 @@ impl MainWindow {
         })
     }
 
-    fn status_bar(&self, cx: &gpui::App) -> impl IntoElement {
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         let count = |st: HostStatus| self.hosts.iter().filter(|h| h.status == st).count();
         let connected = count(HostStatus::Connected);
@@ -3497,6 +3506,93 @@ impl MainWindow {
                     .truncate()
                     .child(n.replace('\n', " "))
             }))
+            .when(self.notice.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("notice-details")
+                        .debug_selector(|| "notice-details".into())
+                        .flex_none()
+                        .px(px(8.))
+                        .rounded(px(4.))
+                        .text_color(t.text_body)
+                        .hover(|d| d.bg(t.border))
+                        .child(if self.notice_open { "Hide" } else { "Details" })
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.notice_open = !this.notice_open;
+                            cx.notify();
+                        })),
+                )
+            })
+    }
+
+    /// The whole of the status bar's message, over the window's corner,
+    /// to read and copy.
+    fn notice_panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let text = self.notice.clone().filter(|_| self.notice_open)?;
+        let t = self.theme;
+        let copy = text.clone();
+        let small = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .px(px(10.))
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .rounded(px(5.))
+                .border_1()
+                .border_color(t.border_strong)
+                .hover(|d| d.bg(t.border))
+                .child(label)
+        };
+        Some(
+            div()
+                .debug_selector(|| "notice-panel".into())
+                .absolute()
+                .bottom(px(36.))
+                .right(px(16.))
+                .w(px(680.))
+                .max_h(px(360.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .p(px(14.))
+                .rounded(px(8.))
+                .bg(t.panel)
+                .border_1()
+                .border_color(t.border_strong)
+                .shadow_lg()
+                .occlude()
+                .child(
+                    div()
+                        .id("notice-text")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .font_family(crate::theme::MONO_FONT)
+                        .text_size(text_xs())
+                        .line_height(px(17.))
+                        .text_color(t.text)
+                        .child(text),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .text_size(text_xs())
+                        .child(small("notice-copy", "Copy").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()))
+                        }))
+                        .child(small("notice-dismiss", "Dismiss").on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.notice = None;
+                                this.notice_open = false;
+                                cx.notify();
+                            },
+                        ))),
+                ),
+        )
     }
 }
 
@@ -3685,6 +3781,7 @@ impl Render for MainWindow {
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .child(self.tab_strip(cx))
@@ -3713,6 +3810,7 @@ impl Render for MainWindow {
                         .child(self.menu_dropdown(vm, true, cx)),
                 ))
             }))
+            .children(self.notice_panel(cx))
             .children(self.modal())
             .children(self.browser.as_ref().map(|(_, b, _)| {
                 div()
