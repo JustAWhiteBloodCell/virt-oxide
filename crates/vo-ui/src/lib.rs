@@ -4,6 +4,7 @@
 pub mod assets;
 pub mod connect;
 pub mod console;
+pub mod desktop_entry;
 pub mod fixtures;
 pub mod icons;
 pub mod main_window;

@@ -132,6 +132,8 @@ fn build(mode: Mode, cx: &mut gpui::Context<MainWindow>) -> MainWindow {
 }
 
 fn main() {
+    // Outside a package, give the desktop our icon to show.
+    let _ = vo_ui::desktop_entry::install_for_user_here();
     if std::env::args()
         .skip(1)
         .any(|a| a == "--version" || a == "-V")

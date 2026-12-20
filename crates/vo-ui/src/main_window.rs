@@ -2477,8 +2477,12 @@ impl MainWindow {
             .child(
                 div()
                     .mr(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(t.text)
+                    .child(icons::icon(Icon::Logo, 20., t.text, cx))
                     .child("virt-oxide"),
             )
             .children(menus.into_iter().map(|m| {

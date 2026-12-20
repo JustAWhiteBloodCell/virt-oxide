@@ -30,6 +30,8 @@ pub enum Icon {
     Usb,
     Dock,
     Check,
+    /// The app's own icon, in its own colours.
+    Logo,
 }
 
 impl Icon {
@@ -62,6 +64,10 @@ impl Icon {
             Self::Terminal => icon!("square-terminal.svg"),
             Self::Dock => icon!("app-window.svg"),
             Self::Check => icon!("check.svg"),
+            Self::Logo => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../packaging/io.github.justawhitebloodcell.VirtOxide.svg"
+            )),
         }
     }
 }
