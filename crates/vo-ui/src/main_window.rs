@@ -74,6 +74,9 @@ const LIBRARY_MAX: f32 = 520.;
 const PROJECT_URL: &str = "https://github.com/JustAWhiteBloodCell/virt-oxide";
 
 /// A label as an element id: "Power On" is "power-on".
+/// Settings key for the tabs open at the last close.
+const OPEN_TABS: &str = "open_tabs";
+
 fn slug(label: &str) -> String {
     let mut out = String::new();
     for c in label.chars() {
@@ -253,6 +256,9 @@ pub struct MainWindow {
     collapsed: HashSet<String>,
     /// The tray icon is up, so the window can hide and come back.
     tray: bool,
+    /// Tabs open when virt-oxide last closed, by host URI and VM name,
+    /// reopened as their hosts list the VMs.
+    restore_tabs: Vec<(String, String)>,
     /// Last screenshot of each VM, by (host, name).
     screens: HashMap<(usize, String), Arc<RenderImage>>,
     /// VM tabs shown in windows of their own.
@@ -331,6 +337,7 @@ impl MainWindow {
             removed: HashSet::new(),
             collapsed: HashSet::new(),
             tray: false,
+            restore_tabs: Vec::new(),
             screens: HashMap::new(),
             consoles: HashMap::new(),
             serials: HashMap::new(),
@@ -466,6 +473,13 @@ impl MainWindow {
         self.toolbar_labels = prefs.get("toolbar_labels").as_deref() == Some("true");
         if let Some(open) = prefs.get("library_open") {
             self.library_open = open != "false";
+        }
+        if let Some(t) = prefs.get(OPEN_TABS) {
+            self.restore_tabs = t
+                .split('\t')
+                .filter_map(|e| e.split_once(' '))
+                .map(|(u, n)| (u.to_owned(), n.to_owned()))
+                .collect();
         }
         if let Some(c) = prefs.get("library_collapsed") {
             self.collapsed = c.split_whitespace().map(str::to_owned).collect();
@@ -917,6 +931,28 @@ impl MainWindow {
         self.hosts[host].vms.clear();
         self.hosts[host].status = HostStatus::Offline;
         cx.notify();
+    }
+
+    /// Saves the window's size, place and maximized state whenever they
+    /// change, for the next start.
+    pub fn remember_window_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_bounds(window, |this, window, _| {
+            if let Some(p) = &this.prefs {
+                let now = crate::window_state::encode(&window.window_bounds());
+                if p.get(crate::window_state::KEY).as_deref() != Some(now.as_str()) {
+                    p.set(crate::window_state::KEY, &now);
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The bounds [`Self::remember_window_bounds`] last saved.
+    pub fn saved_window_bounds(&self) -> Option<gpui::WindowBounds> {
+        self.prefs
+            .as_ref()?
+            .get(crate::window_state::KEY)
+            .and_then(|s| crate::window_state::decode(&s))
     }
 
     /// Says whether the desktop shows virt-oxide's tray icon.
@@ -1843,9 +1879,25 @@ impl MainWindow {
         }
         self.full_screen = false;
         let main = cx.entity().downgrade();
-        let bounds = gpui::Bounds::centered(None, gpui::size(px(1024.), px(800.)), cx);
+        // Each VM's window comes back where it was left.
+        let remember = self.prefs.clone().zip(
+            self.uris[host]
+                .as_ref()
+                .map(|u| format!("pop_out {u} {name}")),
+        );
+        let bounds = remember
+            .as_ref()
+            .and_then(|(p, k)| p.get(k))
+            .and_then(|s| crate::window_state::decode(&s))
+            .unwrap_or_else(|| {
+                gpui::WindowBounds::Windowed(gpui::Bounds::centered(
+                    None,
+                    gpui::size(px(1024.), px(800.)),
+                    cx,
+                ))
+            });
         let options = gpui::WindowOptions {
-            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            window_bounds: Some(bounds),
             app_id: Some(crate::APP_ID.into()),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(crate::pop_out::title(name).into()),
@@ -1880,7 +1932,19 @@ impl MainWindow {
                     cx.notify();
                 });
             }
-            cx.new(|cx| PopOutWindow::new(main, host, vm, cx))
+            let view = cx.new(|cx| PopOutWindow::new(main, host, vm, cx));
+            if let Some((prefs, key)) = remember {
+                view.update(cx, |_, cx| {
+                    cx.observe_window_bounds(window, move |_, window, _| {
+                        let now = crate::window_state::encode(&window.window_bounds());
+                        if prefs.get(&key).as_deref() != Some(now.as_str()) {
+                            prefs.set(&key, &now);
+                        }
+                    })
+                    .detach();
+                });
+            }
+            view
         });
         self.opening.insert(key.clone());
         cx.spawn(async move |this, cx| {
@@ -2148,6 +2212,14 @@ impl MainWindow {
         if self.removed.contains(&host) {
             return;
         }
+        let listed = matches!(event, HostEvent::Domains(_));
+        self.apply_event(host, event, cx);
+        if listed && !self.restore_tabs.is_empty() {
+            self.restore_tabs_on(host, cx);
+        }
+    }
+
+    fn apply_event(&mut self, host: usize, event: HostEvent, cx: &mut Context<Self>) {
         let node = &mut self.hosts[host];
         match event {
             HostEvent::Connected => {
@@ -2504,6 +2576,40 @@ impl MainWindow {
             serial: false,
         });
         self.active = Some(self.tabs.len() - 1);
+        self.save_tabs();
+        cx.notify();
+    }
+
+    /// Remembers the open tabs for the next start, as VMware does.
+    fn save_tabs(&self) {
+        let Some(p) = &self.prefs else {
+            return;
+        };
+        let mut open: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(|t| Some(format!("{} {}", self.uris[t.host].as_ref()?, t.name)))
+            .collect();
+        // Tabs still waiting for their host stay remembered.
+        open.extend(self.restore_tabs.iter().map(|(u, n)| format!("{u} {n}")));
+        p.set(OPEN_TABS, &open.join("\t"));
+    }
+
+    /// Reopens remembered tabs whose VMs `host` now lists.
+    fn restore_tabs_on(&mut self, host: usize, cx: &mut Context<Self>) {
+        let Some(uri) = self.uris[host].clone() else {
+            return;
+        };
+        let active = self.active;
+        let (here, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.restore_tabs)
+            .into_iter()
+            .partition(|(u, n)| *u == uri && self.hosts[host].vms.iter().any(|v| &v.name == n));
+        self.restore_tabs = rest;
+        for (_, name) in here {
+            self.request_open(host, &name, cx);
+        }
+        // Restoring doesn't pull the user off the tab they're on.
+        self.active = active;
         cx.notify();
     }
 
@@ -2568,6 +2674,7 @@ impl MainWindow {
         }
         let tab = self.tabs.remove(i);
         let key = (tab.host, tab.name);
+        self.save_tabs();
         self.close_pop_out(&key, cx);
         // Dropping the console view hangs up.
         self.consoles.remove(&key);

@@ -273,3 +273,32 @@ fn pop_out_window() {
     });
     assert_snapshot!("pop_out_window", image);
 }
+
+#[gpui::test]
+fn a_vms_window_comes_back_at_its_last_size(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(vo_ui::bind_keys);
+    let dir = std::env::temp_dir().join(format!("vo-popout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let prefs = vo_core::prefs::Prefs::at(dir.join("settings"));
+    let key = "pop_out qemu:///system win11-dev";
+    prefs.set(key, "windowed 40 50 900 640");
+    let p = prefs.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(Vec::new(), cx);
+        w.set_prefs(p);
+        w.set_connector(std::rc::Rc::new(|_: &str| {
+            Box::new(|| Ok(Box::new(fixtures::local_system()) as Box<dyn Hypervisor>))
+        }));
+        w.add_host("qemu:///system", false, cx);
+        w
+    });
+    open_console(&view, cx);
+    let mut pwin = pop_out(&view, cx);
+    let size_now = pwin.update(|window, _| window.window_bounds().get_bounds().size);
+    assert_eq!(size_now, size(px(900.), px(640.)), "where it was left");
+    pwin.simulate_resize(size(px(1000.), px(700.)));
+    pwin.run_until_parked();
+    let saved = prefs.get(key).unwrap();
+    assert!(saved.ends_with("1000 700"), "{saved}");
+}

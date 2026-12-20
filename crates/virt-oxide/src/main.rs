@@ -165,9 +165,16 @@ fn main() {
             .and_then(|t| vo_ui::theme::Appearance::from_name(&t))
             .unwrap_or_default();
         vo_ui::theme::set_appearance(look, cx);
-        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-        let options = move || WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // Where the window was left last time, else centred.
+        let saved = prefs
+            .as_ref()
+            .and_then(|p| p.get(vo_ui::window_state::KEY))
+            .and_then(|s| vo_ui::window_state::decode(&s));
+        let first = saved.unwrap_or_else(|| {
+            WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(800.)), cx))
+        });
+        let options = move |bounds: WindowBounds| WindowOptions {
+            window_bounds: Some(bounds),
             // Matches the desktop file, so docks show its icon and name.
             app_id: Some(APP_ID.into()),
             titlebar: Some(TitlebarOptions {
@@ -209,7 +216,10 @@ fn main() {
                 let shown = shown.clone();
                 cx.spawn(async move |cx| {
                     let handle = cx.update(|cx| {
-                        cx.open_window(options(), move |window, cx| {
+                        // Reopened from the tray: where it was when hidden.
+                        let bounds = view.read(cx).saved_window_bounds().unwrap_or(first);
+                        cx.open_window(options(bounds), move |window, cx| {
+                            view.update(cx, |w, cx| w.remember_window_bounds(window, cx));
                             let focus = view.read(cx).focus_handle();
                             window.focus(&focus, cx);
                             // With a tray, closing the window keeps the app

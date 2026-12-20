@@ -20,6 +20,7 @@ pub mod theme;
 pub mod vm_dialogs;
 pub mod volume_browser;
 pub mod widgets;
+pub mod window_state;
 pub mod wizard;
 pub mod xml_history;
 

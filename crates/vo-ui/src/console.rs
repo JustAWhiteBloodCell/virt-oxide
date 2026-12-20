@@ -138,6 +138,13 @@ impl ConsoleView {
         }
     }
 
+    /// The host pointer's shape over the console: the plain arrow, as in
+    /// VMware and virt-viewer, never a crosshair. With an absolute pointer
+    /// it is the guest's pointer.
+    pub fn pointer_cursor(&self) -> gpui::CursorStyle {
+        gpui::CursorStyle::Arrow
+    }
+
     /// Takes the keyboard back, releasing anything the guest saw go down.
     pub fn release(&mut self, cx: &mut Context<Self>) {
         if !self.grabbed {
@@ -411,7 +418,7 @@ impl Render for ConsoleView {
             .size_full()
             .min_h_0()
             .bg(gpui::black())
-            .when(self.grabbed, |d| d.cursor(gpui::CursorStyle::Crosshair))
+            .cursor(self.pointer_cursor())
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))

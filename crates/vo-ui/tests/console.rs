@@ -205,6 +205,12 @@ fn pointing_at_the_console_sends_input_without_a_click(cx: &mut TestAppContext) 
     cx.simulate_mouse_move(b.center(), None, Modifiers::none());
     cx.run_until_parked();
     assert!(console.read_with(cx, |c, _| c.grabbed()), "no click needed");
+    // The pointer stays an arrow, not a crosshair (Will: "it shows a
+    // crosshair when I'm clicking the VM despite abs positioning").
+    assert_eq!(
+        console.read_with(cx, |c, _| c.pointer_cursor()),
+        gpui::CursorStyle::Arrow
+    );
     wait_for_input(&h, "win11-dev", |got| {
         got.iter()
             .any(|i| matches!(i, Input::Pointer { buttons: 0, .. }))
