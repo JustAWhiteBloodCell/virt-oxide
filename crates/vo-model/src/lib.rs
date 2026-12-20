@@ -6,6 +6,8 @@
 //! round trip untouched. That is a hard rule: saving a VM must never drop
 //! settings that virt-oxide does not know about.
 
+mod boot;
+pub use boot::BootDevice;
 mod display;
 pub mod network;
 pub use display::{Accel, Display3d, Extra, SharedFolder, folder_tag};

@@ -42,6 +42,8 @@ pub enum SettingsPage {
     Folders,
     /// Tablet, agents, entropy and sound.
     Integration,
+    /// Boot order and the boot menu.
+    Boot,
     Firmware,
 }
 
@@ -501,6 +503,14 @@ impl SettingsDialog {
                 n => format!("{n} passed through"),
             },
             Some(SettingsPage::Usb),
+        ));
+        let boot = self.edited.boot_order();
+        rows.push((
+            "Boot order".into(),
+            boot.iter()
+                .find(|b| b.enabled)
+                .map_or("Nothing".into(), |b| b.label.clone()),
+            Some(SettingsPage::Boot),
         ));
         rows.push((
             "Firmware".into(),
@@ -1345,6 +1355,145 @@ impl SettingsDialog {
             }))
     }
 
+    /// Ticks `id` in or out of the boot order, or moves it by `step`
+    /// among the ticked ones.
+    fn change_boot(&mut self, id: &str, toggle: bool, step: i32, cx: &mut Context<Self>) {
+        let mut order: Vec<String> = self
+            .edited
+            .boot_order()
+            .into_iter()
+            .filter(|b| b.enabled)
+            .map(|b| b.id)
+            .collect();
+        let at = order.iter().position(|x| x == id);
+        match (toggle, at) {
+            (true, Some(i)) => {
+                order.remove(i);
+            }
+            (true, None) => order.push(id.to_owned()),
+            (false, Some(i)) => {
+                let j = i as i32 + step;
+                if j < 0 || j as usize >= order.len() {
+                    return;
+                }
+                order.swap(i, j as usize);
+            }
+            (false, None) => return,
+        }
+        self.edited.set_boot_order(&order);
+        cx.notify();
+    }
+
+    fn boot_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let order = self.edited.boot_order();
+        let on = order.iter().filter(|b| b.enabled).count();
+        let menu = self.edited.boot_menu();
+        let arrow = |id: String, glyph: &'static str, enabled: bool| {
+            let sel = id.clone();
+            div()
+                .id(SharedString::from(id))
+                .debug_selector(move || sel.clone())
+                .w(px(28.))
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .border_1()
+                .border_color(t.border_strong)
+                .when(!enabled, |d| d.opacity(0.35))
+                .when(enabled, |d| d.hover(|d| d.bg(t.border)))
+                .child(glyph)
+        };
+        div()
+            .id("settings-boot-page")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(page_title("Boot order"))
+            .child(
+                div()
+                    .text_size(text_xs())
+                    .text_color(t.text_muted)
+                    .child("The VM tries the ticked devices from the top down."),
+            )
+            .children(order.into_iter().enumerate().map(|(i, b)| {
+                let id = b.id.clone();
+                let row = format!("boot-{id}");
+                let sel = row.clone();
+                let (up, down) = (id.clone(), id.clone());
+                let toggle = id.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .py(px(7.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .child(
+                        div()
+                            .id(SharedString::from(row))
+                            .debug_selector(move || sel.clone())
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .cursor_pointer()
+                            .child(checkbox(&t, b.enabled))
+                            .child(b.label)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.change_boot(&toggle, true, 0, cx)
+                            })),
+                    )
+                    .when(b.enabled, |d| {
+                        d.child(
+                            arrow(format!("boot-up-{id}"), "↑", i > 0).on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.change_boot(&up, false, -1, cx)
+                                },
+                            )),
+                        )
+                        .child(
+                            arrow(format!("boot-down-{id}"), "↓", i + 1 < on).on_click(
+                                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.change_boot(&down, false, 1, cx)
+                                }),
+                            ),
+                        )
+                    })
+            }))
+            .child(
+                div()
+                    .id("boot-menu")
+                    .debug_selector(|| "boot-menu".into())
+                    .mt(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .cursor_pointer()
+                    .child(checkbox(&t, menu))
+                    .child(
+                        div()
+                            .child("Show the boot menu at start")
+                            .child(
+                                div()
+                                    .text_size(text_xs())
+                                    .text_color(t.text_muted)
+                                    .child("Press Esc or F12 in the first 3 seconds to pick a device for one boot."),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.edited.set_boot_menu(!menu);
+                        cx.notify();
+                    })),
+            )
+    }
+
     /// What the Shared folders page's path field holds.
     pub fn set_new_folder(&mut self, path: &str, cx: &mut Context<Self>) {
         self.new_folder = path.to_owned();
@@ -1997,6 +2146,7 @@ fn page_slug(p: SettingsPage) -> String {
         SettingsPage::Usb => "usb".into(),
         SettingsPage::Folders => "folders".into(),
         SettingsPage::Integration => "integration".into(),
+        SettingsPage::Boot => "boot".into(),
         SettingsPage::Firmware => "firmware".into(),
     }
 }
@@ -2090,6 +2240,7 @@ impl Render for SettingsDialog {
             SettingsPage::Usb => self.usb_page(cx).into_any_element(),
             SettingsPage::Folders => self.folders_page(window, cx).into_any_element(),
             SettingsPage::Integration => self.integration_page(cx).into_any_element(),
+            SettingsPage::Boot => self.boot_page(cx).into_any_element(),
             SettingsPage::Firmware => div()
                 .flex()
                 .flex_col()

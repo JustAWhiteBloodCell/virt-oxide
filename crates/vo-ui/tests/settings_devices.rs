@@ -400,3 +400,43 @@ fn settings_integration_page() {
     });
     assert_snapshot!("settings_integration_page", image);
 }
+
+#[gpui::test]
+fn boot_order_is_ticked_and_moved(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-boot");
+    assert_eq!(view.read_with(cx, |d, _| d.page()), SettingsPage::Boot);
+    // arch-gpu boots from its disk only; put the CD first, as for an
+    // install.
+    click(cx, "boot-hdc");
+    click(cx, "boot-up-hdc");
+    let order: Vec<(String, bool)> = saved(&view, cx)
+        .boot_order()
+        .into_iter()
+        .map(|b| (b.id, b.enabled))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("hdc".into(), true),
+            ("vda".into(), true),
+            ("net0".into(), false)
+        ]
+    );
+    click(cx, "boot-down-hdc");
+    assert_eq!(saved(&view, cx).boot_order()[0].id, "vda");
+    click(cx, "boot-menu");
+    assert!(saved(&view, cx).boot_menu());
+}
+
+#[test]
+fn settings_boot_page() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx);
+        d.show(SettingsPage::Boot, cx);
+        d
+    });
+    assert_snapshot!("settings_boot_page", image);
+}
