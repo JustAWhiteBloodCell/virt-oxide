@@ -18,7 +18,7 @@ use vo_core::summary::{device_rows, format_kib};
 use vo_model::{Accel, DiskBus, DiskDevice, Domain, Firmware, Interface, NetSource, NewDisk};
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
-use crate::widgets::{button, checkbox, mono, primary_button, radio};
+use crate::widgets::{button, checkbox, input_box, mono, primary_button, radio};
 
 const MIB: u64 = 1024;
 const GIB: u64 = 1024 * 1024;
@@ -38,6 +38,8 @@ pub enum SettingsPage {
     Display,
     /// Host USB devices passed through.
     Usb,
+    /// Host folders shared over virtiofs.
+    Folders,
     Firmware,
 }
 
@@ -71,6 +73,8 @@ pub struct SettingsDialog {
     /// `domain` with the disk and network edits made so far.
     edited: Domain,
     text: Option<TextField>,
+    /// The host folder typed on the Shared folders page.
+    new_folder: String,
     /// An ISO picked with Browse…, put in the field at the next draw.
     chosen_media: Option<String>,
     resources: HostResources,
@@ -105,6 +109,7 @@ impl SettingsDialog {
             edited: domain.clone(),
             text: None,
             chosen_media: None,
+            new_folder: String::new(),
             resources: HostResources::default(),
             new_volumes: Vec::new(),
             domain,
@@ -438,6 +443,7 @@ impl SettingsDialog {
                         "Network adapter",
                         "PCI passthrough",
                         "USB passthrough",
+                        "Shared folders",
                     ]
                     .contains(&k.as_str())
                         && !k.starts_with("Hard disk")
@@ -465,6 +471,16 @@ impl SettingsDialog {
             "Display and GPU".into(),
             self.display_tag(),
             Some(SettingsPage::Display),
+        ));
+        let folders = self.edited.shared_folders().len();
+        rows.push((
+            "Shared folders".into(),
+            match folders {
+                0 => "None".into(),
+                1 => "1 folder".into(),
+                n => format!("{n} folders"),
+            },
+            Some(SettingsPage::Folders),
         ));
         let usb = self.edited.usb_hostdevs().len();
         rows.push((
@@ -1242,6 +1258,114 @@ impl SettingsDialog {
     /// Passes the card at `address` through with its other functions, or
     /// gives it back to the host. An address that isn't a host GPU is
     /// toggled on its own.
+    /// What the Shared folders page's path field holds.
+    pub fn set_new_folder(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.new_folder = path.to_owned();
+        self.text = None;
+        cx.notify();
+    }
+
+    /// Shares the typed folder, named after itself (made unique).
+    pub fn add_new_folder(&mut self, cx: &mut Context<Self>) {
+        let path = self.new_folder.trim().trim_end_matches('/').to_owned();
+        if !path.starts_with('/') {
+            return;
+        }
+        let base = vo_model::folder_tag(&path);
+        let taken: Vec<String> = self
+            .edited
+            .shared_folders()
+            .into_iter()
+            .map(|f| f.tag)
+            .collect();
+        let tag = std::iter::once(base.clone())
+            .chain((2..).map(|n| format!("{base}{n}")))
+            .find(|t| !taken.contains(t))
+            .expect("a free tag");
+        self.edited.add_shared_folder(&path, &tag);
+        self.new_folder.clear();
+        // The field empties: remake it.
+        self.text = None;
+        cx.notify();
+    }
+
+    fn folders_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let folders = self.edited.shared_folders();
+        let initial = self.new_folder.clone();
+        let input = self.text_field(
+            "folder-new".into(),
+            &initial,
+            "/path/on/the/host",
+            |this, text, cx| {
+                this.new_folder = text;
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+        let can_add = self.new_folder.trim().starts_with('/');
+        div()
+            .id("settings-folders-page")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(page_title("Shared folders"))
+            .child(div().text_color(t.text_muted).line_height(px(19.)).child(
+                "Folders on the host the guest can mount, over virtiofs (the host \
+                         needs virtiofsd). In a Linux guest: mount -t virtiofs <tag> /mnt/<tag>. \
+                         Windows guests need the VirtIO-FS service from virtio-win.",
+            ))
+            .children(folders.into_iter().map(|f| {
+                let id = format!("folder-remove-{}", f.tag);
+                let sel = id.clone();
+                let tag = f.tag.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(f.tag.clone()))
+                            .child(mono(f.source).text_color(t.text_muted)),
+                    )
+                    .child(
+                        button(&t, "Remove")
+                            .id(SharedString::from(id))
+                            .debug_selector(move || sel.clone())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.edited.remove_shared_folder(&tag);
+                                cx.notify();
+                            })),
+                    )
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().child(input_box(&t, "folder-path", input)))
+                    .child(
+                        button(&t, "Add")
+                            .when(!can_add, |d| d.opacity(0.5))
+                            .id("folder-add")
+                            .debug_selector(|| "folder-add".into())
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.add_new_folder(cx)),
+                            ),
+                    ),
+            )
+    }
+
     /// Passes host USB device `vendor:product` through, or stops.
     pub fn toggle_usb(&mut self, vendor: u16, product: u16, cx: &mut Context<Self>) {
         if self.edited.usb_hostdevs().contains(&(vendor, product)) {
@@ -1779,6 +1903,7 @@ fn page_slug(p: SettingsPage) -> String {
         SettingsPage::Network(i) => format!("network-{i}"),
         SettingsPage::Display => "display".into(),
         SettingsPage::Usb => "usb".into(),
+        SettingsPage::Folders => "folders".into(),
         SettingsPage::Firmware => "firmware".into(),
     }
 }
@@ -1870,6 +1995,7 @@ impl Render for SettingsDialog {
             SettingsPage::Network(i) => self.network_page(i, window, cx),
             SettingsPage::Display => self.display_page(cx).into_any_element(),
             SettingsPage::Usb => self.usb_page(cx).into_any_element(),
+            SettingsPage::Folders => self.folders_page(window, cx).into_any_element(),
             SettingsPage::Firmware => div()
                 .flex()
                 .flex_col()

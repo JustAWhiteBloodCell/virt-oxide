@@ -57,6 +57,11 @@ pub fn device_rows(domain: &Domain) -> Vec<(String, String)> {
     if !pci.is_empty() {
         rows.push(("PCI passthrough".to_owned(), pci.join(", ")));
     }
+    let folders = domain.shared_folders();
+    if !folders.is_empty() {
+        let tags: Vec<&str> = folders.iter().map(|f| f.tag.as_str()).collect();
+        rows.push(("Shared folders".to_owned(), tags.join(", ")));
+    }
     let usb = domain.usb_hostdevs();
     if !usb.is_empty() {
         let ids: Vec<String> = usb

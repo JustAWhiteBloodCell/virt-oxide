@@ -209,6 +209,96 @@ impl Domain {
         });
     }
 
+    /// Host folders shared with the guest over virtiofs.
+    pub fn shared_folders(&self) -> Vec<SharedFolder> {
+        let Some(devices) = self.root.get_child("devices") else {
+            return Vec::new();
+        };
+        children(devices, "filesystem")
+            .filter(|f| {
+                f.get_child("driver")
+                    .is_some_and(|d| attr(d, "type") == Some("virtiofs"))
+            })
+            .filter_map(|f| {
+                Some(SharedFolder {
+                    source: attr(f.get_child("source")?, "dir")?.to_owned(),
+                    tag: attr(f.get_child("target")?, "dir")?.to_owned(),
+                })
+            })
+            .collect()
+    }
+
+    /// Shares host folder `source` with the guest, which mounts it by
+    /// `tag` (`mount -t virtiofs tag /mnt/tag`). virtiofs needs the
+    /// guest's memory shared, so that's switched on too.
+    pub fn add_shared_folder(&mut self, source: &str, tag: &str) {
+        if self.shared_folders().iter().any(|f| f.tag == tag) {
+            return;
+        }
+        let mb = child_or_insert_before(&mut self.root, "memoryBacking", "devices");
+        if mb.get_child("source").is_none() {
+            let mut s = Element::new("source");
+            s.attributes.insert("type".into(), "memfd".into());
+            mb.children.push(XMLNode::Element(s));
+        }
+        if mb.get_child("access").is_none() {
+            let mut a = Element::new("access");
+            a.attributes.insert("mode".into(), "shared".into());
+            mb.children.push(XMLNode::Element(a));
+        }
+        let mut fs = Element::new("filesystem");
+        fs.attributes.insert("type".into(), "mount".into());
+        fs.attributes
+            .insert("accessmode".into(), "passthrough".into());
+        for (name, k, v) in [
+            ("driver", "type", "virtiofs"),
+            ("source", "dir", source),
+            ("target", "dir", tag),
+        ] {
+            let mut el = Element::new(name);
+            el.attributes.insert(k.into(), v.into());
+            fs.children.push(XMLNode::Element(el));
+        }
+        insert_device(&mut self.root, "filesystem", fs);
+    }
+
+    /// Stops sharing the folder mounted as `tag`. Shared memory goes too
+    /// when nothing else (another folder, Venus) needs it.
+    pub fn remove_shared_folder(&mut self, tag: &str) {
+        if let Some(devices) = self.root.get_mut_child("devices") {
+            devices.children.retain(|n| {
+                !n.as_element().is_some_and(|e| {
+                    e.name == "filesystem"
+                        && e.get_child("driver")
+                            .is_some_and(|d| attr(d, "type") == Some("virtiofs"))
+                        && e.get_child("target")
+                            .is_some_and(|t| attr(t, "dir") == Some(tag))
+                })
+            });
+        }
+        if self.shared_folders().is_empty() && self.display3d().accel != Accel::Venus {
+            if let Some(mb) = self.root.get_mut_child("memoryBacking") {
+                let memfd = mb
+                    .get_child("source")
+                    .is_some_and(|s| attr(s, "type") == Some("memfd"));
+                let shared = mb
+                    .get_child("access")
+                    .is_some_and(|a| attr(a, "mode") == Some("shared"));
+                if memfd && shared {
+                    remove_children(mb, "source");
+                    remove_children(mb, "access");
+                }
+            }
+            if self
+                .root
+                .get_child("memoryBacking")
+                .is_some_and(|mb| mb.children.iter().all(|n| n.as_element().is_none()))
+            {
+                remove_children(&mut self.root, "memoryBacking");
+            }
+        }
+    }
+
     /// USB devices passed through, as (vendor, product) ids.
     pub fn usb_hostdevs(&self) -> Vec<(u16, u16)> {
         let Some(devices) = self.root.get_child("devices") else {
@@ -393,6 +483,30 @@ impl Domain {
             })
         });
     }
+}
+
+/// A host folder shared with the guest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedFolder {
+    pub source: String,
+    /// What the guest mounts it by.
+    pub tag: String,
+}
+
+/// A mount tag for host folder `path`: its name, spaces made underscores.
+pub fn folder_tag(path: &str) -> String {
+    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let tag: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if tag.is_empty() { "share".into() } else { tag }
 }
 
 /// A USB hostdev's (vendor, product) ids.

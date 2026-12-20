@@ -268,3 +268,35 @@ fn usb_devices_pass_through_by_vendor_and_product() {
     assert_eq!(d.usb_hostdevs(), [(0x1050, 0x0407)]);
     assert_eq!(Domain::parse(&d.to_xml()).unwrap(), d);
 }
+
+#[test]
+fn shared_folders_are_virtiofs_with_shared_memory() {
+    let mut d = arch();
+    assert!(d.shared_folders().is_empty());
+    d.add_shared_folder("/home/will/projects", "projects");
+    d.add_shared_folder("/srv/media", "media");
+    let folders = d.shared_folders();
+    assert_eq!(folders.len(), 2);
+    assert_eq!(folders[0].source, "/home/will/projects");
+    assert_eq!(folders[0].tag, "projects");
+    let xml = d.to_xml();
+    assert!(xml.contains("<driver type=\"virtiofs\" />"), "{xml}");
+    // virtiofs needs the guest's memory shared with virtiofsd.
+    assert!(xml.contains("<source type=\"memfd\" />"), "{xml}");
+    assert!(xml.contains("<access mode=\"shared\" />"), "{xml}");
+    d.remove_shared_folder("projects");
+    assert_eq!(d.shared_folders().len(), 1);
+    assert!(d.to_xml().contains("memfd"), "still one folder");
+    d.remove_shared_folder("media");
+    assert!(!d.to_xml().contains("memoryBacking"), "{}", d.to_xml());
+    assert_eq!(Domain::parse(&d.to_xml()).unwrap(), d);
+}
+
+#[test]
+fn a_folder_tag_comes_from_its_name() {
+    assert_eq!(
+        vo_model::folder_tag("/home/will/My Projects/"),
+        "My_Projects"
+    );
+    assert_eq!(vo_model::folder_tag("/"), "share");
+}

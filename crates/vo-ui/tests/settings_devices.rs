@@ -342,3 +342,32 @@ fn settings_usb_page() {
     });
     assert_snapshot!("settings_usb_page", image);
 }
+
+#[gpui::test]
+fn folders_are_shared_and_unshared(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-folders");
+    assert_eq!(view.read_with(cx, |d, _| d.page()), SettingsPage::Folders);
+    view.update(cx, |d, cx| d.set_new_folder("/home/will/projects", cx));
+    click(cx, "folder-add");
+    let folders = saved(&view, cx).shared_folders();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].tag, "projects");
+    assert!(cx.debug_bounds("folder-remove-projects").is_some());
+    click(cx, "folder-remove-projects");
+    assert_eq!(view.read_with(cx, |d, _| d.pending_xml()), None);
+}
+
+#[test]
+fn settings_folders_page() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx);
+        d.set_new_folder("/home/will/projects", cx);
+        d.add_new_folder(cx);
+        d.show(SettingsPage::Folders, cx);
+        d
+    });
+    assert_snapshot!("settings_folders_page", image);
+}

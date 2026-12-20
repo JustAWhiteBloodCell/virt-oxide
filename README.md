@@ -68,6 +68,10 @@ so it follows the device to any port. The change takes effect at the next
 power on. To plug a device into a running VM right away (and keep it in
 its definition), use the USB button in the toolbar.
 
+**Shared folders** (VM Settings) share host folders with the guest over
+virtiofs. virt-oxide turns on the shared memory virtiofs needs. Mount a
+folder in a Linux guest with `mount -t virtiofs <tag> /mnt/<tag>`.
+
 A running VM's **serial console** (toolbar terminal button, or View >
 Serial Console) shows the guest's first serial port as text. It's handy for
 servers without graphics, or when the display won't come up. Click in it
