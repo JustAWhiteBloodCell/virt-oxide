@@ -110,6 +110,46 @@ fn the_wizard_browses_the_hosts_isos(cx: &mut TestAppContext) {
     );
 }
 
+/// Will: "file listing needs a refresh button". An ISO copied into a
+/// pool's folder while the browser is open shows up after Refresh, which
+/// asks the host to re-read its pools; the pool being looked at stays.
+#[gpui::test]
+fn refresh_lists_isos_added_since_the_browser_opened(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| w.open_new_vm(cx));
+    click(cx, "iso-browse");
+    view.update(cx, |w, cx| w.apply(0, HostEvent::Storage(storage()), cx));
+    click(cx, "browse-pool-isos");
+    let fetches = || {
+        sent.0
+            .borrow()
+            .iter()
+            .filter(|c| **c == HostCommand::FetchStorage)
+            .count()
+    };
+    assert_eq!(fetches(), 1);
+    click(cx, "browse-refresh");
+    assert_eq!(fetches(), 2, "Refresh asks the host again");
+
+    let mut newer = storage();
+    newer.volumes.get_mut("isos").unwrap().push(VolumeInfo {
+        name: "haiku-r1beta6-x86_64-anyboot.iso".into(),
+        path: "/srv/isos/haiku-r1beta6-x86_64-anyboot.iso".into(),
+        format: "iso".into(),
+        capacity: 1 << 30,
+        allocation: 1 << 30,
+    });
+    view.update(cx, |w, cx| w.apply(0, HostEvent::Storage(newer), cx));
+    cx.run_until_parked();
+    let b = view
+        .read_with(cx, |w, _| w.volume_browser())
+        .expect("browser");
+    b.read_with(cx, |b, _| {
+        let names: Vec<String> = b.listed().into_iter().map(|v| v.name).collect();
+        assert_eq!(names, ["debian-13.iso", "haiku-r1beta6-x86_64-anyboot.iso"]);
+    });
+}
+
 #[gpui::test]
 fn settings_puts_a_browsed_iso_in_the_cd_drive(cx: &mut TestAppContext) {
     let (view, cx, _) = window(cx);

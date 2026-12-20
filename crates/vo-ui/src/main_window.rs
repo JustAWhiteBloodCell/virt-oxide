@@ -1635,6 +1635,8 @@ impl MainWindow {
                     this.browser = None;
                     cx.notify();
                 }
+                // Listing re-reads each pool on the host (pool refresh).
+                VolumeBrowserEvent::Refresh => this.send(host, HostCommand::FetchStorage),
             },
         );
         self.send(host, HostCommand::FetchStorage);

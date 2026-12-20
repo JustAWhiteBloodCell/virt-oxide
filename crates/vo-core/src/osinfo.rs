@@ -48,7 +48,8 @@ pub struct OsInfo {
     pub recommended: Resources,
     /// `<device id>` URIs, such as `http://pcisig.com/pci/1af4/1001`.
     pub devices: Vec<String>,
-    volume_ids: Vec<Regex>,
+    /// Installer volume IDs, each with whether its media is 64-bit.
+    volume_ids: Vec<(Regex, bool)>,
 }
 
 /// What a new VM for an OS gets.
@@ -61,6 +62,9 @@ pub struct OsProfile {
     pub firmware: Firmware,
     pub tpm: bool,
     pub disk_bus: DiskBus,
+    /// Needs the i440fx `pc` machine: the OS has no SATA (AHCI) driver and
+    /// q35 has no IDE.
+    pub legacy_pc: bool,
     /// libvirt `<model type>` for the network adapter.
     pub nic_model: String,
     pub memory_mib: u64,
@@ -142,6 +146,7 @@ impl OsDb {
             tpm: false,
             disk_bus: DiskBus::Sata,
             nic_model: "e1000e".into(),
+            legacy_pc: false,
             memory_mib: 2048,
             vcpus: 2,
             disk_gib: 20,
@@ -161,13 +166,90 @@ impl OsDb {
         self.by_id.get(id).map(|&i| &self.oses[i])
     }
 
-    /// The OS whose x86_64 installer media has this ISO volume ID. When
-    /// several match (Windows 10 and 11 share a pattern) the newest wins.
+    /// The OS whose installer media has this ISO volume ID. 32-bit media
+    /// count too (XP, 2000 and 9x only came that way; an x86_64 host runs
+    /// them), but a 64-bit match wins, then the pattern that matches more
+    /// of the ID (CentOS 6.10's bare `CentOS` loses to Stream 9's full
+    /// name), then the newest (Windows 10 and 11 share a pattern).
     pub fn detect(&self, volume_id: &str) -> Option<&OsInfo> {
         self.oses
             .iter()
-            .filter(|os| os.volume_ids.iter().any(|re| re.is_match(volume_id)))
-            .max_by_key(|os| self.recency(os))
+            .filter_map(|os| {
+                let best = os
+                    .volume_ids
+                    .iter()
+                    .filter_map(|(re, x64)| Some((*x64, re.find(volume_id)?.len())))
+                    .max()?;
+                Some((best, os))
+            })
+            .max_by_key(|((x64, len), os)| (*x64, *len, self.recency(os)))
+            .map(|(_, os)| os)
+    }
+
+    /// Old Windows discs, by the tag files in their root directory: these
+    /// name the product whatever the volume is called.
+    pub fn detect_tag_files(&self, root: &[String]) -> Option<&OsInfo> {
+        let has = |f: &dyn Fn(&str) -> bool| root.iter().any(|n| f(n));
+        let id = if has(&|n| n.starts_with("WIN52")) {
+            "win2k3"
+        } else if has(&|n| n.starts_with("WIN51")) {
+            "winxp"
+        } else if has(&|n| n.starts_with("CDROM_") && n.ends_with(".5")) {
+            "win2k"
+        } else if has(&|n| n.starts_with("CDROM_") && n.ends_with(".40")) {
+            "winnt4.0"
+        } else if has(&|n| n == "WIN9X") {
+            "winme"
+        } else if has(&|n| n == "WIN98") {
+            "win98"
+        } else if has(&|n| n == "WIN95") {
+            "win95"
+        } else {
+            return None;
+        };
+        self.get(id)
+    }
+
+    /// The OS whose product name is in a file name: every word of the name
+    /// but the vendor's ("Windows XP" → `xp`; "Windows NT Server 4.0" →
+    /// `nt` and `4.0`), the most specific match first ("Server 2012 R2"
+    /// over "Server 2012").
+    fn guess_from_product_name(&self, tokens: &[&str]) -> Option<&OsInfo> {
+        const GENERIC: &[&str] = &["microsoft", "windows", "server", "edition", "linux", "gnu"];
+        let has = |word: &str| {
+            tokens.iter().any(|t| {
+                *t == word
+                    || word.strip_prefix(t).is_some_and(|r| r.starts_with('.'))
+                    || t.strip_prefix(word).is_some_and(|r| r.starts_with('.'))
+            })
+        };
+        let server = tokens.iter().any(|t| *t == "server" || *t == "srv");
+        let windows = tokens.iter().any(|t| t.starts_with("win"));
+        self.oses
+            .iter()
+            .filter_map(|os| {
+                let name = os.name.to_ascii_lowercase();
+                let words: Vec<&str> = name
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+                    .filter(|w| !w.is_empty() && !GENERIC.contains(w))
+                    .collect();
+                // "Windows 98" is just `98`: only with "win" in the name too.
+                let numbers_only = words
+                    .iter()
+                    .all(|w| !w.chars().any(|c| c.is_ascii_alphabetic()));
+                if words.is_empty() || (numbers_only && !windows) {
+                    return None;
+                }
+                words
+                    .iter()
+                    .all(|w| has(w) || (*w == "millennium" && has("me")))
+                    .then(|| {
+                        let says_server = name.split_whitespace().any(|w| w == "server");
+                        (words.len(), says_server == server, os)
+                    })
+            })
+            .max_by_key(|(n, server_match, os)| (*n, *server_match, self.recency(os)))
+            .map(|(_, _, os)| os)
     }
 
     /// Best guess from an installer's file name, for ISOs we can't read
@@ -175,6 +257,21 @@ impl OsDb {
     /// version among its numbers.
     pub fn guess_from_file_name(&self, file_name: &str) -> Option<&OsInfo> {
         let lower = file_name.to_ascii_lowercase();
+        let stem = lower.strip_suffix(".iso").unwrap_or(&lower);
+        let mut tokens: Vec<&str> = stem
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+            .map(|t| t.trim_matches('.'))
+            .filter(|t| !t.is_empty())
+            .collect();
+        // "win2000pro" also as "win", "2000", "pro".
+        let split: Vec<&str> = tokens
+            .iter()
+            .flat_map(|t| split_letters_and_digits(t))
+            .collect();
+        tokens.extend(split);
+        if let Some(os) = self.guess_from_product_name(&tokens) {
+            return Some(os);
+        }
         let distro = self
             .oses
             .iter()
@@ -203,6 +300,13 @@ impl OsDb {
     /// Detects the OS on an ISO file: its volume ID when the file can be
     /// read, otherwise its name.
     pub fn detect_iso(&self, path: &Path) -> Option<&OsInfo> {
+        let tagged = File::open(path)
+            .ok()
+            .and_then(|f| iso_root_names(f).ok())
+            .and_then(|names| self.detect_tag_files(&names));
+        if tagged.is_some() {
+            return tagged;
+        }
         let from_contents = File::open(path)
             .ok()
             .and_then(|f| iso_volume_id(f).ok().flatten())
@@ -269,6 +373,9 @@ impl OsDb {
         // from it reliably (no boot partition found, lockups), so it gets
         // SATA like an OS with no virtio driver.
         let virtio_blk_unbootable = family == "haiku";
+        // DOS, 9x and NT up to Server 2003 have no AHCI driver; Vista has.
+        let legacy_pc = matches!(family.as_str(), "dos" | "win9x" | "win16")
+            || (windows && release.as_deref().is_some_and(|d| d < "2006"));
         let virtio_disk =
             !virtio_blk_unbootable && (linux || has(&["pci/1af4/1001", "pci/1af4/1042"]));
         let nic_model = if linux || has(&["pci/1af4/1000", "pci/1af4/1041"]) {
@@ -303,12 +410,15 @@ impl OsDb {
             family,
             firmware,
             tpm: needs_tpm,
-            disk_bus: if virtio_disk {
+            disk_bus: if legacy_pc {
+                DiskBus::Ide
+            } else if virtio_disk {
                 DiskBus::Virtio
             } else {
                 DiskBus::Sata
             },
             nic_model: nic_model.into(),
+            legacy_pc,
             memory_mib: ram / MIB,
             vcpus,
             disk_gib: storage.div_ceil(GIB),
@@ -454,7 +564,13 @@ fn parse_os(el: &Element) -> Option<OsInfo> {
                     _ => {}
                 }
             }
-            "media" if child.attributes.get("arch").is_some_and(|a| a == "x86_64") => {
+            "media"
+                if child
+                    .attributes
+                    .get("arch")
+                    .is_some_and(|a| matches!(a.as_str(), "x86_64" | "i686" | "i586" | "i386")) =>
+            {
+                let x64 = child.attributes.get("arch").is_some_and(|a| a == "x86_64");
                 let patterns = elements(child)
                     .filter(|c| c.name == "iso")
                     .flat_map(elements)
@@ -462,7 +578,7 @@ fn parse_os(el: &Element) -> Option<OsInfo> {
                     .filter_map(text);
                 // A pattern Rust's regex can't compile just never matches.
                 os.volume_ids
-                    .extend(patterns.filter_map(|p| Regex::new(&p).ok()));
+                    .extend(patterns.filter_map(|p| volume_regex(&p).map(|re| (re, x64))));
             }
             "resources" if x86_64(child) => {
                 for level in elements(child) {
@@ -499,4 +615,77 @@ pub fn iso_volume_id(mut reader: impl Read + Seek) -> io::Result<Option<String>>
     }
     let id = String::from_utf8_lossy(&pvd[40..72]).trim().to_owned();
     Ok((!id.is_empty()).then_some(id))
+}
+
+/// A `<volume-id>` pattern, matched from the start of the volume ID:
+/// unanchored, Mageia 1's `1-x86_64` matched every `….1-x86_64` disc.
+/// Patterns that mean "anywhere" say so with a leading `.*`.
+fn volume_regex(pattern: &str) -> Option<Regex> {
+    Regex::new(&format!("^(?:{pattern})")).ok()
+}
+
+/// The names in an ISO 9660 image's root directory, upper-case and without
+/// `;1` version suffixes. Empty when the data isn't an ISO.
+pub fn iso_root_names(mut reader: impl Read + Seek) -> io::Result<Vec<String>> {
+    let mut pvd = [0u8; 190];
+    reader.seek(SeekFrom::Start(0x8000))?;
+    match reader.read_exact(&mut pvd) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    }
+    if pvd[0] != 1 || &pvd[1..6] != b"CD001" {
+        return Ok(Vec::new());
+    }
+    let root = &pvd[156..190];
+    let lba = u32::from_le_bytes(root[2..6].try_into().expect("4 bytes"));
+    // A root directory with thousands of entries is still well under this.
+    let len = u32::from_le_bytes(root[10..14].try_into().expect("4 bytes")).min(256 * 1024);
+    let mut dir = vec![0u8; len as usize];
+    reader.seek(SeekFrom::Start(u64::from(lba) * 2048))?;
+    let read = reader.read(&mut dir)?;
+    dir.truncate(read);
+    let mut names = Vec::new();
+    let mut at = 0;
+    while at < dir.len() {
+        let rec_len = dir[at] as usize;
+        if rec_len == 0 {
+            // Records don't cross sectors: the rest of this one is padding.
+            at = (at / 2048 + 1) * 2048;
+            continue;
+        }
+        let Some(rec) = dir.get(at..at + rec_len) else {
+            break;
+        };
+        let name_len = rec.get(32).copied().unwrap_or(0) as usize;
+        if let Some(name) = rec.get(33..33 + name_len)
+            && !matches!(name, [0] | [1])
+        {
+            let name = String::from_utf8_lossy(name).to_ascii_uppercase();
+            let name = name.split(';').next().unwrap_or_default();
+            names.push(name.trim_end_matches('.').to_owned());
+        }
+        at += rec_len;
+    }
+    Ok(names)
+}
+
+/// `win2000pro` → `win`, `2000`, `pro`. Dots stay with the digits.
+fn split_letters_and_digits(token: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let digitish = |c: char| c.is_ascii_digit() || c == '.';
+    let mut prev: Option<bool> = None;
+    for (i, c) in token.char_indices() {
+        let d = digitish(c);
+        if prev.is_some_and(|p| p != d) {
+            out.push(&token[start..i]);
+            start = i;
+        }
+        prev = Some(d);
+    }
+    if start > 0 {
+        out.push(&token[start..]);
+    }
+    out
 }

@@ -104,7 +104,12 @@ impl NewVm {
                 os.nic_model.clone()
             },
             extra_nics: Vec::new(),
-            machine: caps.q35_machine.clone(),
+            // libvirt resolves `pc` to the host's newest i440fx machine.
+            machine: if os.legacy_pc && !bhyve {
+                "pc".into()
+            } else {
+                caps.q35_machine.clone()
+            },
             domain_type: caps.domain_type().into(),
         }
     }
@@ -357,7 +362,12 @@ impl NewVm {
         xml += "  <on_poweroff>destroy</on_poweroff>\n  <on_reboot>restart</on_reboot>\n  <on_crash>destroy</on_crash>\n";
         xml += "  <pm>\n    <suspend-to-mem enabled=\"no\"/>\n    <suspend-to-disk enabled=\"no\"/>\n  </pm>\n";
         xml += "  <devices>\n";
-        xml += "    <controller type=\"usb\" model=\"qemu-xhci\" ports=\"15\"/>\n";
+        if self.machine == "pc" || self.machine.starts_with("pc-i440fx") {
+            // USB 1: old guests have no USB 3 (xHCI) driver.
+            xml += "    <controller type=\"usb\" model=\"piix3-uhci\"/>\n";
+        } else {
+            xml += "    <controller type=\"usb\" model=\"qemu-xhci\" ports=\"15\"/>\n";
+        }
         xml += "    <input type=\"tablet\" bus=\"usb\"/>\n";
         xml += "    <channel type=\"unix\">\n      <target type=\"virtio\" name=\"org.qemu.guest_agent.0\"/>\n    </channel>\n";
         // SPICE, as virt-manager does, with the agent's channel for
@@ -435,7 +445,12 @@ impl NewVm {
         }
         // bhyve can't start with an empty drive.
         if !self.is_bhyve() || self.iso.is_some() {
-            let cd = dom.add_disk(&NewDisk::cdrom(self.iso.as_deref(), DiskBus::Sata));
+            let cd_bus = if self.disk_bus == DiskBus::Ide {
+                DiskBus::Ide
+            } else {
+                DiskBus::Sata
+            };
+            let cd = dom.add_disk(&NewDisk::cdrom(self.iso.as_deref(), cd_bus));
             // Ejected when the guest first shuts down, so it boots what it
             // installed. Windows setup reboots several times and needs the
             // disc throughout, so it keeps it.
