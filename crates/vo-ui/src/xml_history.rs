@@ -207,6 +207,7 @@ impl XmlHistoryDialog {
                 .rounded(px(6.))
                 .cursor_pointer()
                 .when(selected, |d| d.bg(t.selection))
+                .when(!selected, |d| d.hover(|d| d.bg(t.border)))
                 .flex()
                 .flex_col()
                 .gap(px(2.))
@@ -432,6 +433,8 @@ impl Render for XmlHistoryDialog {
                     .child(
                         div()
                             .id("xmlh-keep")
+                            .group(crate::widgets::CHOICE)
+                            .cursor_pointer()
                             .debug_selector(|| "xmlh-keep".into())
                             .flex()
                             .items_center()

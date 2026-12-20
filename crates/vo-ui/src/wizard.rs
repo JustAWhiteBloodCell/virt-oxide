@@ -126,6 +126,8 @@ pub struct NewVmWizard {
     customize: bool,
     /// The disk step's Advanced options are showing.
     advanced: bool,
+    /// Help for the current step is showing.
+    help: bool,
     /// What the user picked, kept when the VM is remade from an OS.
     picked_bus: Option<vo_model::DiskBus>,
     picked_format: Option<DiskFormat>,
@@ -191,6 +193,7 @@ impl NewVmWizard {
             power_on: true,
             customize: false,
             advanced: false,
+            help: false,
             picked_bus: None,
             picked_format: None,
             picked_network: None,
@@ -227,6 +230,12 @@ impl NewVmWizard {
     }
 
     /// Remakes the VM from the OS's defaults, keeping what the user set.
+    /// Opens the help for the current step, as the Help button does.
+    pub fn show_help(&mut self, cx: &mut Context<Self>) {
+        self.help = true;
+        cx.notify();
+    }
+
     fn rebuild(&mut self) {
         let host = &self.hosts[self.host];
         let names: Vec<&str> = host.vm_names.iter().map(String::as_str).collect();
@@ -741,6 +750,8 @@ impl NewVmWizard {
         let t = self.theme;
         div()
             .id(id)
+            .group(crate::widgets::CHOICE)
+            .cursor_pointer()
             .debug_selector(move || id.to_owned())
             .flex()
             .items_center()
@@ -1243,6 +1254,8 @@ impl NewVmWizard {
                 div()
                     .id("disk-advanced")
                     .debug_selector(|| "disk-advanced".into())
+                    .cursor_pointer()
+                    .hover(|d| d.text_color(t.text))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -1380,6 +1393,8 @@ impl NewVmWizard {
             radios = radios.child(
                 div()
                     .id(SharedString::from(id))
+                    .group(crate::widgets::CHOICE)
+                    .cursor_pointer()
                     .debug_selector(move || sel.clone())
                     .flex()
                     .items_center()
@@ -1556,6 +1571,8 @@ impl NewVmWizard {
             .child(
                 div()
                     .id("power-on")
+                    .group(crate::widgets::CHOICE)
+                    .cursor_pointer()
                     .debug_selector(|| "power-on".into())
                     .flex()
                     .items_center()
@@ -1570,6 +1587,8 @@ impl NewVmWizard {
             .child(
                 div()
                     .id("customize")
+                    .group(crate::widgets::CHOICE)
+                    .cursor_pointer()
                     .debug_selector(|| "customize".into())
                     .flex()
                     .items_center()
@@ -1695,6 +1714,14 @@ impl Render for NewVmWizard {
                                     .overflow_y_scroll()
                                     .px(px(28.))
                                     .py(px(24.))
+                                    .when(self.help, |d| {
+                                        d.child(crate::widgets::help_panel(
+                                            &t,
+                                            "wizard-help-panel",
+                                            step_help(self.step).0,
+                                            step_help(self.step).1,
+                                        ))
+                                    })
                                     .child(page),
                             ),
                     )
@@ -1707,7 +1734,15 @@ impl Render for NewVmWizard {
                             .py(px(12.))
                             .border_t_1()
                             .border_color(t.border)
-                            .child(button(&t, "Help"))
+                            .child(
+                                button(&t, if self.help { "Hide help" } else { "Help" })
+                                    .id("wizard-help")
+                                    .debug_selector(|| "wizard-help".into())
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.help = !this.help;
+                                        cx.notify();
+                                    })),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -1816,5 +1851,31 @@ fn source_key(source: InstallSource) -> &'static str {
         InstallSource::DiskImage => "disk",
         InstallSource::Vmware => "vmx",
         InstallSource::Later => "",
+    }
+}
+
+/// Help for a step: a title and paragraphs, split on blank lines.
+fn step_help(step: WizardStep) -> (&'static str, &'static str) {
+    match step {
+        WizardStep::Install => (
+            "Install from",
+            "Pick what the new virtual machine starts from. An installer ISO boots from a virtual DVD drive. An existing disk image (qcow2, raw, VMDK or VDI) becomes the VM's hard disk. A VMware VM or OVA appliance is converted. Choose \"later\" for an empty VM.\n\nWhen virt-oxide recognises the operating system, it picks the firmware, disk bus and network adapter that suit it. \"Create on\" chooses the host the VM lives on.",
+        ),
+        WizardStep::Name => (
+            "Name and location",
+            "The name is how the host knows the VM, so it has to be unique there. The disk image is made in the storage pool you pick, named after the VM.",
+        ),
+        WizardStep::Disk => (
+            "Disk",
+            "The size is the most the disk can hold. A qcow2 file only takes the space the guest has written, and it keeps snapshots inside the file.\n\nUnder Advanced: virtio is the fastest bus, but Windows needs drivers for it. SATA works with any guest. SCSI uses virtio-scsi, which supports discard. IDE is for very old guests. A raw file is slightly faster than qcow2 but can't hold internal snapshots.",
+        ),
+        WizardStep::Network => (
+            "Network",
+            "NAT shares the host's connection through libvirt's default network; the VM can reach out but others can't reach it. A virtual network is any network defined on the host. A bridge (such as br0) puts the VM on your LAN like another computer. Direct attaches to a host interface without a bridge, but the host itself can't reach the VM. User mode needs no setup and suits session connections.\n\nvirtio is the fastest adapter. e1000e works in Windows without extra drivers.",
+        ),
+        WizardStep::Ready => (
+            "Ready to create",
+            "Check the summary, then Finish. \"Power on\" starts the VM straight away and opens its console. \"Edit configuration before starting\" opens Settings first and starts the VM when you close them. Everything here can be changed later in Settings.",
+        ),
     }
 }

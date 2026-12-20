@@ -95,6 +95,8 @@ pub struct SettingsDialog {
     plan: Result<FirmwarePlan, PlanError>,
     /// Drawn over the main window: no backdrop of its own.
     modal: bool,
+    /// Help for the current page is showing.
+    help: bool,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsDialog {}
@@ -106,6 +108,7 @@ impl SettingsDialog {
             plan: Ok(FirmwarePlan::default()),
             page: SettingsPage::Memory,
             modal: false,
+            help: false,
             memory_kib: domain.memory_kib(),
             vcpus: domain.vcpus(),
             selected: domain.firmware(),
@@ -406,6 +409,8 @@ impl SettingsDialog {
         div()
             .id(id)
             .debug_selector(|| id.to_owned())
+            .group(crate::widgets::CHOICE)
+            .cursor_pointer()
             .flex()
             .items_center()
             .gap(px(10.))
@@ -940,6 +945,8 @@ impl SettingsDialog {
             radios = radios.child(
                 div()
                     .id(SharedString::from(id))
+                    .group(crate::widgets::CHOICE)
+                    .cursor_pointer()
                     .debug_selector(move || sel.clone())
                     .flex()
                     .items_center()
@@ -1038,6 +1045,8 @@ impl SettingsDialog {
             .child(
                 div()
                     .id("nic-connected")
+                    .group(crate::widgets::CHOICE)
+                    .cursor_pointer()
                     .debug_selector(|| "nic-connected".into())
                     .flex()
                     .items_center()
@@ -1324,6 +1333,8 @@ impl SettingsDialog {
                 let sel = id.clone();
                 div()
                     .id(SharedString::from(id))
+                    .group(crate::widgets::CHOICE)
+                    .cursor_pointer()
                     .debug_selector(move || sel.clone())
                     .flex()
                     .items_center()
@@ -1438,6 +1449,8 @@ impl SettingsDialog {
                     .child(
                         div()
                             .id(SharedString::from(row))
+                            .group(crate::widgets::CHOICE)
+                            .cursor_pointer()
                             .debug_selector(move || sel.clone())
                             .flex_1()
                             .flex()
@@ -1470,6 +1483,8 @@ impl SettingsDialog {
             .child(
                 div()
                     .id("boot-menu")
+                    .group(crate::widgets::CHOICE)
+                    .cursor_pointer()
                     .debug_selector(|| "boot-menu".into())
                     .mt(px(8.))
                     .flex()
@@ -1668,6 +1683,8 @@ impl SettingsDialog {
                             .border_1()
                             .border_color(t.border_strong)
                             .id(SharedString::from(id))
+                            .group(crate::widgets::CHOICE)
+                            .cursor_pointer()
                             .debug_selector(move || sel.clone())
                             .cursor_pointer()
                             .child(checkbox(&t, on))
@@ -1793,6 +1810,8 @@ impl SettingsDialog {
         let accel_row = |id: &'static str, text: &'static str, hint: &'static str, a: Accel| {
             div()
                 .id(id)
+                .group(crate::widgets::CHOICE)
+                .cursor_pointer()
                 .debug_selector(move || id.to_owned())
                 .flex()
                 .items_center()
@@ -1870,6 +1889,8 @@ impl SettingsDialog {
                     Some(
                         card(selected, taken)
                             .id(SharedString::from(id))
+                            .group(crate::widgets::CHOICE)
+                            .cursor_pointer()
                             .debug_selector(move || sel.clone())
                             .when(!taken, |d| d.cursor_pointer())
                             .child(radio(&t, selected))
@@ -1948,6 +1969,8 @@ impl SettingsDialog {
                     let sel = id.clone();
                     card(false, false)
                         .id(SharedString::from(id))
+                        .group(crate::widgets::CHOICE)
+                        .cursor_pointer()
                         .debug_selector(move || sel.clone())
                         .cursor_pointer()
                         .child(checkbox(&t, on))
@@ -2211,6 +2234,8 @@ impl Render for SettingsDialog {
         };
         let secure_boot_row = div()
             .id("firmware-secure-boot")
+            .group(crate::widgets::CHOICE)
+            .cursor_pointer()
             .debug_selector(|| "firmware-secure-boot".to_owned())
             .flex()
             .items_center()
@@ -2284,7 +2309,26 @@ impl Render for SettingsDialog {
                             .min_h_0()
                             .flex()
                             .child(self.hardware_list(cx))
-                            .child(div().flex_1().min_w_0().px(px(24.)).py(px(20.)).child(page)),
+                            .child(
+                                div()
+                                    .id("settings-page")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .px(px(24.))
+                                    .py(px(20.))
+                                    .when(self.help, |d| {
+                                        let (title, text) = page_help(self.page);
+                                        d.child(crate::widgets::help_panel(
+                                            &t,
+                                            "settings-help-panel",
+                                            title,
+                                            text,
+                                        ))
+                                    })
+                                    .child(page),
+                            ),
                     )
                     .child(
                         div()
@@ -2294,7 +2338,15 @@ impl Render for SettingsDialog {
                             .py(px(12.))
                             .border_t_1()
                             .border_color(t.border)
-                            .child(button(&t, "Help"))
+                            .child(
+                                button(&t, if self.help { "Hide help" } else { "Help" })
+                                    .id("settings-help")
+                                    .debug_selector(|| "settings-help".into())
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.help = !this.help;
+                                        cx.notify();
+                                    })),
+                            )
                             .child(div().flex_1())
                             .child(
                                 button(&t, "Cancel")
@@ -2314,5 +2366,51 @@ impl Render for SettingsDialog {
                             ),
                     ),
             )
+    }
+}
+
+/// Help for a Settings page: a title and paragraphs, split on blank lines.
+fn page_help(page: SettingsPage) -> (&'static str, &'static str) {
+    match page {
+        SettingsPage::Memory => (
+            "Memory",
+            "How much of the host's memory the VM gets. The guest sees this as its installed RAM. Leave enough for the host and its other VMs; changes apply the next time the VM starts.",
+        ),
+        SettingsPage::Processors => (
+            "Processors",
+            "The number of virtual CPUs. More than the host has physical cores rarely helps and can slow everything down. Changes apply the next time the VM starts.",
+        ),
+        SettingsPage::Disk(_) => (
+            "Disk",
+            "A hard disk or CD/DVD drive. The bus decides how the guest sees it: virtio is fastest but Windows needs drivers, SATA works everywhere. For a CD/DVD drive you can change or eject the disc while the VM runs.",
+        ),
+        SettingsPage::Network(_) => (
+            "Network adapter",
+            "Where the adapter connects. NAT shares the host's connection; a bridge puts the VM on your LAN; direct attaches to a host interface (the host can't reach the VM that way). Disconnecting is like pulling the cable, and works while the VM runs.",
+        ),
+        SettingsPage::Display => (
+            "Display",
+            "The virtual graphics card and how its picture reaches you. 3D acceleration lets the guest use the host's GPU through virtio-gpu; the checks show whether this host can do it. PCI passthrough gives the VM a whole device, such as a second GPU.",
+        ),
+        SettingsPage::Usb => (
+            "USB",
+            "Host USB devices passed to the VM. A passed device is taken from the host while the VM uses it.",
+        ),
+        SettingsPage::Folders => (
+            "Shared folders",
+            "Host folders the guest can mount over virtiofs. The guest needs virtiofs support (Linux has it built in; Windows needs the virtio-win drivers and WinFsp).",
+        ),
+        SettingsPage::Integration => (
+            "Integration",
+            "Devices that make the VM fit in with the host: a tablet so the pointer follows yours, the guest agent for clean shutdowns and file system freezes, the SPICE agent for clipboard sharing and resizing, entropy for the guest's random numbers, and sound.",
+        ),
+        SettingsPage::Boot => (
+            "Boot order",
+            "Tick the devices the VM may boot from and move them into order; the first one that boots wins. The boot menu lets you pick a device by pressing Esc while the VM starts.",
+        ),
+        SettingsPage::Firmware => (
+            "Firmware",
+            "BIOS is the older firmware that every OS knows. UEFI is needed for Secure Boot and Windows 11. Switching firmware on an installed VM can stop it booting.",
+        ),
     }
 }

@@ -598,6 +598,8 @@ impl StorageManager {
             };
             div()
                 .id(id)
+                .group(crate::widgets::CHOICE)
+                .cursor_pointer()
                 .debug_selector(move || id.to_owned())
                 .flex()
                 .items_center()

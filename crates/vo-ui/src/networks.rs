@@ -714,6 +714,8 @@ impl NetworkEditor {
         let t = self.theme;
         div()
             .id(id)
+            .group(crate::widgets::CHOICE)
+            .cursor_pointer()
             .debug_selector(move || id.to_owned())
             .flex()
             .gap(px(10.))
@@ -958,6 +960,8 @@ impl NetworkEditor {
                     .child(
                         div()
                             .id("net-dhcp")
+                            .group(crate::widgets::CHOICE)
+                            .cursor_pointer()
                             .debug_selector(|| "net-dhcp".into())
                             .flex()
                             .items_center()
@@ -1001,6 +1005,8 @@ impl NetworkEditor {
                     .child(
                         div()
                             .id("net-running")
+                            .group(crate::widgets::CHOICE)
+                            .cursor_pointer()
                             .debug_selector(|| "net-running".into())
                             .flex()
                             .items_center()
@@ -1015,6 +1021,8 @@ impl NetworkEditor {
                     .child(
                         div()
                             .id("net-autostart")
+                            .group(crate::widgets::CHOICE)
+                            .cursor_pointer()
                             .debug_selector(|| "net-autostart".into())
                             .flex()
                             .items_center()

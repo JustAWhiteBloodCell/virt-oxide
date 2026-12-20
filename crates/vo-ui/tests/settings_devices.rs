@@ -440,3 +440,16 @@ fn settings_boot_page() {
     });
     assert_snapshot!("settings_boot_page", image);
 }
+
+#[gpui::test]
+fn help_explains_the_page_that_is_open(cx: &mut TestAppContext) {
+    let (_view, cx) = dialog(cx);
+    assert!(cx.debug_bounds("settings-help-panel").is_none());
+    click(cx, "settings-help");
+    assert!(cx.debug_bounds("settings-help-panel").is_some());
+    // It stays open while you move between pages, and Help hides it.
+    click(cx, "hardware-boot");
+    assert!(cx.debug_bounds("settings-help-panel").is_some());
+    click(cx, "settings-help");
+    assert!(cx.debug_bounds("settings-help-panel").is_none());
+}

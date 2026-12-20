@@ -772,3 +772,43 @@ fn importing_an_ova_appliance(cx: &mut TestAppContext) {
     assert!(!std::path::Path::new(&unpacked).exists());
     std::fs::remove_dir_all(std::path::Path::new(&ova).parent().unwrap()).ok();
 }
+
+#[gpui::test]
+fn help_explains_each_step(cx: &mut TestAppContext) {
+    let (view, cx, _) = wizard(cx);
+    assert!(cx.debug_bounds("wizard-help-panel").is_none());
+    click(cx, "wizard-help");
+    assert!(cx.debug_bounds("wizard-help-panel").is_some());
+    click(cx, "install-later");
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Name);
+    assert!(
+        cx.debug_bounds("wizard-help-panel").is_some(),
+        "on every step"
+    );
+    click(cx, "wizard-help");
+    assert!(cx.debug_bounds("wizard-help-panel").is_none());
+}
+
+#[test]
+fn wizard_help() {
+    let mut s = snap();
+    let image = s.render_view(size(px(920.), px(620.)), |window, cx| {
+        vo_ui::init_components(cx);
+        let mut w = NewVmWizard::new(
+            Arc::new(OsDb::builtin()),
+            vec![local_host(), remote_host()],
+            0,
+            cx,
+        );
+        w.set_iso(
+            "/home/will/Downloads/Fedora-Workstation-Live-x86_64-41-1.4.iso",
+            window,
+            cx,
+        );
+        w.go_to(WizardStep::Network, cx);
+        w.show_help(cx);
+        w
+    });
+    assert_snapshot!("wizard_help", image);
+}

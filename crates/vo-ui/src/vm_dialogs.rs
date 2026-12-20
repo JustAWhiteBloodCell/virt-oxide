@@ -117,6 +117,8 @@ impl Render for DeleteVmDialog {
                         let id = format!("delete-disk-{i}");
                         div()
                             .id(i)
+                            .group(crate::widgets::CHOICE)
+                            .cursor_pointer()
                             .debug_selector(move || id.clone())
                             .flex()
                             .items_center()

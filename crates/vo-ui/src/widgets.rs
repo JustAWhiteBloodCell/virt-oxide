@@ -31,7 +31,34 @@ pub fn mono(text: impl Into<SharedString>) -> Div {
 }
 
 /// A flat bordered button.
+/// The group a clickable row with a radio or checkbox joins, so the box
+/// lights up while the pointer is anywhere on the row.
+pub const CHOICE: &str = "choice";
+
 pub fn button(t: &Theme, label: impl Into<SharedString>) -> Div {
+    styled_button(t, label, t.border, t.border_strong, t.border_strong, t.text)
+}
+
+/// A secondary button on `bg` that turns `hover` under the pointer (the
+/// same colour for one that does nothing).
+pub fn button_on(t: &Theme, label: impl Into<SharedString>, bg: Hsla, hover: Hsla) -> Div {
+    styled_button(t, label, bg, hover, t.border_strong, t.text)
+}
+
+pub fn primary_button(t: &Theme, label: impl Into<SharedString>) -> Div {
+    styled_button(t, label, t.accent_strong, t.accent, t.accent, gpui::white())
+}
+
+/// A button that lightens under the pointer. Hover can only be set once
+/// on an element, so each kind of button passes its own colours here.
+fn styled_button(
+    _t: &Theme,
+    label: impl Into<SharedString>,
+    bg: Hsla,
+    hover: Hsla,
+    border: Hsla,
+    text: Hsla,
+) -> Div {
     div()
         .h(px(32.))
         .px(px(14.))
@@ -40,18 +67,13 @@ pub fn button(t: &Theme, label: impl Into<SharedString>) -> Div {
         .justify_center()
         .rounded(px(6.))
         .border_1()
-        .border_color(t.border_strong)
-        .bg(t.border)
-        .text_color(t.text)
+        .border_color(border)
+        .bg(bg)
+        .text_color(text)
         .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
         .child(label.into())
-}
-
-pub fn primary_button(t: &Theme, label: impl Into<SharedString>) -> Div {
-    button(t, label)
-        .bg(t.accent_strong)
-        .border_color(t.accent)
-        .text_color(gpui::white())
 }
 
 /// Two-column label/value row used in device lists and detail panels.
@@ -82,6 +104,7 @@ pub fn radio(t: &Theme, checked: bool) -> impl IntoElement {
         .rounded_full()
         .border_1()
         .border_color(if checked { t.accent } else { t.border_strong })
+        .group_hover(CHOICE, |s| s.border_color(t.accent))
         .flex()
         .items_center()
         .justify_center()
@@ -98,6 +121,7 @@ pub fn checkbox(t: &Theme, checked: bool) -> impl IntoElement {
         .rounded(px(4.))
         .border_1()
         .border_color(if checked { t.accent } else { t.border_strong })
+        .group_hover(CHOICE, |s| s.border_color(t.accent))
         .flex()
         .items_center()
         .justify_center()
@@ -126,4 +150,29 @@ pub fn input_box(t: &Theme, id: &'static str, input: Entity<InputState>) -> Stat
         .border_1()
         .border_color(t.border_strong)
         .child(input)
+}
+
+/// The box Help opens above a dialog page: what the page is for and what
+/// its choices mean.
+pub fn help_panel(t: &Theme, id: &'static str, title: &str, text: &'static str) -> Div {
+    div()
+        .debug_selector(move || id.to_owned())
+        .mb(px(16.))
+        .px(px(14.))
+        .py(px(12.))
+        .rounded(px(8.))
+        .bg(t.info_bg)
+        .border_1()
+        .border_color(t.info_border)
+        .text_color(t.text_body)
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.info_text)
+                .child(SharedString::from(title.to_owned())),
+        )
+        .children(text.split("\n\n").map(|para| div().child(para)))
 }

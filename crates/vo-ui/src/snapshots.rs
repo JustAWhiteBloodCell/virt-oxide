@@ -803,18 +803,14 @@ fn action(
     enabled: bool,
     primary: bool,
 ) -> gpui::Stateful<Div> {
-    let b = if primary && enabled {
-        button(t, label)
-    } else {
-        button(t, label).bg(t.surface)
+    let b = match (enabled, primary) {
+        (true, true) => button(t, label),
+        (true, false) => crate::widgets::button_on(t, label, t.surface, t.border_strong),
+        (false, _) => crate::widgets::button_on(t, label, t.surface, t.surface)
+            .text_color(t.off)
+            .cursor_default(),
     };
-    b.id(id)
-        .debug_selector(move || id.to_owned())
-        .w_full()
-        .when(!enabled, |d| d.text_color(t.off))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|d| d.bg(t.border_strong))
-        })
+    b.id(id).debug_selector(move || id.to_owned()).w_full()
 }
 
 impl Render for SnapshotManager {

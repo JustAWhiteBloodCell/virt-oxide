@@ -3093,6 +3093,7 @@ impl MainWindow {
                     .text_color(t.text_muted)
                     .id("tool-search")
                     .debug_selector(|| "tool-search".into())
+                    .hover(|d| d.border_color(t.accent).text_color(t.text_body))
                     .cursor_pointer()
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -3523,6 +3524,7 @@ impl MainWindow {
                             .cursor_pointer()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.link)
+                            .hover(|d| d.underline())
                             .child(if kind.is_empty() {
                                 "Add a display"
                             } else {
@@ -3621,6 +3623,8 @@ impl MainWindow {
             div()
                 .py(px(8.))
                 .px(px(10.))
+                .rounded(px(6.))
+                .hover(|d| d.bg(t.border))
                 .text_size(px(14.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.link)
@@ -3689,6 +3693,9 @@ impl MainWindow {
                                     .gap(px(8.))
                                     .py(px(8.))
                                     .px(px(10.))
+                                    .rounded(px(6.))
+                                    .group(crate::widgets::CHOICE)
+                                    .hover(|d| d.bg(t.border))
                                     .cursor_pointer()
                                     .text_color(t.text_body)
                                     .child(crate::widgets::checkbox(t, autostart))
