@@ -68,6 +68,11 @@ so it follows the device to any port. The change takes effect at the next
 power on. To plug a device into a running VM right away (and keep it in
 its definition), use the USB button in the toolbar.
 
+A running VM's **serial console** (toolbar terminal button, or View >
+Serial Console) shows the guest's first serial port as text. It's handy for
+servers without graphics, or when the display won't come up. Click in it
+to type.
+
 A running VM's Summary page graphs its CPU, memory, disk and network use
 over the last minute, read from libvirt every second. Memory shows what the
 guest uses when it has a balloon driver, otherwise what it has.

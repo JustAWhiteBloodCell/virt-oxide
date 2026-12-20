@@ -17,6 +17,7 @@ pub mod prefs;
 pub mod snapshots;
 pub mod storage;
 pub mod summary;
+pub mod terminal;
 pub mod usage;
 pub mod vm_ops;
 pub mod vmx;

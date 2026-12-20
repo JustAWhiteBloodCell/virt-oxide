@@ -1,0 +1,113 @@
+//! The serial console of a running VM, end to end: a real host worker on
+//! the fake hypervisor, whose VMs run a getty that echoes.
+
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use vo_core::library::{HostKind, HostNode};
+use vo_libvirt::Hypervisor;
+use vo_ui::fixtures;
+use vo_ui::main_window::MainWindow;
+
+fn window(cx: &mut TestAppContext) -> (Entity<MainWindow>, &mut VisualTestContext) {
+    cx.executor().allow_parking();
+    cx.update(vo_ui::bind_keys);
+    let h = fixtures::local_system();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(
+            vec![HostNode::connecting("This computer", HostKind::System)],
+            cx,
+        );
+        w.attach_worker(
+            0,
+            move || Ok(Box::new(h.clone()) as Box<dyn Hypervisor>),
+            None,
+            cx,
+        );
+        w
+    });
+    (view, cx)
+}
+
+fn wait_until(
+    cx: &mut VisualTestContext,
+    what: &str,
+    mut f: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if f(cx) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn screen(view: &Entity<MainWindow>, cx: &mut VisualTestContext) -> String {
+    view.read_with(cx, |w, cx| {
+        w.active_serial()
+            .map(|s| s.read(cx).text())
+            .unwrap_or_default()
+    })
+}
+
+#[gpui::test]
+fn the_serial_console_shows_the_guest_and_takes_typing(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    wait_until(cx, "domains", |cx| {
+        view.read_with(cx, |w, _| !w.hosts()[0].vms.is_empty())
+    });
+    view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
+    wait_until(cx, "toolbar", |cx| cx.debug_bounds("tool-serial").is_some());
+    let at = cx.debug_bounds("tool-serial").unwrap().center();
+    cx.simulate_click(at, Modifiers::none());
+    wait_until(cx, "login prompt", |cx| {
+        screen(&view, cx).contains("win11-dev login:")
+    });
+    assert!(cx.debug_bounds("serial-console").is_some());
+    assert!(view.read_with(cx, |w, _| w.active_console()).is_none());
+    // Typing goes to the guest once the console has focus.
+    let at = cx.debug_bounds("serial-console").unwrap().center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.simulate_keystrokes("r o o t enter");
+    wait_until(cx, "echo", |cx| screen(&view, cx).contains("login: root"));
+    // Back to the graphical console.
+    let at = cx.debug_bounds("tool-serial").unwrap().center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |w, _| w.active_serial()).is_none());
+}
+
+#[gpui::test]
+fn a_powered_off_vm_has_no_serial_console_button(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    wait_until(cx, "domains", |cx| {
+        view.read_with(cx, |w, _| !w.hosts()[0].vms.is_empty())
+    });
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tool-serial").is_none());
+}
+
+#[test]
+fn serial_console_screen() {
+    let mut s = vo_snap::SnapContext::new(vo_ui::assets::fonts(), vo_ui::theme::UI_FONT);
+    let image = s.render_view(gpui::size(gpui::px(800.), gpui::px(520.)), |_, cx| {
+        let (ours, _guest) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut v = vo_ui::serial::SerialView::new("fedora-41", ours, cx);
+        v.feed(
+            b"\r\nFedora Linux 41 (Server Edition)\r\nKernel 6.11.4-301.fc41.x86_64 on an x86_64 (ttyS0)\r\n\r\n\
+              Web console: https://fedora-41:9090/\r\n\r\nfedora-41 login: root\r\nPassword: \r\n\
+              Last login: Sat Dec 19 21:04:11 on ttyS0\r\n[root@fedora-41 ~]# uptime\r\n \
+              10:31:02 up 3 days,  2:14,  1 user,  load average: 0.08, 0.03, 0.01\r\n[root@fedora-41 ~]# ",
+            cx,
+        );
+        v
+    });
+    vo_snap::assert_snapshot!("serial_console", image);
+}

@@ -10,6 +10,7 @@ pub mod main_window;
 pub mod networks;
 pub mod palette;
 pub mod pop_out;
+pub mod serial;
 pub mod settings;
 pub mod snapshots;
 pub mod storage;

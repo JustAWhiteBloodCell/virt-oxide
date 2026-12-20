@@ -608,6 +608,11 @@ pub trait Hypervisor: Send {
             "this connection can't rename VMs".into(),
         ))
     }
+    /// The running VM's first serial console, as a byte stream: what the
+    /// guest writes comes out, what's written goes to the guest.
+    fn open_serial(&self, _name: &str) -> Result<UnixStream> {
+        Err(unsupported("open serial consoles"))
+    }
     /// The running VM's counters, for live usage graphs.
     fn stats(&self, _name: &str) -> Result<DomainStats> {
         Err(unsupported("read usage counters"))
@@ -1106,6 +1111,42 @@ impl Hypervisor for FakeHypervisor {
 
     fn reset(&mut self, name: &str) -> Result<()> {
         self.restart(name, "reset")
+    }
+
+    fn open_serial(&self, name: &str) -> Result<UnixStream> {
+        if !matches!(self.state(name)?, PowerState::Running | PowerState::Paused) {
+            return Err(HypervisorError::NotRunning(name.to_owned()));
+        }
+        // A getty that echoes what's typed.
+        let (ours, mut guest) =
+            UnixStream::pair().map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+        let prompt = format!("\r\n{name} login: ");
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if guest.write_all(prompt.as_bytes()).is_err() {
+                return;
+            }
+            let mut buf = [0u8; 256];
+            while let Ok(n) = guest.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let echo: Vec<u8> = buf[..n]
+                    .iter()
+                    .flat_map(|&b| {
+                        if b == b'\r' {
+                            vec![b'\r', b'\n']
+                        } else {
+                            vec![b]
+                        }
+                    })
+                    .collect();
+                if guest.write_all(&echo).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(ours)
     }
 
     fn stats(&self, name: &str) -> Result<DomainStats> {

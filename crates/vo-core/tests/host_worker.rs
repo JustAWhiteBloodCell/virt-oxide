@@ -1423,3 +1423,31 @@ fn a_usb_device_plugs_into_a_running_vm_and_its_definition() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_running_vm_opens_its_serial_console() {
+    use std::io::{Read, Write};
+    let (w, rx) = spawn(fake());
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::OpenSerial("win11-dev".into()));
+    let HostEvent::Serial { name, socket } = next(&rx) else {
+        panic!("expected a serial console")
+    };
+    assert_eq!(name, "win11-dev");
+    let mut s = socket.take().expect("taken once");
+    assert!(socket.take().is_none());
+    s.set_read_timeout(Some(WAIT)).unwrap();
+    let mut got = Vec::new();
+    let mut buf = [0u8; 64];
+    while !String::from_utf8_lossy(&got).contains("login: ") {
+        let n = s.read(&mut buf).unwrap();
+        got.extend_from_slice(&buf[..n]);
+    }
+    s.write_all(b"root\r").unwrap();
+    let mut echo = Vec::new();
+    while !String::from_utf8_lossy(&echo).contains("root\r\n") {
+        let n = s.read(&mut buf).unwrap();
+        echo.extend_from_slice(&buf[..n]);
+    }
+}

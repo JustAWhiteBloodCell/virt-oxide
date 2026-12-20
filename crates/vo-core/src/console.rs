@@ -50,6 +50,35 @@ impl PartialEq for GraphicsSocket {
 
 impl Eq for GraphicsSocket {}
 
+/// A VM's serial console stream, handed from the host worker to the UI.
+/// Taken once.
+#[derive(Clone, Default)]
+pub struct SerialSocket(Arc<Mutex<Option<UnixStream>>>);
+
+impl SerialSocket {
+    pub fn new(stream: UnixStream) -> Self {
+        Self(Arc::new(Mutex::new(Some(stream))))
+    }
+
+    pub fn take(&self) -> Option<UnixStream> {
+        self.0.lock().expect("serial socket").take()
+    }
+}
+
+impl std::fmt::Debug for SerialSocket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SerialSocket")
+    }
+}
+
+impl PartialEq for SerialSocket {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SerialSocket {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsoleEvent {
     /// The handshake finished; frames follow.

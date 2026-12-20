@@ -85,6 +85,9 @@ pub enum HostCommand {
     FetchCaps,
     /// Grab the VM's screen for the Summary page.
     Screenshot(String),
+    /// Open the running VM's serial console; answered by
+    /// [`HostEvent::Serial`].
+    OpenSerial(String),
     /// Read a running VM's usage counters; answered by [`HostEvent::Stats`].
     FetchStats(String),
     /// Open the running VM's display; answered by [`HostEvent::Console`].
@@ -188,7 +191,10 @@ impl HostCommand {
             | Self::DeleteNetwork(_)
             | Self::FetchStorage
             | Self::Storage(_) => None,
-            Self::Screenshot(n) | Self::OpenConsole(n) | Self::FetchStats(n) => Some(n.clone()),
+            Self::Screenshot(n)
+            | Self::OpenConsole(n)
+            | Self::FetchStats(n)
+            | Self::OpenSerial(n) => Some(n.clone()),
             Self::Define { xml, .. } => Domain::parse(xml).ok().map(|d| d.name().to_owned()),
             Self::FetchSnapshots(n)
             | Self::TakeSnapshot { name: n, .. }
@@ -231,6 +237,7 @@ impl HostCommand {
             Self::FetchResources => "list the networks and storage of",
             Self::Screenshot(_) => "take a screenshot of",
             Self::FetchStats(_) => "read the usage of",
+            Self::OpenSerial(_) => "open the serial console of",
             Self::OpenConsole(_) => "open the console of",
             Self::FetchXml(_) => "read the configuration of",
             Self::Start(_) => "power on",
@@ -312,6 +319,11 @@ pub enum HostEvent {
     Console {
         name: String,
         socket: GraphicsSocket,
+    },
+    /// The VM's serial console stream.
+    Serial {
+        name: String,
+        socket: crate::console::SerialSocket,
     },
     /// The console can't open: the VM's display is `kind` (`spice`), not
     /// VNC, or it has none (`kind` empty).
@@ -585,6 +597,12 @@ where
                 });
                 Ok(())
             }
+            HostCommand::OpenSerial(name) => hv.open_serial(name).map(|s| {
+                (self.emit)(HostEvent::Serial {
+                    name: name.clone(),
+                    socket: crate::console::SerialSocket::new(s),
+                })
+            }),
             HostCommand::OpenConsole(name) => match hv.open_graphics(name) {
                 Ok(s) => {
                     (self.emit)(HostEvent::Console {
@@ -739,6 +757,7 @@ where
                 | HostCommand::FetchResources
                 | HostCommand::Screenshot(_)
                 | HostCommand::FetchStats(_)
+                | HostCommand::OpenSerial(_)
                 | HostCommand::SetUsb { .. }
                 | HostCommand::OpenConsole(_)
                 | HostCommand::FetchSnapshots(_)

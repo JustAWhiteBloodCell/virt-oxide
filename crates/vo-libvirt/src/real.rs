@@ -203,6 +203,47 @@ impl Hypervisor for LibvirtHypervisor {
         self.lookup(name)?.reset().map(|_| ()).map_err(lv)
     }
 
+    fn open_serial(&self, name: &str) -> Result<std::os::unix::net::UnixStream> {
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+        let dom = self.lookup(name)?;
+        if !matches!(power_state(&dom)?, PowerState::Running | PowerState::Paused) {
+            return Err(HypervisorError::NotRunning(name.to_owned()));
+        }
+        let stream = Arc::new(virt::stream::Stream::new(&self.conn, 0).map_err(lv)?);
+        // FORCE takes the console from another client (virsh console).
+        dom.open_console(None, &stream, virt::sys::VIR_DOMAIN_CONSOLE_FORCE)
+            .map_err(lv)?;
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair()
+            .map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+        let mut to_ui = theirs
+            .try_clone()
+            .map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+        let mut from_ui = theirs;
+        let rx = Arc::clone(&stream);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = rx.recv(&mut buf) {
+                if n <= 0 || to_ui.write_all(&buf[..n as usize]).is_err() {
+                    break;
+                }
+            }
+            let _ = to_ui.shutdown(std::net::Shutdown::Both);
+        });
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = from_ui.read(&mut buf) {
+                if n == 0 || stream.send(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            if let Ok(s) = Arc::try_unwrap(stream) {
+                let _ = s.abort();
+            }
+        });
+        Ok(ours)
+    }
+
     fn stats(&self, name: &str) -> Result<crate::DomainStats> {
         let d = self.lookup(name)?;
         let at_ns = std::time::SystemTime::now()

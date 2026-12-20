@@ -97,6 +97,8 @@ struct VmTab {
     config: TabConfig,
     /// Show the Summary page even though a console is open.
     summary: bool,
+    /// Show the serial console instead of the graphical one.
+    serial: bool,
 }
 
 /// Who a Browse… is for.
@@ -209,6 +211,8 @@ pub struct MainWindow {
     opening: HashSet<VmKey>,
     /// Recent usage of running VMs in open tabs.
     usage: HashMap<VmKey, vo_core::usage::UsageHistory>,
+    /// Serial consoles of open tabs.
+    serials: HashMap<VmKey, (Entity<crate::serial::SerialView>, Subscription)>,
     /// Live consoles of open tabs.
     consoles: HashMap<VmKey, (Entity<ConsoleView>, Subscription)>,
     /// Consoles asked of a host and not yet answered.
@@ -268,6 +272,7 @@ impl MainWindow {
             hosts_file: None,
             screens: HashMap::new(),
             consoles: HashMap::new(),
+            serials: HashMap::new(),
             usage: HashMap::new(),
             popped: HashMap::new(),
             opening: HashSet::new(),
@@ -548,6 +553,7 @@ impl MainWindow {
                 Command::ShowSummary => self.show_summary(cx),
                 Command::FullScreen => self.toggle_full_screen(window, cx),
                 Command::PopOut => self.toggle_pop_out(cx),
+                Command::SerialConsole => self.toggle_serial(cx),
                 Command::ToggleAutostart => self.toggle_autostart(cx),
                 Command::ToggleLibrary => self.toggle_library(cx),
                 Command::ToggleToolbarLabels => self.toggle_toolbar_labels(cx),
@@ -1307,6 +1313,7 @@ impl MainWindow {
                 // A powered-off VM has no screen; don't show its last one.
                 self.screens.remove(&key);
                 self.usage.remove(&key);
+                self.serials.remove(&key);
                 continue;
             }
             if self.links[tab.host].is_some()
@@ -1328,6 +1335,7 @@ impl MainWindow {
     pub fn show_console(&mut self, cx: &mut Context<Self>) {
         let Some(i) = self.active else { return };
         self.tabs[i].summary = false;
+        self.tabs[i].serial = false;
         let key = (self.tabs[i].host, self.tabs[i].name.clone());
         if let Some(handle) = self.popped.get(&key).copied() {
             cx.defer(move |cx| {
@@ -1337,6 +1345,61 @@ impl MainWindow {
         }
         self.console_off.remove(&key);
         self.sync_consoles(cx);
+    }
+
+    /// Shows the open VM's serial console, opening it if needed; shows
+    /// the graphical console again if it already shows.
+    pub fn toggle_serial(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        if self.tabs[i].serial {
+            self.show_console(cx);
+            return;
+        }
+        let key = (self.tabs[i].host, self.tabs[i].name.clone());
+        self.tabs[i].serial = true;
+        self.tabs[i].summary = false;
+        if !self.serials.contains_key(&key) {
+            self.send(key.0, HostCommand::OpenSerial(key.1));
+        }
+        cx.notify();
+    }
+
+    /// The serial console the open tab shows, if it shows one.
+    pub fn active_serial(&self) -> Option<Entity<crate::serial::SerialView>> {
+        let tab = &self.tabs[self.active?];
+        if !tab.serial {
+            return None;
+        }
+        self.serials
+            .get(&(tab.host, tab.name.clone()))
+            .map(|(s, _)| s.clone())
+    }
+
+    fn serial_opened(
+        &mut self,
+        host: usize,
+        name: String,
+        socket: vo_core::console::SerialSocket,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (host, name);
+        let open_tab = self.tabs.iter().any(|t| t.host == host && t.name == key.1);
+        let Some(stream) = socket.take() else { return };
+        if !open_tab || self.serials.contains_key(&key) {
+            return;
+        }
+        let view = cx.new(|cx| crate::serial::SerialView::new(&key.1, stream, cx));
+        let k = key.clone();
+        let sub = cx.subscribe(
+            &view,
+            move |this, _, ev: &crate::serial::SerialEvent, cx| {
+                let crate::serial::SerialEvent::Closed = ev;
+                this.serials.remove(&k);
+                cx.notify();
+            },
+        );
+        self.serials.insert(key, (view, sub));
+        cx.notify();
     }
 
     /// Opens `name`'s console again after it closed while the VM ran on.
@@ -1486,6 +1549,7 @@ impl MainWindow {
     pub fn show_summary(&mut self, cx: &mut Context<Self>) {
         if let Some(i) = self.active {
             self.tabs[i].summary = true;
+            self.tabs[i].serial = false;
             cx.notify();
         }
     }
@@ -1500,7 +1564,7 @@ impl MainWindow {
     /// The console of the active tab, if it has one and shows it.
     pub fn active_console(&self) -> Option<Entity<ConsoleView>> {
         let tab = &self.tabs[self.active?];
-        if tab.summary || self.popped.contains_key(&(tab.host, tab.name.clone())) {
+        if tab.summary || tab.serial || self.popped.contains_key(&(tab.host, tab.name.clone())) {
             return None;
         }
         self.consoles
@@ -1744,6 +1808,7 @@ impl MainWindow {
                 self.sync_consoles(cx);
             }
             HostEvent::Console { name, socket } => self.console_opened(host, name, socket, cx),
+            HostEvent::Serial { name, socket } => self.serial_opened(host, name, socket, cx),
             HostEvent::NoVncDisplay { name, kind } => {
                 let key = (host, name);
                 self.console_pending.remove(&key);
@@ -1987,6 +2052,7 @@ impl MainWindow {
             name: name.to_owned(),
             config,
             summary: false,
+            serial: false,
         });
         self.active = Some(self.tabs.len() - 1);
         cx.notify();
@@ -2056,6 +2122,7 @@ impl MainWindow {
         self.close_pop_out(&key, cx);
         // Dropping the console view hangs up.
         self.consoles.remove(&key);
+        self.serials.remove(&key);
         self.console_pending.remove(&key);
         self.console_off.remove(&key);
         self.active = match self.active {
@@ -2462,6 +2529,18 @@ impl MainWindow {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_console(cx)))
             }
         });
+        let serial = running.then(|| {
+            self.tool_button(
+                "tool-serial",
+                Icon::Terminal,
+                "Serial console",
+                None,
+                true,
+                None,
+                cx,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_serial(cx)))
+        });
         let console_tools = console.then(|| {
             [
                 self.tool_button(
@@ -2519,6 +2598,7 @@ impl MainWindow {
             .child(usb)
             .when(view_toggle.is_some(), |d| d.child(sep()))
             .children(view_toggle)
+            .children(serial)
             .children(console_tools.into_iter().flatten())
             .children(pop)
             .child(div().flex_1())
@@ -3359,8 +3439,23 @@ impl Render for MainWindow {
             self.popped
                 .contains_key(&(self.tabs[i].host, self.tabs[i].name.clone()))
         });
+        let serial_tab = self.active.filter(|&i| self.tabs[i].serial);
         let content = match (self.active, self.active_console()) {
             (Some(_), Some(console)) => console.into_any_element(),
+            (Some(i), None) if serial_tab.is_some() => match self.active_serial() {
+                Some(s) => s.into_any_element(),
+                None => div()
+                    .id("serial-connecting")
+                    .flex_1()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::black())
+                    .text_color(t.text_muted)
+                    .child(format!("Opening {}'s serial console…", self.tabs[i].name))
+                    .into_any_element(),
+            },
             (Some(i), None) if popped.is_some() => {
                 self.popped_placeholder(i, cx).into_any_element()
             }

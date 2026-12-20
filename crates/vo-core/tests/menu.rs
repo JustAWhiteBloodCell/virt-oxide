@@ -121,6 +121,7 @@ fn view_switches_console_and_summary_only_for_a_running_vm() {
             "Show Toolbar Labels",
             "Console",
             "Summary",
+            "Serial Console",
             "Full Screen",
             "Open in New Window",
             "Switch Light/Dark Theme"
