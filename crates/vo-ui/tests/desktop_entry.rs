@@ -52,3 +52,24 @@ fn a_packaged_install_is_left_to_the_package() {
     assert!(!home.exists());
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn an_appimage_launches_the_appimage_not_its_mount() {
+    use vo_ui::desktop_entry::launcher;
+    assert_eq!(
+        launcher(
+            PathBuf::from("/tmp/.mount_virt-oxAbc/usr/bin/virt-oxide"),
+            Some(PathBuf::from(
+                "/home/will/Apps/virt-oxide-0.1.0-x86_64.AppImage"
+            ))
+        ),
+        PathBuf::from("/home/will/Apps/virt-oxide-0.1.0-x86_64.AppImage")
+    );
+    assert_eq!(
+        launcher(
+            PathBuf::from("/home/will/src/target/release/virt-oxide"),
+            None
+        ),
+        PathBuf::from("/home/will/src/target/release/virt-oxide")
+    );
+}

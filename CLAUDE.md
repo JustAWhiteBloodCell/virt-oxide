@@ -76,6 +76,7 @@ each new one.
 | Library rows squashed in a short window | `rows_keep_their_height_in_a_short_window` |
 | Window size not remembered (VMware remembers) | `resizing_the_window_is_remembered`, `open_tabs_come_back_at_the_next_start`, `a_vms_window_comes_back_at_its_last_size` |
 | Hosts couldn't fold; no tray | `a_host_folds_shut_and_stays_that_way`, `tests/tray.rs` |
+| Wanted an AppImage (release build) | `an_appimage_launches_the_appimage_not_its_mount`, CI `appimage` job |
 
 ## Checks
 

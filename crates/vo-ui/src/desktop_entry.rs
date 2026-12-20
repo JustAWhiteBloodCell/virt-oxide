@@ -68,9 +68,22 @@ pub fn install_for_user_here() -> std::io::Result<bool> {
         .map(PathBuf::from)
         .or_else(|| env("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .ok_or_else(|| std::io::Error::other("no home folder"))?;
-    let system: Vec<PathBuf> = env("XDG_DATA_DIRS")
-        .map(|v| std::env::split_paths(&v).collect())
-        .unwrap_or_else(|| vec!["/usr/local/share".into(), "/usr/share".into()]);
-    let exe = std::env::current_exe()?;
+    let appimage = env("APPIMAGE").map(PathBuf::from);
+    // An AppImage's own share folder is on XDG_DATA_DIRS, but it isn't
+    // installed anywhere: the entry is ours to write.
+    let system: Vec<PathBuf> = match &appimage {
+        Some(_) => Vec::new(),
+        None => env("XDG_DATA_DIRS")
+            .map(|v| std::env::split_paths(&v).collect())
+            .unwrap_or_else(|| vec!["/usr/local/share".into(), "/usr/share".into()]),
+    };
+    let exe = launcher(std::env::current_exe()?, appimage);
     install_for_user(&data_home, &exe, &system)
+}
+
+/// What the launcher should run: the AppImage file itself when running
+/// from one (the binary inside lives in a mount that goes away), else
+/// this binary.
+pub fn launcher(exe: PathBuf, appimage: Option<PathBuf>) -> PathBuf {
+    appimage.unwrap_or(exe)
 }

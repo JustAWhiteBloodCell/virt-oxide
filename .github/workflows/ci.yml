@@ -63,3 +63,30 @@ jobs:
         with:
           name: fedora-rpm
           path: target/rpm/RPMS/*/*.rpm
+
+  appimage:
+    # A release-mode AppImage. Built on the oldest supported Ubuntu so the
+    # glibc it needs is old enough for most distros.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache && df -h /
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvirt-dev pkg-config clang file \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libfontconfig-dev
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: packaging/appimage/build.sh
+      - name: Runs
+        run: |
+          APPIMAGE_EXTRACT_AND_RUN=1 target/appimage/virt-oxide-*-x86_64.AppImage --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: target/appimage/*.AppImage
