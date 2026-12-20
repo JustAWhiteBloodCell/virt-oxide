@@ -336,3 +336,22 @@ fn going_to_a_snapshot_reconnects_the_console(cx: &mut TestAppContext) {
         None
     );
 }
+
+#[gpui::test]
+fn tab_goes_to_the_guest_not_to_focus_navigation(cx: &mut TestAppContext) {
+    // The app's text inputs bind Tab to move focus; the console must win.
+    cx.update(vo_ui::init_components);
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    cx.simulate_keystrokes("ctrl-g");
+    cx.simulate_keystrokes("tab shift-tab");
+    wait_for_input(&h, "win11-dev", |got| {
+        got.iter()
+            .filter(|i| matches!(i, Input::Key { down: true, keysym: 0xff09 }))
+            .count()
+            >= 2
+    });
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    assert!(console.read_with(cx, |c, _| c.grabbed()), "focus stayed put");
+}

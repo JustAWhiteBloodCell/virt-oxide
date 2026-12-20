@@ -20,6 +20,7 @@ use vo_model::{Domain, PowerState};
 use crate::connect::{ConnectDialog, ConnectEvent, TestStatus};
 use crate::console::{ConsoleView, ConsoleViewEvent};
 use crate::networks::{NetworkEditor, NetworkEditorEvent};
+use crate::palette::{CommandPalette, PaletteEvent};
 use crate::settings::{SettingsDialog, SettingsEvent};
 use crate::snapshots::{SnapshotEvent, SnapshotManager};
 use crate::storage::{StorageEvent, StorageManager};
@@ -28,9 +29,10 @@ use crate::widgets::{button, caps_heading, dot, kv_row, mono};
 use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
 use crate::xml_history::{XmlHistoryDialog, XmlHistoryEvent};
 use crate::{
-    CloseTab, GrabConsole, NewVm, OpenSettings, OpenSnapshots, Pause, PowerOff, PowerOn,
-    SendCtrlAltDel, ShutDown,
+    CloseTab, GrabConsole, NewVm, OpenPalette, OpenSettings, OpenSnapshots, Pause, PowerOff,
+    PowerOn, SendCtrlAltDel, ShutDown,
 };
+use vo_core::palette::{Command, PaletteAction};
 use vo_core::xml_history::XmlHistory;
 
 /// Where the main window sends commands for one host. In the app this is the
@@ -126,6 +128,8 @@ pub struct MainWindow {
     snapshots: Option<(VmKey, Entity<SnapshotManager>, Subscription)>,
     /// The open Configuration History and the VM it shows.
     xml_history: Option<(VmKey, Entity<XmlHistoryDialog>, Subscription)>,
+    /// The open command palette.
+    palette: Option<(Entity<CommandPalette>, Subscription)>,
     /// Where each VM's saved definitions are kept, shared with the host
     /// workers; `None` keeps no history.
     history_store: Option<XmlHistory>,
@@ -175,6 +179,7 @@ impl MainWindow {
             wizard: None,
             snapshots: None,
             xml_history: None,
+            palette: None,
             history_store: None,
             networks: None,
             storage: None,
@@ -273,6 +278,57 @@ impl MainWindow {
         self.send(key.0, HostCommand::FetchXmlHistory(key.1.clone()));
         self.xml_history = Some((key, dialog, sub));
         cx.notify();
+    }
+
+    /// Opens the command palette over the window, its search field
+    /// focused.
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self
+            .active
+            .map(|i| (self.tabs[i].host, self.tabs[i].name.as_str()));
+        let items = vo_core::palette::items(&self.hosts, active);
+        let palette = cx.new(|cx| CommandPalette::new(items, window, cx));
+        palette.update(cx, |p, cx| p.focus(window, cx));
+        let sub = cx.subscribe_in(
+            &palette,
+            window,
+            |this, _, ev: &PaletteEvent, window, cx| {
+                this.palette = None;
+                if let PaletteEvent::Run(action) = ev {
+                    this.run_palette(action.clone(), window, cx);
+                }
+                let focus = this.focus.clone();
+                window.focus(&focus, cx);
+                cx.notify();
+            },
+        );
+        self.palette = Some((palette, sub));
+        cx.notify();
+    }
+
+    pub fn palette(&self) -> Option<Entity<CommandPalette>> {
+        self.palette.as_ref().map(|(p, _)| p.clone())
+    }
+
+    fn run_palette(&mut self, action: PaletteAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            PaletteAction::OpenVm { host, name } => self.request_open(host, &name, cx),
+            PaletteAction::Run(c) => match c {
+                Command::NewVm => self.open_new_vm(cx),
+                Command::ConnectHost => self.open_connect(window, cx),
+                Command::NetworkEditor => self.open_networks(window, cx),
+                Command::StorageManager => self.open_storage(window, cx),
+                Command::PowerOn => self.power(Power::On, cx),
+                Command::Resume => self.power(Power::Resume, cx),
+                Command::Pause => self.power(Power::Pause, cx),
+                Command::ShutDown => self.power(Power::ShutDown, cx),
+                Command::PowerOff => self.power(Power::Off, cx),
+                Command::OpenConsole => self.show_console(cx),
+                Command::Settings => self.open_settings(cx),
+                Command::Snapshots => self.open_snapshots(false, window, cx),
+                Command::XmlHistory => self.open_xml_history(cx),
+            },
+        }
     }
 
     pub fn xml_history_dialog(&self) -> Option<Entity<XmlHistoryDialog>> {
@@ -1187,17 +1243,38 @@ impl MainWindow {
     }
 
     fn close_active(&mut self, _: &CloseTab, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(i) = self.active.take() {
-            let tab = self.tabs.remove(i);
-            let key = (tab.host, tab.name);
-            // Dropping the console view hangs up.
-            self.consoles.remove(&key);
-            self.console_pending.remove(&key);
-            self.console_off.remove(&key);
-            // Like VMware: focus moves to the tab on the left, Home for the first.
-            self.active = i.checked_sub(1);
+        if let Some(i) = self.active {
+            self.close_tab(i, cx);
+        }
+    }
+
+    /// Shows tab `index` (`None` is Home).
+    pub fn select_tab(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        if index.is_none_or(|i| i < self.tabs.len()) {
+            self.active = index;
             cx.notify();
         }
+    }
+
+    /// Closes VM tab `i`, hanging up its console.
+    pub fn close_tab(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(i);
+        let key = (tab.host, tab.name);
+        // Dropping the console view hangs up.
+        self.consoles.remove(&key);
+        self.console_pending.remove(&key);
+        self.console_off.remove(&key);
+        self.active = match self.active {
+            // Like VMware: focus moves to the tab on the left, Home for the
+            // first.
+            Some(a) if a == i => i.checked_sub(1),
+            Some(a) if a > i => Some(a - 1),
+            other => other,
+        };
+        cx.notify();
     }
 
     fn state_color(&self, s: PowerState) -> Hsla {
@@ -1356,6 +1433,14 @@ impl MainWindow {
                     .border_1()
                     .border_color(t.border_strong)
                     .text_color(t.text_muted)
+                    .id("tool-search")
+                    .debug_selector(|| "tool-search".into())
+                    .cursor_pointer()
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_palette(window, cx)
+                        }),
+                    )
                     .child("Search VMs, hosts, commands")
                     .child(
                         mono("Ctrl K")
@@ -1485,24 +1570,52 @@ impl MainWindow {
         list.child(div().flex_1())
     }
 
-    fn tab_strip(&self) -> impl IntoElement {
+    fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
-        let tab = |label: String, color: Option<Hsla>, active: bool| {
+        // `index`: None for Home.
+        let tab = |index: Option<usize>, label: String, color: Option<Hsla>, active: bool| {
+            let id = match index {
+                Some(i) => format!("tab-{i}"),
+                None => "tab-home".to_owned(),
+            };
+            let sel = id.clone();
             div()
+                .id(SharedString::from(id))
+                .debug_selector(move || sel.clone())
                 .h(px(32.))
                 .px(px(12.))
                 .flex()
                 .items_center()
                 .gap(px(6.))
                 .rounded_t(px(6.))
+                .cursor_pointer()
                 .text_color(if active { gpui::white() } else { t.text_body })
                 .when(active, |d| {
                     d.bg(t.bg).border_1().border_b_0().border_color(t.border)
                 })
+                .when(!active, |d| d.hover(|d| d.bg(t.border)))
                 .children(color.map(dot))
                 .child(label)
-                .when(color.is_some(), |d| {
-                    d.child(div().text_color(t.off).child("×"))
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.select_tab(index, cx)),
+                )
+                .when_some(index, |d, i| {
+                    let close = format!("tab-close-{i}");
+                    let sel = close.clone();
+                    d.child(
+                        div()
+                            .id(SharedString::from(close))
+                            .debug_selector(move || sel.clone())
+                            .px(px(3.))
+                            .rounded(px(4.))
+                            .text_color(t.off)
+                            .hover(|d| d.text_color(t.text).bg(t.border_strong))
+                            .child("×")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(i, cx)
+                            })),
+                    )
                 })
         };
         div()
@@ -1513,9 +1626,10 @@ impl MainWindow {
             .bg(t.panel)
             .border_b_1()
             .border_color(t.border)
-            .child(tab("Home".into(), None, self.active.is_none()))
+            .child(tab(None, "Home".into(), None, self.active.is_none()))
             .children(self.tabs.iter().enumerate().map(|(i, vm)| {
                 tab(
+                    Some(i),
                     vm.name.clone(),
                     Some(
                         self.state_color(
@@ -1989,6 +2103,9 @@ impl Render for MainWindow {
                 this.open_snapshots(false, window, cx)
             }))
             .on_action(cx.listener(|this, _: &SendCtrlAltDel, _, cx| this.send_ctrl_alt_del(cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &GrabConsole, window, cx| {
                 if let Some(c) = this.active_console() {
                     c.update(cx, |c, cx| c.grab(window, cx));
@@ -2026,11 +2143,40 @@ impl Render for MainWindow {
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .child(self.tab_strip())
+                            .child(self.tab_strip(cx))
                             .child(content)
                             .child(self.status_bar(cx)),
                     ),
             )
             .children(self.modal())
+            .children(self.palette.as_ref().map(|(p, _)| {
+                div()
+                    .id("palette-backdrop")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .justify_center()
+                    .pt(px(72.))
+                    .bg(gpui::hsla(0., 0., 0., 0.35))
+                    .occlude()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.palette = None;
+                            let focus = this.focus.clone();
+                            window.focus(&focus, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(p.clone()),
+                    )
+            }))
     }
 }

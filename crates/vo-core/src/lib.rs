@@ -11,6 +11,7 @@ pub mod networks;
 pub mod new_vm;
 pub mod osinfo;
 pub mod ova;
+pub mod palette;
 pub mod snapshots;
 pub mod storage;
 pub mod summary;

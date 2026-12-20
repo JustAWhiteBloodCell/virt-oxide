@@ -1,0 +1,197 @@
+//! The command palette (Ctrl+K): what it lists and how typing narrows it.
+//!
+//! It lists the open VM's commands (only those its power state allows),
+//! every VM on every connected host, and the app's own commands. Typing
+//! keeps items whose label, or failing that whose detail, contains the
+//! letters in order; matches at the start of the label or of a word rank
+//! first.
+
+use vo_model::PowerState;
+
+use crate::library::{HostNode, HostStatus};
+
+/// Something the palette can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    NewVm,
+    ConnectHost,
+    NetworkEditor,
+    StorageManager,
+    // The open VM's:
+    PowerOn,
+    Resume,
+    Pause,
+    ShutDown,
+    PowerOff,
+    OpenConsole,
+    Settings,
+    Snapshots,
+    XmlHistory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaletteAction {
+    /// Open (or go to) the VM's tab.
+    OpenVm { host: usize, name: String },
+    /// A command; VM commands act on the open VM.
+    Run(Command),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaletteItem {
+    pub label: String,
+    /// The VM's host and state, or "Command".
+    pub detail: String,
+    pub shortcut: Option<&'static str>,
+    pub action: PaletteAction,
+}
+
+impl PaletteItem {
+    fn command(label: impl Into<String>, shortcut: Option<&'static str>, c: Command) -> Self {
+        Self {
+            label: label.into(),
+            detail: "Command".into(),
+            shortcut,
+            action: PaletteAction::Run(c),
+        }
+    }
+}
+
+/// Everything the palette offers, in the order shown before anything is
+/// typed. `active` is the open VM, as (host, name).
+pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteItem> {
+    let mut out = Vec::new();
+    let state = active.and_then(|(h, n)| {
+        hosts
+            .get(h)?
+            .vms
+            .iter()
+            .find(|v| v.name == n)
+            .map(|v| v.state)
+    });
+    if let (Some((_, name)), Some(state)) = (active, state) {
+        use PowerState::*;
+        let on = matches!(state, Running | Paused);
+        let vm_commands: [(&str, Option<&'static str>, Command, bool); 9] = [
+            (
+                "Power on",
+                Some("Ctrl+B"),
+                Command::PowerOn,
+                matches!(state, ShutOff | Crashed | Suspended),
+            ),
+            ("Resume", None, Command::Resume, state == Paused),
+            ("Open console of", None, Command::OpenConsole, on),
+            (
+                "Pause",
+                Some("Ctrl+Shift+P"),
+                Command::Pause,
+                state == Running,
+            ),
+            (
+                "Shut down",
+                Some("Ctrl+E"),
+                Command::ShutDown,
+                state == Running,
+            ),
+            (
+                "Power off",
+                Some("Ctrl+Alt+E"),
+                Command::PowerOff,
+                matches!(state, Running | Paused | Crashed),
+            ),
+            ("Settings of", Some("Ctrl+D"), Command::Settings, true),
+            (
+                "Snapshot Manager of",
+                Some("Ctrl+M"),
+                Command::Snapshots,
+                true,
+            ),
+            ("Configuration history of", None, Command::XmlHistory, true),
+        ];
+        out.extend(
+            vm_commands
+                .into_iter()
+                .filter(|c| c.3)
+                .map(|(verb, keys, c, _)| PaletteItem::command(format!("{verb} {name}"), keys, c)),
+        );
+    }
+    for (h, host) in hosts.iter().enumerate() {
+        if host.status != HostStatus::Connected {
+            continue;
+        }
+        out.extend(host.vms.iter().map(|v| PaletteItem {
+            label: v.name.clone(),
+            detail: format!("{} · {}", host.label, v.state.label()),
+            shortcut: None,
+            action: PaletteAction::OpenVm {
+                host: h,
+                name: v.name.clone(),
+            },
+        }));
+    }
+    out.extend([
+        PaletteItem::command("New virtual machine…", Some("Ctrl+N"), Command::NewVm),
+        PaletteItem::command("Connect to host…", None, Command::ConnectHost),
+        PaletteItem::command("Virtual Network Editor", None, Command::NetworkEditor),
+        PaletteItem::command("Virtual Storage Manager", None, Command::StorageManager),
+    ]);
+    out
+}
+
+/// Indices of the items matching `query`, best first; all of them, in
+/// order, when it is blank.
+pub fn search(items: &[PaletteItem], query: &str) -> Vec<usize> {
+    let q: Vec<char> = query.trim().to_lowercase().chars().collect();
+    if q.is_empty() {
+        return (0..items.len()).collect();
+    }
+    let mut scored: Vec<(i32, usize)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            fuzzy(&q, &item.label)
+                .or_else(|| fuzzy(&q, &item.detail).map(|s| s - 50))
+                .map(|s| (s, i))
+        })
+        .collect();
+    // Stable: equal scores keep the list's order.
+    scored.sort_by_key(|&(s, _)| std::cmp::Reverse(s));
+    scored.into_iter().map(|(_, i)| i).collect()
+}
+
+/// How well the letters of `q` (lowercase) appear in order in `text`, or
+/// `None` if they don't.
+fn fuzzy(q: &[char], text: &str) -> Option<i32> {
+    let t: Vec<char> = text.to_lowercase().chars().collect();
+    let mut score = 0;
+    let mut qi = 0;
+    let mut last: Option<usize> = None;
+    for (i, &c) in t.iter().enumerate() {
+        if qi == q.len() {
+            break;
+        }
+        if c != q[qi] {
+            continue;
+        }
+        let word_start = i == 0 || !t[i - 1].is_alphanumeric();
+        score += match (i, last) {
+            (0, _) => 12,
+            _ if word_start => 8,
+            (_, Some(l)) if l + 1 == i => 5,
+            _ => 1,
+        };
+        if let Some(l) = last {
+            score -= (i - l - 1).min(5) as i32;
+        }
+        last = Some(i);
+        qi += 1;
+    }
+    if qi < q.len() {
+        return None;
+    }
+    let prefix: String = q.iter().collect();
+    if text.to_lowercase().starts_with(&prefix) {
+        score += 20;
+    }
+    Some(score)
+}

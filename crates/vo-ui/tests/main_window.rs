@@ -107,3 +107,39 @@ impl HostLink for Recorder {
         self.0.borrow_mut().push(cmd);
     }
 }
+
+#[gpui::test]
+fn tabs_switch_and_close_by_clicking(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(0, Rc::new(Recorder::default()));
+        w
+    });
+    view.update(cx, |w, cx| {
+        w.request_open(0, "arch-gpu", cx);
+        w.request_open(0, "debian-13-build", cx);
+    });
+    cx.run_until_parked();
+    let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+        let b = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id} is drawn"));
+        cx.simulate_click(b.center(), Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(cx, "tab-home");
+    view.read_with(cx, |w, _| assert_eq!(w.active_tab_title(), "Home"));
+    click(cx, "tab-0");
+    view.read_with(cx, |w, _| assert_eq!(w.active_tab_title(), "arch-gpu"));
+    // Closing a tab that isn't the active one keeps the active one.
+    click(cx, "tab-close-1");
+    view.read_with(cx, |w, _| {
+        assert_eq!(w.tab_titles(), vec!["Home", "arch-gpu"]);
+        assert_eq!(w.active_tab_title(), "arch-gpu");
+    });
+    click(cx, "tab-close-0");
+    view.read_with(cx, |w, _| {
+        assert_eq!(w.tab_titles(), vec!["Home"]);
+        assert_eq!(w.active_tab_title(), "Home");
+    });
+}
