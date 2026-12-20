@@ -17,6 +17,8 @@ pub struct MenuContext {
     pub active_tab: Option<usize>,
     /// The library sidebar is showing.
     pub library_open: bool,
+    /// Toolbar buttons show their names, not just icons.
+    pub toolbar_labels: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +97,12 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                     let mut lib = MenuItem::new("Library", Some("F9"), Command::ToggleLibrary);
                     lib.checked = c.library_open;
                     lib
+                },
+                {
+                    let mut labels =
+                        MenuItem::new("Show Toolbar Labels", None, Command::ToggleToolbarLabels);
+                    labels.checked = c.toolbar_labels;
+                    labels
                 },
                 MenuItem::new("Console", None, Command::OpenConsole)
                     .when(on)

@@ -5,6 +5,7 @@ pub mod assets;
 pub mod connect;
 pub mod console;
 pub mod fixtures;
+pub mod icons;
 pub mod main_window;
 pub mod networks;
 pub mod palette;

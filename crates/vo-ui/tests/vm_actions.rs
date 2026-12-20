@@ -238,3 +238,36 @@ fn the_right_click_menu_closes_when_clicking_elsewhere(cx: &mut TestAppContext) 
     click(cx, "tool-search");
     assert!(!view.read_with(cx, |w, _| w.context_menu_open()));
 }
+
+#[gpui::test]
+fn a_running_vm_opens_on_a_connecting_console_not_its_summary(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
+    cx.run_until_parked();
+    assert!(
+        sent.0
+            .borrow()
+            .contains(&HostCommand::OpenConsole("win11-dev".into())),
+        "{:?}",
+        sent.0.borrow()
+    );
+    assert!(cx.debug_bounds("console-connecting").is_some());
+    assert!(
+        cx.debug_bounds("summary-primary").is_none(),
+        "no flash of Summary"
+    );
+    // If the console can't open, Summary it is.
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Failed {
+                name: "win11-dev".into(),
+                action: HostCommand::OpenConsole(String::new()).verb(),
+                error: "no".into(),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("console-connecting").is_none());
+}

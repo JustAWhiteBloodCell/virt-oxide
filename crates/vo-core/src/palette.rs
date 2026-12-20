@@ -32,6 +32,7 @@ pub enum Command {
     OpenPalette,
     ShowSummary,
     ToggleLibrary,
+    ToggleToolbarLabels,
     Restart,
     Reset,
     Rename,

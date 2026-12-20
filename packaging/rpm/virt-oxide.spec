@@ -10,9 +10,9 @@ Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
 # virt-oxide is GPL-3.0-or-later; the Inter and JetBrains Mono fonts built
-# into the binary are OFL-1.1; the vendored crates are under their own
-# licenses, listed in LICENSE.dependencies.
-License:        GPL-3.0-or-later AND OFL-1.1
+# into the binary are OFL-1.1 and its Lucide icons ISC; the vendored crates
+# are under their own licenses, listed in LICENSE.dependencies.
+License:        GPL-3.0-or-later AND OFL-1.1 AND ISC
 URL:            https://github.com/JustAWhiteBloodCell/virt-oxide
 Source0:        %{name}-%{version}.tar.gz
 Source1:        %{name}-%{version}-vendor.tar.gz
@@ -93,7 +93,7 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{buildroot}%{_bindir}/virt-oxide --version
 
 %files
-%license LICENSE LICENSE.dependencies assets/fonts/OFL-Inter.txt assets/fonts/OFL-JetBrainsMono.txt
+%license LICENSE LICENSE.dependencies assets/fonts/OFL-Inter.txt assets/fonts/OFL-JetBrainsMono.txt assets/icons/LICENSE-LUCIDE
 %doc README.md
 %{_bindir}/virt-oxide
 %{_datadir}/applications/%{app_id}.desktop

@@ -19,6 +19,7 @@ use vo_model::{Domain, PowerState};
 
 use crate::connect::{ConnectDialog, ConnectEvent, TestStatus};
 use crate::console::{ConsoleView, ConsoleViewEvent};
+use crate::icons::{self, Icon};
 use crate::networks::{NetworkEditor, NetworkEditorEvent};
 use crate::palette::{CommandPalette, PaletteEvent};
 use crate::settings::{SettingsDialog, SettingsEvent};
@@ -165,6 +166,8 @@ pub struct MainWindow {
     renaming: Vec<(usize, String, String)>,
     library_open: bool,
     library_width: f32,
+    /// Toolbar buttons show their names beside their icons.
+    toolbar_labels: bool,
     /// The library's edge is being dragged.
     resizing_library: bool,
     /// Where a library VM was right-clicked: its VM menu shows there.
@@ -227,6 +230,7 @@ impl MainWindow {
             renaming: Vec::new(),
             context_menu: None,
             library_open: true,
+            toolbar_labels: false,
             library_width: LIBRARY_WIDTH,
             resizing_library: false,
             prefs: None,
@@ -364,10 +368,26 @@ impl MainWindow {
         {
             self.library_width = w.clamp(LIBRARY_MIN, LIBRARY_MAX);
         }
+        self.toolbar_labels = prefs.get("toolbar_labels").as_deref() == Some("true");
         if let Some(open) = prefs.get("library_open") {
             self.library_open = open != "false";
         }
         self.prefs = Some(prefs);
+    }
+
+    pub fn toolbar_labels(&self) -> bool {
+        self.toolbar_labels
+    }
+
+    pub fn toggle_toolbar_labels(&mut self, cx: &mut Context<Self>) {
+        self.toolbar_labels = !self.toolbar_labels;
+        if let Some(p) = &self.prefs {
+            p.set(
+                "toolbar_labels",
+                if self.toolbar_labels { "true" } else { "false" },
+            );
+        }
+        cx.notify();
     }
 
     pub fn library_open(&self) -> bool {
@@ -465,6 +485,7 @@ impl MainWindow {
             tabs: self.tabs.iter().map(|t| t.name.clone()).collect(),
             active_tab: self.active,
             library_open: self.library_open,
+            toolbar_labels: self.toolbar_labels,
         }
     }
 
@@ -494,6 +515,7 @@ impl MainWindow {
                 Command::ShowSummary => self.show_summary(cx),
                 Command::FullScreen => self.toggle_full_screen(window, cx),
                 Command::ToggleLibrary => self.toggle_library(cx),
+                Command::ToggleToolbarLabels => self.toggle_toolbar_labels(cx),
                 Command::Restart => self.send_to_active(HostCommand::Reboot),
                 Command::Reset => self.send_to_active(HostCommand::Reset),
                 Command::Rename => self.open_rename(window, cx),
@@ -1749,95 +1771,189 @@ impl MainWindow {
             }))
     }
 
+    /// A toolbar button: its icon, its name too with toolbar labels on, and
+    /// a tooltip saying what it does.
+    #[allow(clippy::too_many_arguments)]
+    fn tool_button(
+        &self,
+        id: &'static str,
+        icon: Icon,
+        label: &'static str,
+        keys: Option<&'static str>,
+        enabled: bool,
+        color: Option<Hsla>,
+        cx: &gpui::App,
+    ) -> gpui::Stateful<gpui::Div> {
+        let t = self.theme;
+        let fg = match (enabled, color) {
+            (false, _) => t.off,
+            (true, Some(c)) => c,
+            (true, None) => t.text_body,
+        };
+        let tip = match keys {
+            Some(k) => format!("{label} ({k})"),
+            None => label.to_owned(),
+        };
+        div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .h(px(32.))
+            .px(px(if self.toolbar_labels { 10. } else { 8. }))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(6.))
+            .text_color(fg)
+            .when(color.is_some() && enabled, |d| {
+                d.font_weight(FontWeight::MEDIUM)
+            })
+            .when(enabled, |d| d.hover(|d| d.bg(t.border)))
+            .child(icons::icon(icon, 18., fg, cx))
+            .when(self.toolbar_labels, |d| d.child(label))
+            .tooltip(move |_, cx| {
+                let tip = tip.clone();
+                cx.new(|_| ToolTip {
+                    text: tip,
+                    theme: t,
+                })
+                .into()
+            })
+    }
+
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let state = self.active_state();
         let driver = self.active_driver();
-        let tool = |id: &'static str, label: &'static str, action: Power, color: Option<Hsla>| {
+        let allowed = |action: Power| {
             let pauses = matches!(action, Power::Pause | Power::Resume);
-            let enabled =
-                state.is_some_and(|s| action.allowed(s)) && (!pauses || driver.can_pause());
-            div()
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .h(px(32.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .rounded(px(6.))
-                .text_color(match (enabled, color) {
-                    (false, _) => t.off,
-                    (true, Some(c)) => c,
-                    (true, None) => t.text_body,
-                })
-                .when(color.is_some() && enabled, |d| {
-                    d.font_weight(FontWeight::MEDIUM)
-                })
-                .when(enabled, |d| d.hover(|d| d.bg(t.border)))
-                .child(label)
+            state.is_some_and(|s| action.allowed(s)) && (!pauses || driver.can_pause())
+        };
+        let power = |id, icon, label, keys, action: Power, color| {
+            self.tool_button(id, icon, label, keys, allowed(action), color, cx)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.power(action, cx)))
         };
+        let power_on = power(
+            "tool-power-on",
+            Icon::Play,
+            "Power on",
+            Some("Ctrl+B"),
+            Power::On,
+            Some(t.ok),
+        );
         let pause = if state == Some(PowerState::Paused) {
-            tool("tool-resume", "Resume", Power::Resume, None)
+            power(
+                "tool-resume",
+                Icon::Play,
+                "Resume",
+                Some("Ctrl+Shift+P"),
+                Power::Resume,
+                None,
+            )
         } else {
-            tool("tool-pause", "Pause", Power::Pause, None)
+            power(
+                "tool-pause",
+                Icon::Pause,
+                "Pause",
+                Some("Ctrl+Shift+P"),
+                Power::Pause,
+                None,
+            )
         };
-        let power_on = tool("tool-power-on", "Power on", Power::On, Some(t.ok));
-        let shut_down = tool("tool-shut-down", "Shut down", Power::ShutDown, None);
-        let power_off = tool("tool-power-off", "Power off", Power::Off, None);
-        let plain = |label: &'static str| {
-            div()
-                .h(px(32.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .text_color(t.text_body)
-                .child(label)
-        };
+        let shut_down = power(
+            "tool-shut-down",
+            Icon::Power,
+            "Shut down",
+            Some("Ctrl+E"),
+            Power::ShutDown,
+            None,
+        );
+        let power_off = power(
+            "tool-power-off",
+            Icon::Unplug,
+            "Power off",
+            Some("Ctrl+Alt+E"),
+            Power::Off,
+            None,
+        );
         let sep = || div().w(px(1.)).h(px(22.)).mx(px(6.)).bg(t.border_strong);
         let has_vm = self.active.is_some() && driver.has_snapshots();
-        let vm_tool = |id: &'static str, label: &'static str, take: bool| {
-            plain(label)
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .rounded(px(6.))
-                .when(!has_vm, |d| d.text_color(t.off))
-                .when(has_vm, |d| d.hover(|d| d.bg(t.border)))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_snapshots(take, window, cx)
-                }))
-        };
-        // Console and Summary are the two views of a running VM's tab.
-        let view_toggle = self.active.and_then(|i| {
-            let running = matches!(state, Some(PowerState::Running | PowerState::Paused));
-            if !running {
-                return None;
-            }
-            let (id, label) = if self.active_console().is_some() {
-                ("tool-summary", "Summary")
-            } else {
-                ("tool-console", "Console")
-            };
-            let _ = i;
-            Some(
-                plain(label)
-                    .id(id)
-                    .debug_selector(move || id.to_owned())
-                    .rounded(px(6.))
-                    .hover(|d| d.bg(t.border))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if id == "tool-summary" {
-                            this.show_summary(cx)
-                        } else {
-                            this.show_console(cx)
-                        }
-                    })),
+        let snapshot = self
+            .tool_button(
+                "tool-snapshot",
+                Icon::Camera,
+                "Take snapshot",
+                None,
+                has_vm,
+                None,
+                cx,
             )
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.open_snapshots(true, window, cx)
+            }));
+        let manager = self
+            .tool_button(
+                "tool-snapshot-manager",
+                Icon::History,
+                "Snapshot manager",
+                Some("Ctrl+M"),
+                has_vm,
+                None,
+                cx,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.open_snapshots(false, window, cx)
+            }));
+        // Console and Summary are the two views of a running VM's tab.
+        let running = self.active.is_some()
+            && matches!(state, Some(PowerState::Running | PowerState::Paused));
+        let console = self.active_console().is_some();
+        let view_toggle = running.then(|| {
+            if console {
+                self.tool_button("tool-summary", Icon::Info, "Summary", None, true, None, cx)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_summary(cx)))
+            } else {
+                self.tool_button(
+                    "tool-console",
+                    Icon::Monitor,
+                    "Console",
+                    None,
+                    true,
+                    None,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_console(cx)))
+            }
+        });
+        let console_tools = console.then(|| {
+            [
+                self.tool_button(
+                    "tool-ctrl-alt-del",
+                    Icon::Keyboard,
+                    "Send Ctrl+Alt+Del",
+                    Some("Ctrl+Alt+Ins"),
+                    true,
+                    None,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_ctrl_alt_del(cx))),
+                self.tool_button(
+                    "tool-fullscreen",
+                    Icon::Maximize,
+                    "Full screen",
+                    Some("Ctrl+Alt+Enter"),
+                    true,
+                    None,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.toggle_full_screen(window, cx)
+                })),
+            ]
         });
         div()
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(px(2.))
             .px(px(10.))
             .py(px(6.))
             .bg(t.surface)
@@ -1848,28 +1964,11 @@ impl MainWindow {
             .child(shut_down)
             .child(power_off)
             .child(sep())
-            .child(vm_tool("tool-snapshot", "Snapshot", true))
-            .child(vm_tool("tool-snapshot-manager", "Snapshot manager", false))
+            .child(snapshot)
+            .child(manager)
             .when(view_toggle.is_some(), |d| d.child(sep()))
             .children(view_toggle)
-            .children(self.active_console().map(|_| {
-                plain("Ctrl+Alt+Del")
-                    .id("tool-ctrl-alt-del")
-                    .debug_selector(|| "tool-ctrl-alt-del".into())
-                    .rounded(px(6.))
-                    .hover(|d| d.bg(t.border))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_ctrl_alt_del(cx)))
-            }))
-            .children(self.active_console().map(|_| {
-                plain("Full screen")
-                    .id("tool-fullscreen")
-                    .debug_selector(|| "tool-fullscreen".into())
-                    .rounded(px(6.))
-                    .hover(|d| d.bg(t.border))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.toggle_full_screen(window, cx)
-                    }))
-            }))
+            .children(console_tools.into_iter().flatten())
             .child(div().flex_1())
             .child(
                 div()
@@ -1892,7 +1991,14 @@ impl MainWindow {
                             this.open_palette(window, cx)
                         }),
                     )
-                    .child("Search VMs, hosts, commands")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icons::icon(Icon::Search, 15., t.text_muted, cx))
+                            .child("Search VMs, hosts, commands"),
+                    )
                     .child(
                         mono("Ctrl K")
                             .text_size(px(11.))
@@ -2633,8 +2739,26 @@ impl Render for MainWindow {
             self.set_full_screen(false, window);
         }
         let full = self.full_screen;
+        let connecting = self.active.is_some_and(|i| {
+            let tab = &self.tabs[i];
+            !tab.summary && self.console_pending.contains(&(tab.host, tab.name.clone()))
+        });
         let content = match (self.active, self.active_console()) {
             (Some(_), Some(console)) => console.into_any_element(),
+            // A running VM opens on its console: show that it's coming,
+            // not a flash of Summary first.
+            (Some(i), None) if connecting => div()
+                .id("console-connecting")
+                .debug_selector(|| "console-connecting".into())
+                .flex_1()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::black())
+                .text_color(t.text_muted)
+                .child(format!("Connecting to {}'s display…", self.tabs[i].name))
+                .into_any_element(),
             (Some(i), None) => self.summary(i, cx).into_any_element(),
             (None, _) => self.home(cx).into_any_element(),
         };
@@ -2751,5 +2875,30 @@ impl Render for MainWindow {
                             .child(p.clone()),
                     )
             }))
+    }
+}
+
+/// A toolbar button's hover text.
+struct ToolTip {
+    text: String,
+    theme: Theme,
+}
+
+impl Render for ToolTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        div()
+            .debug_selector(|| "tooltip".into())
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.border_strong)
+            .shadow_md()
+            .text_color(t.text)
+            .font_family(UI_FONT)
+            .text_size(text_xs())
+            .child(self.text.clone())
     }
 }

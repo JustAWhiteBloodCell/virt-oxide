@@ -186,6 +186,9 @@ setup (`~/.ssh/config`, ssh-agent, known_hosts).
 | Ctrl+Q | Quit |
 | F9 | Show or hide the library (drag its edge to resize) |
 
+The toolbar shows icons; hover one for what it does, or turn on
+**View > Show Toolbar Labels** to see names beside them.
+
 ## Crates
 
 | Crate | Purpose |
@@ -226,4 +229,5 @@ and `<name>.diff.png` (changed pixels in red) next to the baseline.
 ## Licence
 
 GPL-3.0-or-later. Bundled fonts (Inter, JetBrains Mono) are under the SIL Open
-Font License; see `assets/fonts/`.
+Font License; see `assets/fonts/`. Toolbar icons are from
+[Lucide](https://lucide.dev), under the ISC license; see `assets/icons/`.
