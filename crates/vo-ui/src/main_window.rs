@@ -25,6 +25,7 @@ use crate::settings::{SettingsDialog, SettingsEvent};
 use crate::snapshots::{SnapshotEvent, SnapshotManager};
 use crate::storage::{StorageEvent, StorageManager};
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
+use crate::vm_dialogs::{DeleteVmDialog, DeleteVmEvent, RenameVmDialog, RenameVmEvent};
 use crate::widgets::{button, caps_heading, dot, kv_row, mono};
 use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
 use crate::xml_history::{XmlHistoryDialog, XmlHistoryEvent};
@@ -152,6 +153,11 @@ pub struct MainWindow {
     open_menu: Option<&'static str>,
     /// Just the console, filling the screen (VMware's Full Screen).
     full_screen: bool,
+    delete_vm: Option<(VmKey, Entity<DeleteVmDialog>, Subscription)>,
+    rename_vm: Option<(VmKey, Entity<RenameVmDialog>, Subscription)>,
+    /// Renames sent, as (host, old, new): the tab takes the new name once
+    /// the host lists it.
+    renaming: Vec<(usize, String, String)>,
     prefs: Option<vo_core::prefs::Prefs>,
     /// Where each VM's saved definitions are kept, shared with the host
     /// workers; `None` keeps no history.
@@ -205,6 +211,9 @@ impl MainWindow {
             palette: None,
             open_menu: None,
             full_screen: false,
+            delete_vm: None,
+            rename_vm: None,
+            renaming: Vec::new(),
             prefs: None,
             history_store: None,
             networks: None,
@@ -418,6 +427,10 @@ impl MainWindow {
                 Command::OpenPalette => self.open_palette(window, cx),
                 Command::ShowSummary => self.show_summary(cx),
                 Command::FullScreen => self.toggle_full_screen(window, cx),
+                Command::Restart => self.send_to_active(HostCommand::Reboot),
+                Command::Reset => self.send_to_active(HostCommand::Reset),
+                Command::Rename => self.open_rename(window, cx),
+                Command::Delete => self.open_delete(cx),
                 Command::SendCtrlAltDel => self.send_ctrl_alt_del(cx),
                 Command::SelectTab(i) => self.select_tab(i, cx),
                 Command::CloseTab => {
@@ -436,6 +449,128 @@ impl MainWindow {
                 }
                 Command::ReportProblem => cx.open_url(&format!("{PROJECT_URL}/issues/new")),
             },
+        }
+    }
+
+    fn send_to_active(&mut self, cmd: fn(String) -> HostCommand) {
+        if let Some(i) = self.active {
+            let (host, name) = (self.tabs[i].host, self.tabs[i].name.clone());
+            self.send(host, cmd(name));
+        }
+    }
+
+    /// The open VM, if it's powered off: only then can it be deleted or
+    /// renamed.
+    fn active_if_off(&self) -> Option<VmKey> {
+        let tab = &self.tabs[self.active?];
+        (self.vm_state(tab.host, &tab.name) == Some(PowerState::ShutOff))
+            .then(|| (tab.host, tab.name.clone()))
+    }
+
+    /// Asks whether to delete the open VM, and which of its disks.
+    pub fn open_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.active_if_off() else {
+            return;
+        };
+        let xml = self
+            .tabs
+            .iter()
+            .find(|t| t.host == key.0 && t.name == key.1)
+            .and_then(|t| match &t.config {
+                TabConfig::Loaded(d) => Some(d.to_xml()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let dialog = cx.new(|_| DeleteVmDialog::new(&key.1, &xml));
+        let k = key.clone();
+        let sub = cx.subscribe(&dialog, move |this, _, ev: &DeleteVmEvent, cx| {
+            this.delete_vm = None;
+            if let DeleteVmEvent::Delete(disks) = ev.clone() {
+                let (host, name) = k.clone();
+                this.send(
+                    host,
+                    HostCommand::Delete {
+                        name: name.clone(),
+                        disks,
+                    },
+                );
+                if let Some(i) = this
+                    .tabs
+                    .iter()
+                    .position(|t| t.host == host && t.name == name)
+                {
+                    this.close_tab(i, cx);
+                }
+            }
+            cx.notify();
+        });
+        self.delete_vm = Some((key, dialog, sub));
+        cx.notify();
+    }
+
+    pub fn delete_dialog(&self) -> Option<Entity<DeleteVmDialog>> {
+        self.delete_vm.as_ref().map(|(_, d, _)| d.clone())
+    }
+
+    /// Asks for a new name for the open VM.
+    pub fn open_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.active_if_off() else {
+            return;
+        };
+        let taken = self.hosts[key.0]
+            .vms
+            .iter()
+            .map(|v| v.name.clone())
+            .collect();
+        let dialog = cx.new(|cx| RenameVmDialog::new(&key.1, taken, window, cx));
+        dialog.update(cx, |d, cx| d.focus(window, cx));
+        let k = key.clone();
+        let sub = cx.subscribe_in(
+            &dialog,
+            window,
+            move |this, _, ev: &RenameVmEvent, window, cx| {
+                this.rename_vm = None;
+                if let RenameVmEvent::Rename(new_name) = ev.clone() {
+                    let (host, name) = k.clone();
+                    this.renaming.push((host, name.clone(), new_name.clone()));
+                    this.send(host, HostCommand::Rename { name, new_name });
+                }
+                let focus = this.focus.clone();
+                window.focus(&focus, cx);
+                cx.notify();
+            },
+        );
+        self.rename_vm = Some((key, dialog, sub));
+        cx.notify();
+    }
+
+    pub fn rename_dialog(&self) -> Option<Entity<RenameVmDialog>> {
+        self.rename_vm.as_ref().map(|(_, d, _)| d.clone())
+    }
+
+    /// Tabs of renamed VMs take their new names once the host lists them.
+    fn follow_renames(&mut self, host: usize) {
+        let listed: Vec<String> = self.hosts[host]
+            .vms
+            .iter()
+            .map(|v| v.name.clone())
+            .collect();
+        let mut done = Vec::new();
+        for (i, (h, old, new)) in self.renaming.iter().enumerate() {
+            if *h != host || !listed.contains(new) {
+                continue;
+            }
+            for tab in self
+                .tabs
+                .iter_mut()
+                .filter(|t| t.host == host && &t.name == old)
+            {
+                tab.name = new.clone();
+            }
+            done.push(i);
+        }
+        for i in done.into_iter().rev() {
+            self.renaming.remove(i);
         }
     }
 
@@ -1090,6 +1225,7 @@ impl MainWindow {
             HostEvent::Domains(vms) => {
                 node.status = HostStatus::Connected;
                 node.vms = vms;
+                self.follow_renames(host);
                 if let Some(((h, n), m, _)) = &self.snapshots
                     && *h == host
                 {
@@ -2267,6 +2403,10 @@ impl MainWindow {
             (d.clone().into_any_element(), 920., 600.)
         } else if let Some((_, d, _)) = &self.xml_history {
             (d.clone().into_any_element(), 920., 600.)
+        } else if let Some((_, d, _)) = &self.delete_vm {
+            (d.clone().into_any_element(), 560., 400.)
+        } else if let Some((_, d, _)) = &self.rename_vm {
+            (d.clone().into_any_element(), 460., 210.)
         } else if let Some((d, _)) = &self.connect {
             (d.clone().into_any_element(), 720., 560.)
         } else {

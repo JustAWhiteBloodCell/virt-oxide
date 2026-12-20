@@ -1,0 +1,187 @@
+//! Restart, Reset, Rename and Delete from the VM menu.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use vo_core::host::{HostCommand, HostEvent};
+use vo_core::library::VmNode;
+use vo_model::PowerState;
+use vo_ui::fixtures;
+use vo_ui::main_window::{HostLink, MainWindow};
+
+#[derive(Clone, Default)]
+struct Recorder(Rc<RefCell<Vec<HostCommand>>>);
+
+impl HostLink for Recorder {
+    fn send(&self, cmd: HostCommand) {
+        self.0.borrow_mut().push(cmd);
+    }
+}
+
+fn window(cx: &mut TestAppContext) -> (Entity<MainWindow>, &mut VisualTestContext, Recorder) {
+    cx.update(vo_ui::bind_keys);
+    cx.update(vo_ui::init_components);
+    let sent = Recorder::default();
+    let link = sent.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(0, Rc::new(link));
+        w
+    });
+    cx.update(|window, cx| {
+        let focus = view.read(cx).focus_handle();
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    (view, cx, sent)
+}
+
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let b = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("{id} not drawn"));
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn open_arch(view: &Entity<MainWindow>, cx: &mut VisualTestContext, sent: &Recorder) {
+    view.update(cx, |w, cx| {
+        w.open_vm("arch-gpu", fixtures::ARCH_GPU_XML, cx)
+    });
+    cx.run_until_parked();
+    sent.0.borrow_mut().clear();
+}
+
+#[gpui::test]
+fn restart_and_reset_go_to_a_running_vm(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| w.open_vm("win11-dev", fixtures::WIN11_XML, cx));
+    cx.run_until_parked();
+    sent.0.borrow_mut().clear();
+    click(cx, "menu-vm");
+    click(cx, "menu-item-restart-guest");
+    click(cx, "menu-vm");
+    click(cx, "menu-item-reset");
+    assert_eq!(
+        *sent.0.borrow(),
+        vec![
+            HostCommand::Reboot("win11-dev".into()),
+            HostCommand::Reset("win11-dev".into())
+        ]
+    );
+}
+
+#[gpui::test]
+fn delete_asks_which_disks_to_remove_too(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx, &sent);
+    click(cx, "menu-vm");
+    click(cx, "menu-item-delete");
+    let d = view
+        .read_with(cx, |w, _| w.delete_dialog())
+        .expect("dialog");
+    d.read_with(cx, |d, _| assert_eq!(d.checked(), vec![true, false]));
+    // Keep the disk, delete the ISO (for the sake of the test).
+    click(cx, "delete-disk-0");
+    click(cx, "delete-disk-1");
+    click(cx, "delete-confirm");
+    assert_eq!(
+        *sent.0.borrow(),
+        vec![HostCommand::Delete {
+            name: "arch-gpu".into(),
+            disks: vec!["/var/lib/libvirt/images/archlinux-2026.12.01-x86_64.iso".into()],
+        }]
+    );
+    view.read_with(cx, |w, _| {
+        assert!(w.delete_dialog().is_none());
+        assert_eq!(w.tab_titles(), ["Home"], "its tab closes");
+    });
+}
+
+#[gpui::test]
+fn cancel_deletes_nothing(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx, &sent);
+    click(cx, "menu-vm");
+    click(cx, "menu-item-delete");
+    click(cx, "delete-cancel");
+    assert!(sent.0.borrow().is_empty());
+    assert!(view.read_with(cx, |w, _| w.delete_dialog()).is_none());
+}
+
+#[gpui::test]
+fn a_running_vm_cant_be_deleted_or_renamed(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx);
+    view.update(cx, |w, cx| w.open_vm("win11-dev", fixtures::WIN11_XML, cx));
+    click(cx, "menu-vm");
+    click(cx, "menu-item-delete");
+    click(cx, "menu-item-rename");
+    view.read_with(cx, |w, _| {
+        assert!(w.delete_dialog().is_none());
+        assert!(w.rename_dialog().is_none());
+    });
+}
+
+#[gpui::test]
+fn rename_checks_the_name_then_renames_and_the_tab_follows(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx, &sent);
+    click(cx, "menu-vm");
+    click(cx, "menu-item-rename");
+    let d = view
+        .read_with(cx, |w, _| w.rename_dialog())
+        .expect("dialog");
+    d.update_in(cx, |d, window, cx| {
+        d.set_text("debian-13-build", window, cx)
+    });
+    cx.run_until_parked();
+    d.read_with(cx, |d, _| {
+        assert_eq!(
+            d.problem().as_deref(),
+            Some("There's already a VM called debian-13-build")
+        )
+    });
+    click(cx, "rename-confirm");
+    assert!(sent.0.borrow().is_empty(), "a taken name isn't sent");
+    d.update_in(cx, |d, window, cx| {
+        d.set_text("arch-workstation", window, cx)
+    });
+    cx.run_until_parked();
+    click(cx, "rename-confirm");
+    assert_eq!(
+        *sent.0.borrow(),
+        vec![HostCommand::Rename {
+            name: "arch-gpu".into(),
+            new_name: "arch-workstation".into(),
+        }]
+    );
+    assert!(view.read_with(cx, |w, _| w.rename_dialog()).is_none());
+    // The host lists it under the new name: the tab follows.
+    let mut vms: Vec<VmNode> = view.read_with(cx, |w, _| w.hosts()[0].vms.clone());
+    for v in &mut vms {
+        if v.name == "arch-gpu" {
+            v.name = "arch-workstation".into();
+        }
+    }
+    vms.sort_by(|a, b| a.name.cmp(&b.name));
+    view.update(cx, |w, cx| w.apply(0, HostEvent::Domains(vms), cx));
+    assert_eq!(
+        view.read_with(cx, |w, _| w.active_tab_title().to_owned()),
+        "arch-workstation"
+    );
+    let _ = PowerState::ShutOff;
+}
+
+#[test]
+fn main_window_delete_vm() {
+    let mut s = vo_snap::SnapContext::new(vo_ui::assets::fonts(), vo_ui::theme::UI_FONT);
+    let image = s.render_view(gpui::size(gpui::px(1280.), gpui::px(800.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("arch-gpu", fixtures::ARCH_GPU_XML, cx);
+        w.open_delete(cx);
+        w
+    });
+    vo_snap::assert_snapshot!("main_window_delete_vm", image);
+}

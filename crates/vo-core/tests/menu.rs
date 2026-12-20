@@ -80,6 +80,8 @@ fn the_vm_menu_follows_the_power_state() {
             "Pause",
             "Shut Down",
             "Power Off",
+            "Restart Guest",
+            "Reset",
             "Send Ctrl+Alt+Del",
             "Settings…",
             "Snapshot Manager…",
@@ -93,7 +95,9 @@ fn the_vm_menu_follows_the_power_state() {
             "Power On",
             "Settings…",
             "Snapshot Manager…",
-            "Configuration History…"
+            "Configuration History…",
+            "Rename…",
+            "Delete…"
         ]
     );
     let paused = menus(&ctx(Some(PowerState::Paused)));

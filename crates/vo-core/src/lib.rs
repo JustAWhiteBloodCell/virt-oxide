@@ -17,5 +17,6 @@ pub mod prefs;
 pub mod snapshots;
 pub mod storage;
 pub mod summary;
+pub mod vm_ops;
 pub mod vmx;
 pub mod xml_history;

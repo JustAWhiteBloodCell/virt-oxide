@@ -12,6 +12,7 @@ pub mod settings;
 pub mod snapshots;
 pub mod storage;
 pub mod theme;
+pub mod vm_dialogs;
 pub mod widgets;
 pub mod wizard;
 pub mod xml_history;

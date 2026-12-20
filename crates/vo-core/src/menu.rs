@@ -109,6 +109,8 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                     .when(is(|s| s == Running)),
                 MenuItem::new("Power Off", Some("Ctrl+Alt+E"), Command::PowerOff)
                     .when(is(|s| matches!(s, Running | Paused | Crashed))),
+                MenuItem::new("Restart Guest", None, Command::Restart).when(is(|s| s == Running)),
+                MenuItem::new("Reset", None, Command::Reset).when(is(|s| s == Running)),
                 MenuItem::new(
                     "Send Ctrl+Alt+Del",
                     Some("Ctrl+Alt+Ins"),
@@ -121,6 +123,10 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                     .after_separator(),
                 MenuItem::new("Snapshot Manager…", Some("Ctrl+M"), Command::Snapshots).when(vm),
                 MenuItem::new("Configuration History…", None, Command::XmlHistory).when(vm),
+                MenuItem::new("Rename…", None, Command::Rename)
+                    .when(is(|s| s == ShutOff))
+                    .after_separator(),
+                MenuItem::new("Delete…", None, Command::Delete).when(is(|s| s == ShutOff)),
             ],
         },
         Menu {

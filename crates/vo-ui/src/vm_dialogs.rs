@@ -1,0 +1,292 @@
+//! Delete and Rename, for a powered-off VM.
+
+use gpui::{
+    ClickEvent, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
+    Styled, Subscription, Window, div, prelude::*, px,
+};
+use gpui_component::input::{InputEvent, InputState};
+use vo_core::vm_ops::{DiskChoice, delete_choices, rename_problem};
+
+use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
+use crate::widgets::{button, checkbox, input_box, primary_button};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteVmEvent {
+    /// Delete the VM and these disk images.
+    Delete(Vec<String>),
+    Cancel,
+}
+
+pub struct DeleteVmDialog {
+    theme: Theme,
+    vm: String,
+    choices: Vec<DiskChoice>,
+}
+
+impl EventEmitter<DeleteVmEvent> for DeleteVmDialog {}
+
+impl DeleteVmDialog {
+    pub fn new(vm: &str, xml: &str) -> Self {
+        Self {
+            theme: Theme::dark(),
+            vm: vm.to_owned(),
+            choices: delete_choices(xml),
+        }
+    }
+
+    /// Which disks are ticked, in order.
+    pub fn checked(&self) -> Vec<bool> {
+        self.choices.iter().map(|c| c.checked).collect()
+    }
+
+    fn toggle(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let Some(c) = self.choices.get_mut(i) {
+            c.checked = !c.checked;
+            cx.notify();
+        }
+    }
+}
+
+impl Render for DeleteVmDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::theme::active(cx);
+        let t = self.theme;
+        let n = self.choices.iter().filter(|c| c.checked).count();
+        let what = match n {
+            0 => "The disk images stay where they are.".to_owned(),
+            1 => "The ticked disk image is deleted too. This can't be undone.".to_owned(),
+            n => format!("The {n} ticked disk images are deleted too. This can't be undone."),
+        };
+        div()
+            .id("delete-dialog")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .p(px(22.))
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(12.))
+            .text_color(t.text)
+            .font_family(UI_FONT)
+            .text_size(text_sm())
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("Delete {}?", self.vm)),
+            )
+            .child(
+                div()
+                    .text_color(t.text_body)
+                    .child("Its configuration and snapshots are removed from the host. ")
+                    .child(what),
+            )
+            .child(
+                div()
+                    .id("delete-disks")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .when(self.choices.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_color(t.text_muted)
+                                .child("It has no disk images."),
+                        )
+                    })
+                    .children(self.choices.iter().enumerate().map(|(i, c)| {
+                        let id = format!("delete-disk-{i}");
+                        div()
+                            .id(i)
+                            .debug_selector(move || id.clone())
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(8.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .hover(|d| d.bg(t.surface))
+                            .on_click(
+                                cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle(i, cx)),
+                            )
+                            .child(checkbox(&t, c.checked))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(c.label().to_owned())
+                                    .child(
+                                        div()
+                                            .text_size(text_xs())
+                                            .text_color(t.text_muted)
+                                            .child(c.detail()),
+                                    ),
+                            )
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        button(&t, "Cancel")
+                            .id("delete-cancel")
+                            .debug_selector(|| "delete-cancel".into())
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                cx.emit(DeleteVmEvent::Cancel)
+                            })),
+                    )
+                    .child(
+                        primary_button(&t, "Delete")
+                            .bg(t.fail)
+                            .border_color(t.fail)
+                            .id("delete-confirm")
+                            .debug_selector(|| "delete-confirm".into())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                let disks = this
+                                    .choices
+                                    .iter()
+                                    .filter(|c| c.checked)
+                                    .map(|c| c.path.clone())
+                                    .collect();
+                                cx.emit(DeleteVmEvent::Delete(disks))
+                            })),
+                    ),
+            )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenameVmEvent {
+    Rename(String),
+    Cancel,
+}
+
+pub struct RenameVmDialog {
+    theme: Theme,
+    vm: String,
+    taken: Vec<String>,
+    input: Entity<InputState>,
+    text: String,
+    _sub: Subscription,
+}
+
+impl EventEmitter<RenameVmEvent> for RenameVmDialog {}
+
+impl RenameVmDialog {
+    /// `taken`: the names of the host's VMs.
+    pub fn new(vm: &str, taken: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(vm.to_owned()));
+        let sub = cx.subscribe_in(&input, window, |this, input, ev, _, cx| match ev {
+            InputEvent::Change => {
+                this.text = input.read(cx).value().to_string();
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => this.confirm(cx),
+            _ => {}
+        });
+        Self {
+            theme: Theme::dark(),
+            vm: vm.to_owned(),
+            taken,
+            input,
+            text: vm.to_owned(),
+            _sub: sub,
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.focus(window, cx));
+    }
+
+    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
+        self.text = text.to_owned();
+        cx.notify();
+    }
+
+    /// Why the typed name won't do, if it won't.
+    pub fn problem(&self) -> Option<String> {
+        let taken: Vec<&str> = self.taken.iter().map(String::as_str).collect();
+        rename_problem(&self.vm, &self.text, &taken)
+    }
+
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        if self.problem().is_none() {
+            cx.emit(RenameVmEvent::Rename(self.text.trim().to_owned()));
+        }
+    }
+}
+
+impl Render for RenameVmDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::theme::active(cx);
+        let t = self.theme;
+        // Typing the current name isn't worth a warning, only a disabled
+        // button.
+        let problem = self.problem().filter(|_| self.text.trim() != self.vm);
+        let ok = self.problem().is_none();
+        div()
+            .id("rename-dialog")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(22.))
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(12.))
+            .text_color(t.text)
+            .font_family(UI_FONT)
+            .text_size(text_sm())
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("Rename {}", self.vm)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .child(input_box(&t, "rename-input", self.input.clone())),
+            )
+            .child(
+                div()
+                    .id("rename-error")
+                    .h(px(16.))
+                    .text_size(text_xs())
+                    .text_color(t.fail)
+                    .children(problem),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        button(&t, "Cancel")
+                            .id("rename-cancel")
+                            .debug_selector(|| "rename-cancel".into())
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                cx.emit(RenameVmEvent::Cancel)
+                            })),
+                    )
+                    .child(
+                        primary_button(&t, "Rename")
+                            .when(!ok, |d| d.opacity(0.5))
+                            .id("rename-confirm")
+                            .debug_selector(|| "rename-confirm".into())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm(cx))),
+                    ),
+            )
+    }
+}
