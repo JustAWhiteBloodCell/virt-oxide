@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
 use vo_core::host::{HostCommand, HostEvent};
 use vo_core::library::VmNode;
 use vo_model::PowerState;
@@ -303,4 +303,64 @@ fn the_summary_switches_start_with_host(cx: &mut TestAppContext) {
             on: false
         }]
     );
+}
+
+#[gpui::test]
+fn clone_suggests_a_name_then_opens_the_clone_once_listed(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx, &sent);
+    click(cx, "menu-vm");
+    click(cx, "menu-item-clone");
+    let d = view
+        .read_with(cx, |w, _| w.rename_dialog())
+        .expect("dialog");
+    assert_eq!(
+        d.read_with(cx, |d, _| d.text().to_owned()),
+        "arch-gpu-clone"
+    );
+    click(cx, "rename-confirm");
+    assert_eq!(
+        *sent.0.borrow(),
+        vec![HostCommand::Clone {
+            name: "arch-gpu".into(),
+            new_name: "arch-gpu-clone".into(),
+        }]
+    );
+    assert!(view.read_with(cx, |w, _| w.rename_dialog()).is_none());
+    // Once the host lists the clone, it opens in a tab.
+    let mut vms: Vec<VmNode> = view.read_with(cx, |w, _| w.hosts()[0].vms.clone());
+    let mut copy = vms.iter().find(|v| v.name == "arch-gpu").unwrap().clone();
+    copy.name = "arch-gpu-clone".into();
+    vms.push(copy);
+    vms.sort_by(|a, b| a.name.cmp(&b.name));
+    view.update(cx, |w, cx| w.apply(0, HostEvent::Domains(vms), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |w, _| w.active_tab_title().to_owned()),
+        "arch-gpu-clone"
+    );
+}
+
+#[gpui::test]
+fn a_running_vm_cant_be_cloned(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx);
+    view.update(cx, |w, cx| w.open_vm("win11-dev", fixtures::WIN11_XML, cx));
+    cx.run_until_parked();
+    view.update_in(cx, |w, window, cx| w.open_clone(window, cx));
+    assert!(view.read_with(cx, |w, _| w.rename_dialog()).is_none());
+}
+
+#[test]
+fn main_window_clone_vm() {
+    let mut s = vo_snap::SnapContext::new(vo_ui::assets::fonts(), vo_ui::theme::UI_FONT);
+    let image = s.render(gpui::size(gpui::px(1280.), gpui::px(800.)), |window, cx| {
+        vo_ui::init_components(cx);
+        cx.new(|cx| {
+            let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+            w.open_vm("arch-gpu", fixtures::ARCH_GPU_XML, cx);
+            w.open_clone(window, cx);
+            w
+        })
+    });
+    vo_snap::assert_snapshot!("main_window_clone_vm", image);
 }

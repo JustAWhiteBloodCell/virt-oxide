@@ -186,9 +186,12 @@ pub enum RenameVmEvent {
     Cancel,
 }
 
+/// Asks for a VM's new name, or for its clone's name.
 pub struct RenameVmDialog {
     theme: Theme,
     vm: String,
+    /// Names a clone instead of renaming.
+    cloning: bool,
     taken: Vec<String>,
     input: Entity<InputState>,
     text: String,
@@ -212,11 +215,31 @@ impl RenameVmDialog {
         Self {
             theme: Theme::dark(),
             vm: vm.to_owned(),
+            cloning: false,
             taken,
             input,
             text: vm.to_owned(),
             _sub: sub,
         }
+    }
+
+    /// Names a clone of `vm`, suggesting a free name.
+    pub fn for_clone(
+        vm: &str,
+        taken: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let names: Vec<&str> = taken.iter().map(String::as_str).collect();
+        let suggested = vo_core::vm_ops::clone_name(vm, &names);
+        let mut d = Self::new(vm, taken, window, cx);
+        d.cloning = true;
+        d.set_text(&suggested, window, cx);
+        d
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -269,8 +292,20 @@ impl Render for RenameVmDialog {
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Rename {}", self.vm)),
+                    .child(if self.cloning {
+                        format!("Clone {}", self.vm)
+                    } else {
+                        format!("Rename {}", self.vm)
+                    }),
             )
+            .when(self.cloning, |d| {
+                d.child(
+                    div()
+                        .text_size(text_xs())
+                        .text_color(t.text_muted)
+                        .child("Hard disks are copied. CD/DVD images are shared."),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -299,7 +334,7 @@ impl Render for RenameVmDialog {
                             })),
                     )
                     .child(
-                        primary_button(&t, "Rename")
+                        primary_button(&t, if self.cloning { "Clone" } else { "Rename" })
                             .when(!ok, |d| d.opacity(0.5))
                             .id("rename-confirm")
                             .debug_selector(|| "rename-confirm".into())

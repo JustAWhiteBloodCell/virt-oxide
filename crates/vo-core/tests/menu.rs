@@ -103,6 +103,7 @@ fn the_vm_menu_follows_the_power_state() {
             "Snapshot Manager…",
             "Configuration History…",
             "Rename…",
+            "Clone…",
             "Delete…"
         ]
     );

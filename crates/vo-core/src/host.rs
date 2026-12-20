@@ -51,6 +51,12 @@ pub enum HostCommand {
         name: String,
         new_name: String,
     },
+    /// Copy a powered-off VM as `new_name`: its hard disk images copied,
+    /// CD/DVD images shared, a new UUID and MAC addresses.
+    Clone {
+        name: String,
+        new_name: String,
+    },
     /// Start the VM when the host boots, or not.
     SetAutostart {
         name: String,
@@ -187,7 +193,8 @@ impl HostCommand {
             | Self::Reset(n)
             | Self::Delete { name: n, .. }
             | Self::Rename { name: n, .. }
-            | Self::SetAutostart { name: n, .. } => Some(n.clone()),
+            | Self::SetAutostart { name: n, .. }
+            | Self::Clone { name: n, .. } => Some(n.clone()),
         }
     }
 
@@ -222,6 +229,7 @@ impl HostCommand {
             Self::Delete { .. } => "delete",
             Self::Rename { .. } => "rename",
             Self::SetAutostart { .. } => "change autostart of",
+            Self::Clone { .. } => "clone",
             Self::Define { .. } => "save the settings of",
             Self::FetchSnapshots(_) => "list the snapshots of",
             Self::TakeSnapshot { .. } => "take a snapshot of",
@@ -512,6 +520,7 @@ where
                 }
             }),
             HostCommand::SetAutostart { name, on } => hv.set_autostart(name, *on),
+            HostCommand::Clone { name, new_name } => clone_vm(hv.as_mut(), name, new_name),
             HostCommand::Resume(n) => hv.resume(n),
             HostCommand::FetchCaps => {
                 let caps = hv
@@ -922,6 +931,33 @@ pub fn list_vms(h: &dyn Hypervisor, gpu: &mut HashMap<String, bool>) -> Result<V
         .collect();
     vms.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(vms)
+}
+
+/// Copies powered-off `name` as `new_name`. Copies made before a failure
+/// are deleted again, so a failed clone leaves nothing behind.
+fn clone_vm(hv: &mut dyn Hypervisor, name: &str, new_name: &str) -> vo_libvirt::Result<()> {
+    if hv.state(name)? != PowerState::ShutOff {
+        return Err(vo_libvirt::HypervisorError::Libvirt(format!(
+            "{name} is running. Power it off first."
+        )));
+    }
+    let xml = hv.domain_xml(name)?;
+    let mut made: Vec<(String, String)> = Vec::new();
+    let result = (|| {
+        for (path, file) in crate::vm_ops::clone_copies(&xml, new_name) {
+            let copy = hv.copy_volume_at(&path, &file)?;
+            made.push((path, copy));
+        }
+        let cloned = crate::vm_ops::clone_xml(&xml, new_name, &made)
+            .map_err(vo_libvirt::HypervisorError::Libvirt)?;
+        hv.define_xml(&cloned)
+    })();
+    if result.is_err() {
+        for (_, copy) in &made {
+            let _ = hv.delete_volume_at(copy);
+        }
+    }
+    result
 }
 
 /// Removes a powered-off VM, then the disk images asked for. A disk that

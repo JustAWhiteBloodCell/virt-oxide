@@ -171,6 +171,8 @@ pub struct MainWindow {
     full_screen: bool,
     delete_vm: Option<(VmKey, Entity<DeleteVmDialog>, Subscription)>,
     rename_vm: Option<(VmKey, Entity<RenameVmDialog>, Subscription)>,
+    /// Clones asked for, opened in a tab once their host lists them.
+    cloning: Vec<VmKey>,
     /// Renames sent, as (host, old, new): the tab takes the new name once
     /// the host lists it.
     renaming: Vec<(usize, String, String)>,
@@ -243,6 +245,7 @@ impl MainWindow {
             full_screen: false,
             delete_vm: None,
             rename_vm: None,
+            cloning: Vec::new(),
             renaming: Vec::new(),
             context_menu: None,
             browser: None,
@@ -545,6 +548,7 @@ impl MainWindow {
                 Command::Restart => self.send_to_active(HostCommand::Reboot),
                 Command::Reset => self.send_to_active(HostCommand::Reset),
                 Command::Rename => self.open_rename(window, cx),
+                Command::Clone => self.open_clone(window, cx),
                 Command::Delete => self.open_delete(cx),
                 Command::SendCtrlAltDel => self.send_ctrl_alt_del(cx),
                 Command::SelectTab(i) => self.select_tab(i, cx),
@@ -656,6 +660,52 @@ impl MainWindow {
         );
         self.rename_vm = Some((key, dialog, sub));
         cx.notify();
+    }
+
+    /// Asks for a name, then copies the open powered-off VM under it.
+    pub fn open_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.active_if_off() else {
+            return;
+        };
+        let taken = self.hosts[key.0]
+            .vms
+            .iter()
+            .map(|v| v.name.clone())
+            .collect();
+        let dialog = cx.new(|cx| RenameVmDialog::for_clone(&key.1, taken, window, cx));
+        dialog.update(cx, |d, cx| d.focus(window, cx));
+        let k = key.clone();
+        let sub = cx.subscribe_in(
+            &dialog,
+            window,
+            move |this, _, ev: &RenameVmEvent, window, cx| {
+                this.rename_vm = None;
+                if let RenameVmEvent::Rename(new_name) = ev.clone() {
+                    let (host, name) = k.clone();
+                    this.cloning.push((host, new_name.clone()));
+                    this.send(host, HostCommand::Clone { name, new_name });
+                }
+                let focus = this.focus.clone();
+                window.focus(&focus, cx);
+                cx.notify();
+            },
+        );
+        self.rename_vm = Some((key, dialog, sub));
+        cx.notify();
+    }
+
+    /// Clones open in a tab once their host lists them.
+    fn open_clones(&mut self, host: usize, cx: &mut Context<Self>) {
+        let listed: Vec<String> = self
+            .cloning
+            .iter()
+            .filter(|(h, n)| *h == host && self.hosts[host].vms.iter().any(|v| &v.name == n))
+            .map(|(_, n)| n.clone())
+            .collect();
+        for name in listed {
+            self.cloning.retain(|(h, n)| !(*h == host && *n == name));
+            self.request_open(host, &name, cx);
+        }
     }
 
     pub fn rename_dialog(&self) -> Option<Entity<RenameVmDialog>> {
@@ -1570,6 +1620,7 @@ impl MainWindow {
                 node.status = HostStatus::Connected;
                 node.vms = vms;
                 self.follow_renames(host);
+                self.open_clones(host, cx);
                 if let Some(((h, n), m, _)) = &self.snapshots
                     && *h == host
                 {

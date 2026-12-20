@@ -40,6 +40,8 @@ pub enum Command {
     FullScreen,
     /// Moves the open VM tab into a window of its own, or back.
     PopOut,
+    /// Copies the open (powered-off) VM.
+    Clone,
     /// Starts the open VM with its host, or stops doing so.
     ToggleAutostart,
     SendCtrlAltDel,

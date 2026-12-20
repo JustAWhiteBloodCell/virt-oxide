@@ -1,7 +1,11 @@
 //! Deleting and renaming a VM: which disks to offer for deletion, and
 //! which new names to accept.
 
-use vo_core::vm_ops::{DiskChoice, delete_choices, rename_problem};
+use vo_core::vm_ops::{
+    DiskChoice, clone_copies, clone_disk_name, clone_name, clone_xml, delete_choices,
+    rename_problem,
+};
+use vo_model::Domain;
 
 const ARCH_BIOS: &str = include_str!("../../vo-model/tests/fixtures/arch-gpu-bios.xml");
 const WIN11_UEFI: &str = include_str!("../../vo-model/tests/fixtures/win11-uefi.xml");
@@ -58,4 +62,73 @@ fn new_names_must_be_new_non_empty_and_path_free() {
         Some("A name can't contain /".into())
     );
     assert_eq!(rename_problem("arch-gpu", "arch-workstation", &taken), None);
+}
+
+#[test]
+fn a_clone_is_named_after_its_source_without_clashing() {
+    assert_eq!(clone_name("arch-gpu", &["arch-gpu"]), "arch-gpu-clone");
+    assert_eq!(
+        clone_name("arch-gpu", &["arch-gpu", "arch-gpu-clone"]),
+        "arch-gpu-clone-2"
+    );
+}
+
+#[test]
+fn cloned_disk_files_take_the_new_name() {
+    assert_eq!(
+        clone_disk_name("/var/lib/libvirt/images/arch-gpu.qcow2", "arch-gpu", "web"),
+        "web.qcow2"
+    );
+    assert_eq!(
+        clone_disk_name("/srv/data-disk.img", "arch-gpu", "web"),
+        "web-data-disk.img"
+    );
+}
+
+#[test]
+fn only_hard_disk_images_are_copied() {
+    assert_eq!(
+        clone_copies(ARCH_BIOS, "arch-gpu-clone"),
+        [(
+            "/var/lib/libvirt/images/arch-gpu.qcow2".to_owned(),
+            "arch-gpu-clone.qcow2".to_owned()
+        )]
+    );
+    // A disk without an image has nothing to copy.
+    assert!(clone_copies(WIN11_UEFI, "w").is_empty());
+}
+
+#[test]
+fn the_clone_gets_a_new_identity_and_its_own_disks() {
+    let with_mac = ARCH_BIOS.replace(
+        "</devices>",
+        "<interface type='network'><mac address='52:54:00:aa:bb:cc'/>\
+         <source network='default'/></interface></devices>",
+    );
+    let with_nvram = with_mac.replace(
+        "</os>",
+        "<nvram>/var/lib/libvirt/qemu/nvram/arch-gpu_VARS.fd</nvram></os>",
+    );
+    let xml = clone_xml(
+        &with_nvram,
+        "web",
+        &[(
+            "/var/lib/libvirt/images/arch-gpu.qcow2".into(),
+            "/var/lib/libvirt/images/web.qcow2".into(),
+        )],
+    )
+    .unwrap();
+    let d = Domain::parse(&xml).unwrap();
+    assert_eq!(d.name(), "web");
+    assert_eq!(d.uuid(), None, "libvirt makes a new one");
+    assert!(!xml.contains("52:54:00:aa:bb:cc"), "a new MAC too");
+    assert!(!xml.contains("arch-gpu_VARS.fd"), "its own UEFI variables");
+    let sources: Vec<String> = d.disks().into_iter().filter_map(|d| d.source).collect();
+    assert_eq!(
+        sources,
+        [
+            "/var/lib/libvirt/images/web.qcow2",
+            "/var/lib/libvirt/images/archlinux-2026.12.01-x86_64.iso"
+        ]
+    );
 }

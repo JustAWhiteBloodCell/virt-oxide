@@ -56,6 +56,12 @@ through libvirt (the VMware files are left alone). OVF appliances (`.ova`)
 work the same way: the appliance is unpacked to a cache folder, its disks are
 converted into the pool, and the unpacked copy is removed afterwards.
 
+The VM menu (or right-clicking a VM in the library) also restarts, resets,
+renames, deletes and **clones** VMs. A clone copies each hard disk image in
+its storage pool, shares CD/DVD images, and gets its own UUID, MAC
+addresses and UEFI variables. If a copy fails, it is cleaned up. **Start with
+Host** (also on the Summary page) sets libvirt's autostart.
+
 The **Snapshot Manager** (toolbar, or Ctrl+M) draws a VM's snapshots as a
 tree with "You are here", like VMware's. Take a snapshot (a running VM's
 memory is saved too), go to any snapshot, or delete one (its data is merged

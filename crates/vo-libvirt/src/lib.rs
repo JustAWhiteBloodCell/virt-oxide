@@ -525,6 +525,11 @@ pub trait Hypervisor: Send {
             "this connection can't change autostart".into(),
         ))
     }
+    /// Copies the volume at `path` (a disk image) as `new_name` in its
+    /// own pool and format. Returns the copy's path.
+    fn copy_volume_at(&mut self, _path: &str, _new_name: &str) -> Result<String> {
+        Err(unsupported("copy disk images"))
+    }
     /// Deletes the storage volume at `path` (a disk image).
     fn delete_volume_at(&mut self, _path: &str) -> Result<()> {
         Err(HypervisorError::Libvirt(
@@ -1022,6 +1027,16 @@ impl Hypervisor for FakeHypervisor {
             self.current.insert(new_name.to_owned(), c);
         }
         Ok(())
+    }
+
+    fn copy_volume_at(&mut self, path: &str, new_name: &str) -> Result<String> {
+        let (pool, src) = self
+            .volumes
+            .iter()
+            .find(|(_, v)| v.path == path)
+            .cloned()
+            .ok_or_else(|| HypervisorError::Libvirt(format!("no storage volume at {path}")))?;
+        self.copy_volume(&pool, &src.name, new_name, &src.format)
     }
 
     fn delete_volume_at(&mut self, path: &str) -> Result<()> {

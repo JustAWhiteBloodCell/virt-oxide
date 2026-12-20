@@ -1295,3 +1295,68 @@ fn autostart_is_listed_and_can_be_switched() {
         "change autostart of"
     );
 }
+
+#[test]
+fn cloning_copies_the_hard_disk_and_defines_the_copy() {
+    let h = fake()
+        .with_pool("default", "/var/lib/libvirt/images", 100 << 30)
+        .with_volume("default", "arch-gpu.qcow2", "qcow2", 40 << 30, 8 << 30);
+    let (w, rx) = spawn(h);
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::Clone {
+        name: "arch-gpu".into(),
+        new_name: "web".into(),
+    });
+    let HostEvent::Domains(vms) = next(&rx) else {
+        panic!("expected the list")
+    };
+    let names: Vec<&str> = vms.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["arch-gpu", "web", "win11-dev"]);
+    w.send(HostCommand::FetchXml("web".into()));
+    let HostEvent::Xml { xml, .. } = next(&rx) else {
+        panic!("expected xml")
+    };
+    assert!(xml.contains("/var/lib/libvirt/images/web.qcow2"), "{xml}");
+    assert!(
+        xml.contains("archlinux-2026.12.01-x86_64.iso"),
+        "the ISO is shared"
+    );
+}
+
+#[test]
+fn a_running_vm_is_not_cloned() {
+    let (w, rx) = spawn(fake());
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::Clone {
+        name: "win11-dev".into(),
+        new_name: "w2".into(),
+    });
+    let HostEvent::Failed { action, error, .. } = next(&rx) else {
+        panic!("expected a failure")
+    };
+    assert_eq!(action, "clone");
+    assert!(error.contains("Power it off first"), "{error}");
+}
+
+#[test]
+fn a_clone_whose_disk_cant_be_copied_leaves_nothing_behind() {
+    // arch-gpu's disk is in no pool here.
+    let (w, rx) = spawn(fake().with_pool("default", "/srv", 1 << 30));
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::Clone {
+        name: "arch-gpu".into(),
+        new_name: "web".into(),
+    });
+    let HostEvent::Failed { action, .. } = next(&rx) else {
+        panic!("expected a failure")
+    };
+    assert_eq!(action, "clone");
+    w.send(HostCommand::FetchXml("web".into()));
+    assert!(
+        matches!(next(&rx), HostEvent::Failed { .. }),
+        "no VM called web"
+    );
+}

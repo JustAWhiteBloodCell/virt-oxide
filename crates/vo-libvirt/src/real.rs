@@ -211,6 +211,41 @@ impl Hypervisor for LibvirtHypervisor {
         self.lookup(name)?.rename(new_name, 0).map_err(lv)
     }
 
+    fn copy_volume_at(&mut self, path: &str, new_name: &str) -> Result<String> {
+        use virt::storage_vol::StorageVol;
+        let src = self.conn.lookup_storage_vol_by_path(path).map_err(lv)?;
+        let file = src.name().map_err(lv)?;
+        // The pool holding it: libvirt's Rust binding has no lookup by
+        // volume, so ask each pool for the file and compare paths.
+        let pools = self.conn.list_all_storage_pools(0).map_err(lv)?;
+        let pool = pools
+            .into_iter()
+            .find(|p| {
+                p.lookup_storage_vol_by_name(&file)
+                    .and_then(|v| v.path())
+                    .is_ok_and(|p| p == path)
+            })
+            .ok_or_else(|| HypervisorError::Libvirt(format!("{path} is in no storage pool")))?;
+        let capacity = src.info().map_err(lv)?.capacity;
+        let format = src
+            .xml_desc(0)
+            .ok()
+            .and_then(|x| {
+                let el = xmltree::Element::parse(x.as_bytes()).ok()?;
+                let f = el.get_child("target")?.get_child("format")?;
+                f.attributes.get("type").cloned()
+            })
+            .unwrap_or_else(|| "qcow2".into());
+        let xml = format!(
+            "<volume><name>{}</name><capacity unit='bytes'>{capacity}</capacity>\
+             <target><format type='{}'/></target></volume>",
+            xml_escape(new_name),
+            xml_escape(&format)
+        );
+        let vol = StorageVol::create_xml_from(&pool, &xml, &src, 0).map_err(lv)?;
+        vol.path().map_err(lv)
+    }
+
     fn delete_volume_at(&mut self, path: &str) -> Result<()> {
         let v = self.conn.lookup_storage_vol_by_path(path).map_err(lv)?;
         v.delete(0).map_err(lv)
