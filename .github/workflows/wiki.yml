@@ -1,0 +1,42 @@
+name: Wiki
+
+# Publishes docs/wiki/ to the GitHub wiki, so wiki pages are written,
+# reviewed and tested in the repository. Edits made on the wiki itself are
+# overwritten here.
+
+on:
+  push:
+    branches: [main]
+    paths: [docs/wiki/**, .github/workflows/wiki.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7  # v6.0.3+ is needed: this repo uses SHA-256 object IDs
+      - name: Copy docs/wiki to the wiki
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          # GitHub only creates the wiki's repository once its first page is
+          # saved on the web (Wiki > Create the first page > Save).
+          git clone "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" wiki
+          rsync -a --delete --exclude .git docs/wiki/ wiki/
+          cd wiki
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The wiki is up to date."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "Sync docs/wiki from ${GITHUB_SHA::7}"
+          git push origin HEAD

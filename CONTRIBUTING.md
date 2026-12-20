@@ -75,6 +75,16 @@ every changed PNG before accepting it. After accepting, delete the leftover
 Each libvirt host gets its own worker thread that owns the connection, so the
 UI never waits on libvirt.
 
+## Documentation
+
+- `README.md`: what virt-oxide is, installing it, the first few minutes.
+- `docs/guide.md`: every part of the app.
+- `docs/wiki/`: the [wiki](https://github.com/justawhitebloodcell/virt-oxide/wiki)
+  (host setup, coming from VMware, GPU passthrough, troubleshooting, FAQ).
+  The `wiki` workflow publishes it on every push to `main`, so edit it here,
+  not on GitHub. `cargo test -p virt-oxide --test wiki` checks its links. See
+  [Editing this wiki](docs/wiki/Editing-this-wiki.md).
+
 ## Packaging
 
 `packaging/rpm/build.sh` builds a Fedora RPM with every crate vendored, so

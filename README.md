@@ -170,6 +170,8 @@ in the guide.
 ## Getting help
 
 - Read the [user guide](docs/guide.md).
+- The [wiki](https://github.com/justawhitebloodcell/virt-oxide/wiki) covers
+  host setup, moving from VMware, GPU passthrough and troubleshooting.
 - In the New VM wizard and VM Settings, the **Help** button explains the
   page you're on.
 - [Open an issue](https://github.com/justawhitebloodcell/virt-oxide/issues)

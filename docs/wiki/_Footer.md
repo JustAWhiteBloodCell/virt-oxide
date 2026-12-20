@@ -1,0 +1,1 @@
+This wiki is built from [`docs/wiki/`](https://github.com/justawhitebloodcell/virt-oxide/tree/main/docs/wiki) in the repository. To change a page, edit it there; see [Editing this wiki](Editing-this-wiki).
