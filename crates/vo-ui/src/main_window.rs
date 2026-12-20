@@ -1,6 +1,7 @@
 //! The main window: menu bar, toolbar, Library, VM tabs, Summary, status bar.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use gpui::{
 use vo_core::connection::Driver;
 use vo_core::connection::HostsFile;
 use vo_core::firmware::FirmwareCaps;
-use vo_core::host::{HostCommand, HostEvent, HostResources};
+use vo_core::host::{HostCommand, HostEvent, HostResources, NewVolume};
 use vo_core::library::{HostKind, HostNode, HostStatus, host_label_for_uri};
 use vo_core::osinfo::OsDb;
 use vo_core::summary::VmSummary;
@@ -22,6 +23,7 @@ use crate::console::{ConsoleView, ConsoleViewEvent};
 use crate::icons::{self, Icon};
 use crate::networks::{NetworkEditor, NetworkEditorEvent};
 use crate::palette::{CommandPalette, PaletteEvent};
+use crate::path_access::{PathAccess, PathAccessDialog, PathAccessEvent};
 use crate::pop_out::PopOutWindow;
 use crate::settings::{SettingsDialog, SettingsEvent};
 use crate::snapshots::{SnapshotEvent, SnapshotManager};
@@ -146,6 +148,28 @@ impl Power {
     }
 }
 
+/// A new VM to create, as the wizard finished it.
+#[derive(Clone)]
+struct Creation {
+    host: usize,
+    name: String,
+    xml: String,
+    volumes: Vec<NewVolume>,
+    power_on: bool,
+    customize: bool,
+    unpack: Option<vo_core::ova::Unpack>,
+}
+
+/// What waits on QEMU being able to reach an image.
+enum AccessPending {
+    Create(Creation),
+    /// Power on again.
+    Start {
+        host: usize,
+        name: String,
+    },
+}
+
 pub struct MainWindow {
     theme: Theme,
     hosts: Vec<HostNode>,
@@ -176,6 +200,17 @@ pub struct MainWindow {
     customize_pending: Option<(VmKey, bool)>,
     /// Power on this VM when its Settings close.
     start_after_settings: Option<VmKey>,
+    /// Checks whether QEMU can reach local images; `None` doesn't check.
+    path_access: Option<Rc<dyn PathAccess>>,
+    /// Asking how to let QEMU reach images, before going on with this.
+    #[allow(clippy::type_complexity)]
+    path_fix: Option<(
+        AccessPending,
+        Vec<PathBuf>,
+        Vec<PathBuf>,
+        Entity<PathAccessDialog>,
+        Subscription,
+    )>,
     /// Just the console, filling the screen (VMware's Full Screen).
     full_screen: bool,
     delete_vm: Option<(VmKey, Entity<DeleteVmDialog>, Subscription)>,
@@ -262,6 +297,8 @@ impl MainWindow {
             open_submenu: None,
             customize_pending: None,
             start_after_settings: None,
+            path_access: None,
+            path_fix: None,
             full_screen: false,
             delete_vm: None,
             rename_vm: None,
@@ -1147,70 +1184,271 @@ impl MainWindow {
                 unpack,
             } = ev
             {
-                this.notice = None;
-                let (host, name) = (*host, name.clone());
-                if *customize {
-                    this.customize_pending = Some(((host, name.clone()), *power_on));
-                }
-                // With Settings first, power on waits until it closes.
-                let power_on = *power_on && !*customize;
-                let define = HostCommand::Define {
-                    xml: xml.clone(),
-                    snapshot_first: None,
-                    volumes: volumes.clone(),
-                };
-                match unpack.clone() {
-                    None => {
-                        this.send(host, define);
-                        if power_on {
-                            this.send(host, HostCommand::Start(name.clone()));
-                        }
-                    }
-                    Some(unpack) => {
-                        // Big files: unpack off the UI thread, then create.
-                        this.notice = Some(format!("Unpacking {}…", unpack.ova));
-                        let job = unpack.clone();
-                        let task = cx.background_spawn(async move { job.run() });
-                        let vm = name.clone();
-                        cx.spawn(async move |this, cx| {
-                            let result = task.await;
-                            this.update(cx, |w, cx| {
-                                match result {
-                                    Ok(()) => {
-                                        w.notice = None;
-                                        w.unpacked.insert((host, vm.clone()), unpack.dest);
-                                        w.send(host, define);
-                                        if power_on {
-                                            w.send(host, HostCommand::Start(vm));
-                                        }
-                                    }
-                                    Err(e) => {
-                                        let _ = std::fs::remove_dir_all(&unpack.dest);
-                                        w.notice =
-                                            Some(format!("Could not unpack {}: {e}", unpack.ova));
-                                    }
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                        })
-                        .detach();
-                    }
-                }
-                let (host, name) = (&host, &name);
-                if !this.focus_tab(*host, name, cx) {
-                    let config = match Domain::parse(xml) {
-                        Ok(d) => TabConfig::Loaded(Box::new(d)),
-                        Err(_) => TabConfig::Loading,
-                    };
-                    this.push_tab(*host, name, config, cx);
-                }
+                this.create_checked(
+                    Creation {
+                        host: *host,
+                        name: name.clone(),
+                        xml: xml.clone(),
+                        volumes: volumes.clone(),
+                        power_on: *power_on,
+                        customize: *customize,
+                        unpack: unpack.clone(),
+                    },
+                    cx,
+                );
             }
             this.wizard = None;
             cx.notify();
         });
         self.wizard = Some((wizard, sub));
         cx.notify();
+    }
+
+    /// Creates the VM, unless QEMU can't reach one of its images: then
+    /// asks how to fix that first.
+    fn create_checked(&mut self, c: Creation, cx: &mut Context<Self>) {
+        if c.unpack.is_none()
+            && let Some((files, dirs)) = self.unreachable(c.host, &c.xml)
+        {
+            self.open_path_access(AccessPending::Create(c), files, dirs, cx);
+            return;
+        }
+        self.create_vm(c, cx);
+    }
+
+    fn create_vm(&mut self, c: Creation, cx: &mut Context<Self>) {
+        let Creation {
+            host,
+            name,
+            xml,
+            volumes,
+            power_on,
+            customize,
+            unpack,
+        } = c;
+        self.notice = None;
+        if customize {
+            self.customize_pending = Some(((host, name.clone()), power_on));
+        }
+        // With Settings first, power on waits until it closes.
+        let power_on = power_on && !customize;
+        let define = HostCommand::Define {
+            xml: xml.clone(),
+            snapshot_first: None,
+            volumes,
+        };
+        match unpack {
+            None => {
+                self.send(host, define);
+                if power_on {
+                    self.send(host, HostCommand::Start(name.clone()));
+                }
+            }
+            Some(unpack) => {
+                // Big files: unpack off the UI thread, then create.
+                self.notice = Some(format!("Unpacking {}…", unpack.ova));
+                let job = unpack.clone();
+                let task = cx.background_spawn(async move { job.run() });
+                let vm = name.clone();
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    this.update(cx, |w, cx| {
+                        match result {
+                            Ok(()) => {
+                                w.notice = None;
+                                w.unpacked.insert((host, vm.clone()), unpack.dest);
+                                w.send(host, define);
+                                if power_on {
+                                    w.send(host, HostCommand::Start(vm));
+                                }
+                            }
+                            Err(e) => {
+                                let _ = std::fs::remove_dir_all(&unpack.dest);
+                                w.notice = Some(format!("Could not unpack {}: {e}", unpack.ova));
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+        if !self.focus_tab(host, &name, cx) {
+            let config = match Domain::parse(&xml) {
+                Ok(d) => TabConfig::Loaded(Box::new(d)),
+                Err(_) => TabConfig::Loading,
+            };
+            self.push_tab(host, &name, config, cx);
+        }
+        cx.notify();
+    }
+
+    /// How images on this computer are checked for QEMU's access.
+    pub fn set_path_access(&mut self, access: Rc<dyn PathAccess>) {
+        self.path_access = Some(access);
+    }
+
+    /// The images in `xml` QEMU can't reach on `host`, and the folders in
+    /// the way. Only qemu:///system runs QEMU as another user.
+    fn unreachable(&self, host: usize, xml: &str) -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
+        let access = self.path_access.as_ref()?;
+        if self.hosts[host].kind != HostKind::System {
+            return None;
+        }
+        let d = Domain::parse(xml).ok()?;
+        let mut files = Vec::new();
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for src in d.disks().into_iter().filter_map(|d| d.source) {
+            let path = PathBuf::from(&src);
+            let blocked = access.blocked(&path);
+            if !blocked.is_empty() && !files.contains(&path) {
+                files.push(path);
+                for b in blocked {
+                    if !dirs.contains(&b) {
+                        dirs.push(b);
+                    }
+                }
+            }
+        }
+        (!files.is_empty()).then_some((files, dirs))
+    }
+
+    fn open_path_access(
+        &mut self,
+        pending: AccessPending,
+        files: Vec<PathBuf>,
+        dirs: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(access) = &self.path_access else {
+            return;
+        };
+        let host = match &pending {
+            AccessPending::Create(c) => c.host,
+            AccessPending::Start { host, .. } => *host,
+        };
+        let pool = self.copy_pool(host).map(|(p, _)| p);
+        let skip = match pending {
+            AccessPending::Create(_) => "Create Anyway",
+            AccessPending::Start { .. } => "Cancel",
+        };
+        let user = access.user();
+        let dialog =
+            cx.new(|_| PathAccessDialog::new(user, files.clone(), dirs.clone(), pool, skip));
+        let sub = cx.subscribe(&dialog, |this, _, ev: &PathAccessEvent, cx| {
+            this.path_access_answer(ev.clone(), cx)
+        });
+        self.path_fix = Some((pending, files, dirs, dialog, sub));
+        cx.notify();
+    }
+
+    /// The pool copies go to on `host`, and its directory: `default` if
+    /// it's there.
+    fn copy_pool(&self, host: usize) -> Option<(String, String)> {
+        let pools = &self.resources[host].as_ref()?.pools;
+        let usable = |p: &&vo_libvirt::PoolInfo| p.active && p.path.is_some();
+        pools
+            .iter()
+            .filter(usable)
+            .find(|p| p.name == "default")
+            .or_else(|| pools.iter().find(usable))
+            .map(|p| (p.name.clone(), p.path.clone().unwrap_or_default()))
+    }
+
+    fn path_access_answer(&mut self, ev: PathAccessEvent, cx: &mut Context<Self>) {
+        let Some((pending, files, dirs, _, _)) = self.path_fix.take() else {
+            return;
+        };
+        cx.notify();
+        let host = match &pending {
+            AccessPending::Create(c) => c.host,
+            AccessPending::Start { host, .. } => *host,
+        };
+        // (original path, copy's path) and the volumes that make the copies.
+        let mut moves: Vec<(String, String)> = Vec::new();
+        let mut copies: Vec<NewVolume> = Vec::new();
+        match ev {
+            PathAccessEvent::Skip => {
+                if let AccessPending::Create(c) = pending {
+                    self.create_vm(c, cx);
+                }
+                return;
+            }
+            PathAccessEvent::Allow => {
+                let access = self.path_access.clone().expect("asked with it");
+                if let Err(e) = access.grant(&dirs) {
+                    self.notice = Some(e);
+                    return;
+                }
+            }
+            PathAccessEvent::Copy => {
+                let Some((pool, dir)) = self.copy_pool(host) else {
+                    return;
+                };
+                for f in &files {
+                    let Some(file_name) = f.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    let dest = format!("{}/{file_name}", dir.trim_end_matches('/'));
+                    let src = f.to_string_lossy().into_owned();
+                    // A copy from before is used as it is.
+                    if !std::path::Path::new(&dest).exists() {
+                        copies.push(NewVolume {
+                            pool: pool.clone(),
+                            name: file_name.to_owned(),
+                            capacity: 0,
+                            format: vo_model::image_format(&src).into(),
+                            source: Some(src.clone()),
+                        });
+                    }
+                    moves.push((src, dest));
+                }
+            }
+        }
+        let repoint = |xml: &str| {
+            let Ok(mut d) = Domain::parse(xml) else {
+                return xml.to_owned();
+            };
+            for (old, new) in &moves {
+                d.replace_source(old, new);
+            }
+            d.to_xml()
+        };
+        match pending {
+            AccessPending::Create(mut c) => {
+                if !moves.is_empty() {
+                    c.xml = repoint(&c.xml);
+                    copies.extend(c.volumes);
+                    c.volumes = copies;
+                }
+                self.create_vm(c, cx);
+            }
+            AccessPending::Start { host, name } => {
+                if !moves.is_empty() {
+                    let Some(TabConfig::Loaded(d)) = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.host == host && t.name == name)
+                        .map(|t| &t.config)
+                    else {
+                        self.notice = Some(format!("Open {name} to copy its files."));
+                        return;
+                    };
+                    let xml = repoint(&d.to_xml());
+                    self.send(
+                        host,
+                        HostCommand::Define {
+                            xml,
+                            snapshot_first: None,
+                            volumes: copies,
+                        },
+                    );
+                }
+                self.notice = None;
+                self.send(host, HostCommand::Start(name));
+            }
+        }
     }
 
     /// Browse… for an image on `host`'s storage, for the wizard or
@@ -2015,6 +2253,26 @@ impl MainWindow {
                     m.update(cx, |m, cx| m.set_error(msg, cx));
                 }
                 self.notice = Some(format!("Could not {action} {name}: {error}"));
+                // QEMU couldn't open an image: offer to fix that and retry.
+                if action == HostCommand::Start(String::new()).verb()
+                    && self.path_fix.is_none()
+                    && self.hosts[host].kind == HostKind::System
+                    && let Some(path) = vo_core::path_access::denied_path(&error)
+                    && let Some(access) = self.path_access.clone()
+                {
+                    let dirs = access.blocked(&path);
+                    if !dirs.is_empty() {
+                        self.open_path_access(
+                            AccessPending::Start {
+                                host,
+                                name: name.clone(),
+                            },
+                            vec![path],
+                            dirs,
+                            cx,
+                        );
+                    }
+                }
             }
         }
         cx.notify();
@@ -3600,7 +3858,9 @@ impl MainWindow {
     /// The open dialog, drawn as a modal layer over the window (VMware's
     /// dialogs are modal; a layer works the same on X11 and Wayland).
     fn modal(&self) -> Option<impl IntoElement> {
-        let (content, w, h) = if let Some((d, _)) = &self.wizard {
+        let (content, w, h) = if let Some((_, _, _, d, _)) = &self.path_fix {
+            (d.clone().into_any_element(), 640., 420.)
+        } else if let Some((d, _)) = &self.wizard {
             (d.clone().into_any_element(), 920., 620.)
         } else if let Some((_, d, _)) = &self.settings {
             (d.clone().into_any_element(), 1000., 660.)

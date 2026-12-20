@@ -9,6 +9,7 @@ pub mod icons;
 pub mod main_window;
 pub mod networks;
 pub mod palette;
+pub mod path_access;
 pub mod pop_out;
 pub mod serial;
 pub mod settings;

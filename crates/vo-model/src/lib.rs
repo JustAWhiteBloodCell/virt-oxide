@@ -664,6 +664,29 @@ impl Domain {
         Ok(())
     }
 
+    /// Points every disk reading file `old` at `new` instead. Whether any
+    /// did.
+    pub fn replace_source(&mut self, old: &str, new: &str) -> bool {
+        let Some(devices) = self.root.get_mut_child("devices") else {
+            return false;
+        };
+        let mut any = false;
+        for disk in devices
+            .children
+            .iter_mut()
+            .filter_map(XMLNode::as_mut_element)
+            .filter(|e| e.name == "disk")
+        {
+            if let Some(src) = disk.get_mut_child("source")
+                && src.attributes.get("file").is_some_and(|f| f == old)
+            {
+                src.attributes.insert("file".into(), new.into());
+                any = true;
+            }
+        }
+        any
+    }
+
     /// The VM's network adapters, in order.
     pub fn interfaces(&self) -> Vec<Interface> {
         let Some(devices) = self.root.get_child("devices") else {

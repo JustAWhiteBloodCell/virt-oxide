@@ -183,6 +183,9 @@ fn main() {
                     w.start_screenshot_refresh(cx);
                     w.start_usage_refresh(cx);
                     w.load_system_os_db(cx);
+                    if let Some(a) = vo_ui::path_access::LocalAccess::detect() {
+                        w.set_path_access(std::rc::Rc::new(a));
+                    }
                     w
                 });
                 let focus = view.read(cx).focus_handle();
