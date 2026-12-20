@@ -66,7 +66,9 @@ directory = "vendor"
 CFG
 
 %build
-export RUSTFLAGS="%{?build_rustflags}"
+# Fedora's flags ask for full debug info, which for GPUI and wgpu runs to
+# many GB of objects; line tables keep backtraces readable at a fraction.
+export RUSTFLAGS="%{?build_rustflags} -Cdebuginfo=line-tables-only"
 cargo build --release --frozen -p virt-oxide
 # Name the licenses of everything linked in.
 ( cd vendor && for d in */; do
