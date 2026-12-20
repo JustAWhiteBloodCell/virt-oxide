@@ -145,3 +145,47 @@ fn a_long_library_scrolls(cx: &mut TestAppContext) {
     let last = cx.debug_bounds("library-vm-vm-59").expect("listed");
     assert!(last.bottom() <= window_h, "scrolled to the end: {last:?}");
 }
+
+#[gpui::test]
+fn a_long_name_is_cut_short_and_its_state_stays_inside(cx: &mut TestAppContext) {
+    use vo_core::library::{HostKind, HostNode, HostStatus, VmNode};
+    cx.update(vo_ui::bind_keys);
+    cx.update(vo_ui::init_components);
+    let name = "default-arch-playground-with-a-really-long-name";
+    let hosts = vec![HostNode {
+        label: "This computer with a long host name too".into(),
+        kind: HostKind::System,
+        status: HostStatus::Connected,
+        vms: vec![VmNode {
+            name: name.into(),
+            state: vo_model::PowerState::Running,
+            gpu: false,
+            autostart: false,
+        }],
+    }];
+    let (_view, cx) = cx.add_window_view(move |_, cx| MainWindow::new(hosts, cx));
+    cx.run_until_parked();
+    let row = cx
+        .debug_bounds(Box::leak(format!("library-vm-{name}").into_boxed_str()))
+        .expect("listed");
+    let state = cx
+        .debug_bounds(Box::leak(
+            format!("library-vm-state-{name}").into_boxed_str(),
+        ))
+        .expect("state shown");
+    let label = cx
+        .debug_bounds(Box::leak(
+            format!("library-vm-name-{name}").into_boxed_str(),
+        ))
+        .expect("name shown");
+    assert!(state.right() <= row.right(), "{state:?} inside {row:?}");
+    assert!(
+        label.right() <= state.left(),
+        "{label:?} ends before {state:?}"
+    );
+    let tag = cx.debug_bounds("library-host-tag-0").expect("host tag");
+    assert!(
+        tag.right() <= row.right() + px(1.),
+        "{tag:?} inside the sidebar"
+    );
+}

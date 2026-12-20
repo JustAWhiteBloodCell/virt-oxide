@@ -87,6 +87,7 @@ fn the_vm_menu_follows_the_power_state() {
             "Restart Guest",
             "Reset",
             "Send Ctrl+Alt+Del",
+            "Send Key",
             "Settings…",
             "Start with Host",
             "Snapshot Manager…",
@@ -208,4 +209,50 @@ fn start_with_host_is_ticked_when_autostart_is_on() {
     assert!(off.enabled && !off.checked);
     c.autostart = true;
     assert!(item(&c).checked);
+}
+
+#[test]
+fn send_key_holds_the_combinations_the_host_would_keep() {
+    use vo_core::palette::SendKey;
+    let all = menus(&ctx(Some(PowerState::Running)));
+    let send = menu(&all, "VM")
+        .items
+        .iter()
+        .find(|i| i.label == "Send Key")
+        .expect("Send Key");
+    let labels: Vec<&str> = send.submenu.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels.len(), 15);
+    assert_eq!(
+        &labels[..3],
+        ["Ctrl+Alt+Backspace", "Ctrl+Alt+Del", "Ctrl+Alt+F1"]
+    );
+    assert_eq!(labels[13], "Ctrl+Alt+F12");
+    assert_eq!(labels[14], "Print Screen");
+    assert!(send.submenu.iter().all(|i| i.enabled));
+    assert_eq!(
+        send.submenu[4].command, // F3
+        Command::SendKey(SendKey::CtrlAltF(3))
+    );
+    // Greyed out, with its keys, when the VM isn't running.
+    let off = menus(&ctx(Some(PowerState::ShutOff)));
+    let send = menu(&off, "VM")
+        .items
+        .iter()
+        .find(|i| i.label == "Send Key")
+        .unwrap();
+    assert!(!send.enabled);
+    assert_eq!(send.submenu.len(), 15);
+}
+
+#[test]
+fn send_key_presses_x11_keysyms_in_order() {
+    use vo_core::palette::SendKey;
+    assert_eq!(SendKey::CtrlAltDel.keysyms(), [0xffe3, 0xffe9, 0xffff]);
+    assert_eq!(
+        SendKey::CtrlAltBackspace.keysyms(),
+        [0xffe3, 0xffe9, 0xff08]
+    );
+    assert_eq!(SendKey::CtrlAltF(1).keysyms(), [0xffe3, 0xffe9, 0xffbe]);
+    assert_eq!(SendKey::CtrlAltF(12).keysyms(), [0xffe3, 0xffe9, 0xffc9]);
+    assert_eq!(SendKey::PrintScreen.keysyms(), [0xff61]);
 }

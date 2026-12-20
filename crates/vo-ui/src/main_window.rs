@@ -169,6 +169,8 @@ pub struct MainWindow {
     palette: Option<(Entity<CommandPalette>, Subscription)>,
     /// The menu-bar menu dropped down, by title.
     open_menu: Option<&'static str>,
+    /// The open menu's submenu, by its item's slug.
+    open_submenu: Option<String>,
     /// Just the console, filling the screen (VMware's Full Screen).
     full_screen: bool,
     delete_vm: Option<(VmKey, Entity<DeleteVmDialog>, Subscription)>,
@@ -250,6 +252,7 @@ impl MainWindow {
             xml_history: None,
             palette: None,
             open_menu: None,
+            open_submenu: None,
             full_screen: false,
             delete_vm: None,
             rename_vm: None,
@@ -509,6 +512,13 @@ impl MainWindow {
 
     pub fn set_open_menu(&mut self, title: Option<&'static str>, cx: &mut Context<Self>) {
         self.open_menu = title;
+        self.open_submenu = None;
+        cx.notify();
+    }
+
+    /// Opens the open menu's submenu under the item `slug` ("send-key").
+    pub fn set_open_submenu(&mut self, slug: Option<&str>, cx: &mut Context<Self>) {
+        self.open_submenu = slug.map(str::to_owned);
         cx.notify();
     }
 
@@ -563,6 +573,7 @@ impl MainWindow {
                 Command::Clone => self.open_clone(window, cx),
                 Command::Delete => self.open_delete(cx),
                 Command::SendCtrlAltDel => self.send_ctrl_alt_del(cx),
+                Command::SendKey(k) => self.send_key(k, cx),
                 Command::SelectTab(i) => self.select_tab(i, cx),
                 Command::CloseTab => {
                     if let Some(i) = self.active {
@@ -1556,8 +1567,13 @@ impl MainWindow {
 
     /// Sends Ctrl+Alt+Del to the active tab's console.
     pub fn send_ctrl_alt_del(&mut self, cx: &mut Context<Self>) {
+        self.send_key(vo_core::palette::SendKey::CtrlAltDel, cx);
+    }
+
+    /// Presses `k` in the open VM's console (VM > Send Key).
+    pub fn send_key(&mut self, k: vo_core::palette::SendKey, cx: &mut Context<Self>) {
         if let Some(c) = self.active_console() {
-            c.update(cx, |c, _| c.send_ctrl_alt_del());
+            c.update(cx, |c, _| c.send_keys(&k.keysyms()));
         }
     }
 
@@ -2182,6 +2198,7 @@ impl MainWindow {
                                 gpui::MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
+                                    this.open_submenu = None;
                                     this.open_menu = if this.open_menu == Some(title) {
                                         None
                                     } else {
@@ -2194,6 +2211,7 @@ impl MainWindow {
                             // pointing at another title opens that one.
                             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                 if *hovered && this.open_menu.is_some_and(|m| m != title) {
+                                    this.open_submenu = None;
                                     this.open_menu = Some(title);
                                     cx.notify();
                                 }
@@ -2313,18 +2331,36 @@ impl MainWindow {
         at_pointer: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let t = self.theme;
+        const ROW: f32 = 26.;
+        const SEPARATOR: f32 = 9.; // mt 4 + border 1 + pt 4
+        let open_sub = self.open_submenu.clone();
+        // The open submenu and how far down its item sits.
+        let mut sub = None;
+        let mut y = 0.;
+        for item in &m.items {
+            if item.separator_before {
+                y += SEPARATOR;
+            }
+            if !item.submenu.is_empty()
+                && item.enabled
+                && open_sub.as_deref() == Some(slug(&item.label).as_str())
+            {
+                sub = Some((item.submenu.clone(), y));
+            }
+            y += ROW;
+        }
+        let list = self.menu_list(cx).children(
+            m.items
+                .into_iter()
+                .map(|item| self.menu_row(item, false, cx)),
+        );
+        // Both lists sit in one box, so a click in the submenu isn't a
+        // click outside the menu.
         div()
-            .min_w(px(260.))
-            .py(px(4.))
-            .bg(t.panel)
-            .border_1()
-            .border_color(t.border)
-            .rounded(px(6.))
-            .shadow_lg()
-            .text_color(t.text)
-            .occlude()
+            .flex()
+            .items_start()
             .on_mouse_down_out(cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                this.open_submenu = None;
                 if at_pointer {
                     this.context_menu = None;
                     cx.notify();
@@ -2337,52 +2373,107 @@ impl MainWindow {
                 this.open_menu = None;
                 cx.notify();
             }))
-            .children(m.items.into_iter().map(|item| {
-                let id = format!("menu-item-{}", slug(&item.label));
-                let command = item.command;
-                let enabled = item.enabled;
+            .child(list)
+            .children(sub.map(|(items, y)| {
+                self.menu_list(cx)
+                    .ml(px(-6.))
+                    .mt(px(y))
+                    .children(items.into_iter().map(|item| self.menu_row(item, true, cx)))
+            }))
+    }
+
+    fn menu_list(&self, _cx: &mut Context<Self>) -> gpui::Div {
+        let t = self.theme;
+        div()
+            .min_w(px(260.))
+            .py(px(4.))
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(6.))
+            .shadow_lg()
+            .text_color(t.text)
+            .occlude()
+    }
+
+    /// One menu item. `in_submenu`: pointing at it leaves its submenu open.
+    fn menu_row(
+        &self,
+        item: vo_core::menu::MenuItem,
+        in_submenu: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let t = self.theme;
+        let item_slug = slug(&item.label);
+        let id = format!("menu-item-{item_slug}");
+        let command = item.command;
+        let enabled = item.enabled;
+        let parent = !item.submenu.is_empty();
+        div()
+            .when(item.separator_before, |d| {
+                d.border_t_1().border_color(t.border).mt(px(4.)).pt(px(4.))
+            })
+            .child(
                 div()
-                    .when(item.separator_before, |d| {
-                        d.border_t_1().border_color(t.border).mt(px(4.)).pt(px(4.))
+                    .id(SharedString::from(id.clone()))
+                    .debug_selector(move || id.clone())
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .h(px(26.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .when(!enabled, |d| d.text_color(t.text_muted.opacity(0.6)))
+                    .when(enabled, |d| d.hover(|d| d.bg(t.selection)))
+                    .when(
+                        enabled && parent && self.open_submenu.as_deref() == Some(&item_slug),
+                        |d| d.bg(t.selection),
+                    )
+                    .when(!in_submenu, |d| {
+                        let item_slug = item_slug.clone();
+                        d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if !*hovered {
+                                return;
+                            }
+                            let want = (parent && enabled).then(|| item_slug.clone());
+                            if this.open_submenu != want {
+                                this.open_submenu = want;
+                                cx.notify();
+                            }
+                        }))
                     })
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if !enabled {
+                            return;
+                        }
+                        if parent {
+                            this.open_submenu = Some(item_slug.clone());
+                            cx.notify();
+                            return;
+                        }
+                        this.open_menu = None;
+                        this.context_menu = None;
+                        this.open_submenu = None;
+                        this.run_palette(PaletteAction::Run(command), window, cx);
+                        cx.notify();
+                    }))
                     .child(
                         div()
-                            .id(SharedString::from(id.clone()))
-                            .debug_selector(move || id.clone())
-                            .mx(px(4.))
-                            .px(px(8.))
-                            .h(px(26.))
-                            .rounded(px(4.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .when(!enabled, |d| d.text_color(t.text_muted.opacity(0.6)))
-                            .when(enabled, |d| d.hover(|d| d.bg(t.selection)))
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation()
-                            })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                if !enabled {
-                                    return;
-                                }
-                                this.open_menu = None;
-                                this.context_menu = None;
-                                this.run_palette(PaletteAction::Run(command), window, cx);
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .w(px(14.))
-                                    .text_color(t.accent)
-                                    .child(if item.checked { "✓" } else { "" }),
-                            )
-                            .child(div().flex_1().child(item.label))
-                            .children(
-                                item.shortcut
-                                    .map(|k| div().text_color(t.text_muted).text_xs().child(k)),
-                            ),
+                            .w(px(14.))
+                            .text_color(t.accent)
+                            .child(if item.checked { "✓" } else { "" }),
                     )
-            }))
+                    .child(div().flex_1().child(item.label))
+                    .children(
+                        item.shortcut
+                            .map(|k| div().text_color(t.text_muted).text_xs().child(k)),
+                    )
+                    .when(parent, |d| {
+                        d.child(div().text_color(t.text_muted).child("›"))
+                    }),
+            )
     }
 
     /// A toolbar button: its icon, its name too with toolbar labels on, and
@@ -2763,11 +2854,20 @@ impl MainWindow {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if offline { t.text_muted } else { t.text })
-                    .child(host.label.clone())
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(host.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("library-host-tag-{hi}"))
+                            .flex_none()
                             .text_size(text_xs())
                             .font_weight(FontWeight::NORMAL)
                             .text_color(t.text_muted)
@@ -2780,6 +2880,7 @@ impl MainWindow {
                 let right: Option<gpui::AnyElement> = if vm.gpu {
                     Some(
                         div()
+                            .flex_none()
                             .px(px(5.))
                             .rounded(px(4.))
                             .bg(t.gpu_badge_bg)
@@ -2792,6 +2893,8 @@ impl MainWindow {
                 } else if vm.state != PowerState::ShutOff {
                     Some(
                         div()
+                            .debug_selector(|| format!("library-vm-state-{}", vm.name))
+                            .flex_none()
                             .text_size(text_xs())
                             .text_color(if is_sel {
                                 t.selection_muted
@@ -2819,7 +2922,14 @@ impl MainWindow {
                         .when(is_sel, |d| d.bg(t.selection))
                         .when(!is_sel, |d| d.hover(|d| d.bg(t.border)))
                         .child(dot(self.state_color(vm.state)))
-                        .child(div().flex_1().child(vm.name.clone()))
+                        .child(
+                            div()
+                                .debug_selector(|| format!("library-vm-name-{}", vm.name))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(vm.name.clone()),
+                        )
                         .children(right)
                         .on_click({
                             let name = name.clone();
@@ -2833,6 +2943,7 @@ impl MainWindow {
                             cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                                 this.request_open(hi, &name, cx);
                                 this.open_menu = None;
+                                this.open_submenu = None;
                                 this.context_menu = Some(ev.position);
                                 cx.notify();
                             }),

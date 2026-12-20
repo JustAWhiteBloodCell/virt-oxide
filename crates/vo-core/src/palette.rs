@@ -47,12 +47,56 @@ pub enum Command {
     /// Starts the open VM with its host, or stops doing so.
     ToggleAutostart,
     SendCtrlAltDel,
+    /// Presses a key combination in the open VM's console.
+    SendKey(SendKey),
     /// Home (`None`) or the n-th VM tab.
     SelectTab(Option<usize>),
     CloseTab,
     Quit,
     About,
     ReportProblem,
+}
+
+/// A key combination the host keeps for itself (switching virtual
+/// terminals, logging out), sent to the guest from VM > Send Key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendKey {
+    CtrlAltBackspace,
+    CtrlAltDel,
+    /// Ctrl+Alt+F1 to F12: the guest's virtual terminals.
+    CtrlAltF(u8),
+    PrintScreen,
+}
+
+impl SendKey {
+    /// In menu order, as virt-manager lists them.
+    pub fn all() -> Vec<SendKey> {
+        let mut keys = vec![Self::CtrlAltBackspace, Self::CtrlAltDel];
+        keys.extend((1..=12).map(Self::CtrlAltF));
+        keys.push(Self::PrintScreen);
+        keys
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::CtrlAltBackspace => "Ctrl+Alt+Backspace".into(),
+            Self::CtrlAltDel => "Ctrl+Alt+Del".into(),
+            Self::CtrlAltF(n) => format!("Ctrl+Alt+F{n}"),
+            Self::PrintScreen => "Print Screen".into(),
+        }
+    }
+
+    /// X11 keysyms to press in order (and release in reverse).
+    pub fn keysyms(self) -> Vec<u32> {
+        const CTRL: u32 = 0xffe3;
+        const ALT: u32 = 0xffe9;
+        match self {
+            Self::CtrlAltBackspace => vec![CTRL, ALT, 0xff08],
+            Self::CtrlAltDel => vec![CTRL, ALT, 0xffff],
+            Self::CtrlAltF(n) => vec![CTRL, ALT, 0xffbe + u32::from(n.clamp(1, 12)) - 1],
+            Self::PrintScreen => vec![0xff61],
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

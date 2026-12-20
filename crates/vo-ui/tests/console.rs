@@ -263,6 +263,55 @@ fn ctrl_alt_del_reaches_the_guest_from_the_toolbar_and_ctrl_alt_insert(cx: &mut 
 }
 
 #[gpui::test]
+fn vm_send_key_opens_beside_the_item_and_sends_ctrl_alt_f3(cx: &mut TestAppContext) {
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    let click = |cx: &mut VisualTestContext, id: &'static str| {
+        let b = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id} not drawn"));
+        cx.simulate_click(b.center(), Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(cx, "menu-vm");
+    assert!(cx.debug_bounds("menu-item-ctrl-alt-f3").is_none());
+    let parent = cx.debug_bounds("menu-item-send-key").expect("Send Key");
+    // Pointing at it opens the submenu beside it.
+    cx.simulate_mouse_move(parent.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    let f3 = cx
+        .debug_bounds("menu-item-ctrl-alt-f3")
+        .expect("submenu open");
+    assert!(
+        f3.left() >= parent.right() - px(8.),
+        "{f3:?} beside {parent:?}"
+    );
+    // Moving on to another item closes it.
+    let settings = cx.debug_bounds("menu-item-settings").unwrap();
+    cx.simulate_mouse_move(settings.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menu-item-ctrl-alt-f3").is_none());
+    // Clicking the item opens it too; then pick F3.
+    click(cx, "menu-item-send-key");
+    click(cx, "menu-item-ctrl-alt-f3");
+    assert!(
+        view.read_with(cx, |w, _| w.open_menu().is_none()),
+        "menu closed"
+    );
+    wait_for_input(&h, "win11-dev", |got| {
+        got == [
+            key(true, 0xffe3),
+            key(true, 0xffe9),
+            key(true, 0xffc0),
+            key(false, 0xffc0),
+            key(false, 0xffe9),
+            key(false, 0xffe3),
+        ]
+    });
+}
+
+#[gpui::test]
 fn a_powered_off_vm_has_no_console_or_toggle(cx: &mut TestAppContext) {
     let (view, cx) = window(fixtures::local_system(), cx);
     wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());

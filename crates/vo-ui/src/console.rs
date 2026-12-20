@@ -161,9 +161,13 @@ impl ConsoleView {
     /// Ctrl+Alt+Del for the guest, which the host would otherwise keep
     /// (VMware's Ctrl+Alt+Insert).
     pub fn send_ctrl_alt_del(&mut self) {
-        let syms = [0xffe3, 0xffe9, 0xffff]; // Control_L, Alt_L, Delete
+        self.send_keys(&vo_core::palette::SendKey::CtrlAltDel.keysyms());
+    }
+
+    /// Presses `syms` in order, then lets go in reverse.
+    pub fn send_keys(&mut self, syms: &[u32]) {
         for s in syms {
-            self.console.key(true, s);
+            self.console.key(true, *s);
         }
         for s in syms.iter().rev() {
             self.console.key(false, *s);

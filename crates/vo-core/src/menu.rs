@@ -4,7 +4,7 @@
 
 use vo_model::PowerState;
 
-use crate::palette::Command;
+use crate::palette::{Command, SendKey};
 
 /// What the menus depend on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -41,6 +41,8 @@ pub struct MenuItem {
     pub checked: bool,
     /// Draws a divider above the item.
     pub separator_before: bool,
+    /// Items that open beside this one; it runs no command itself.
+    pub submenu: Vec<MenuItem>,
 }
 
 impl MenuItem {
@@ -52,6 +54,7 @@ impl MenuItem {
             enabled: true,
             checked: false,
             separator_before: false,
+            submenu: Vec::new(),
         }
     }
 
@@ -150,6 +153,16 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                 )
                 .when(is(|s| s == Running))
                 .after_separator(),
+                {
+                    let running = is(|s| s == Running);
+                    let mut send =
+                        MenuItem::new("Send Key", None, Command::SendCtrlAltDel).when(running);
+                    send.submenu = SendKey::all()
+                        .into_iter()
+                        .map(|k| MenuItem::new(k.label(), None, Command::SendKey(k)))
+                        .collect();
+                    send
+                },
                 MenuItem::new("Settings…", Some("Ctrl+D"), Command::Settings)
                     .when(vm)
                     .after_separator(),
