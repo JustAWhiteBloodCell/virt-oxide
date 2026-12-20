@@ -70,6 +70,7 @@ jobs:
           VO_REAL_LIBVIRT: qemu:///system
         run: cargo test -p vo-core --test real_stack -- --test-threads=1
 
+  rpm:
     # Builds the Fedora package the way Copr would: vendored crates, no
     # network during rpmbuild. The RPM is kept as a build artifact. Fedora
     # runs in docker rather than as a job container, so the runner's unused
