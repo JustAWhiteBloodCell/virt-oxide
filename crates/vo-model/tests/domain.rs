@@ -215,3 +215,46 @@ fn changing_a_disks_bus_gives_it_a_free_name_on_that_bus() {
     assert_eq!(d.disks()[0].target, "vdb");
     assert_eq!(d.disks()[1].target, "sda");
 }
+
+/// The XML editor shows one device's XML and puts the edited text back in
+/// its place, refusing text that isn't that kind of device.
+#[test]
+fn a_devices_xml_can_be_read_and_replaced() {
+    let mut d = Domain::parse(ARCH_BIOS).unwrap();
+    let cd = d.device_xml("disk", 1).unwrap();
+    assert!(cd.starts_with("<disk"), "{cd}");
+    assert!(cd.contains("hdc"), "{cd}");
+    assert!(!cd.starts_with("<?xml"), "no declaration: {cd}");
+    assert!(
+        !cd.contains("xmlns"),
+        "the domain's namespaces stay on it: {cd}"
+    );
+    assert!(
+        d.to_xml()
+            .contains("http://libvirt.org/schemas/domain/qemu/1.0"),
+        "and the domain keeps them"
+    );
+
+    let edited = cd
+        .replace("hdc", "sdc")
+        .replace("bus=\"ide\"", "bus=\"sata\"");
+    d.replace_device_xml("disk", 1, &edited).unwrap();
+    assert_eq!(d.disks()[1].target, "sdc");
+    assert_eq!(d.disks()[1].bus, DiskBus::Sata);
+    assert_eq!(d.disks().len(), 2, "replaced, not added");
+
+    assert!(matches!(
+        d.replace_device_xml("disk", 1, "<interface type='network'/>"),
+        Err(ModelError::WrongDevice { .. })
+    ));
+    assert!(matches!(
+        d.replace_device_xml("disk", 1, "<disk type='file'>"),
+        Err(ModelError::Xml(_))
+    ));
+    assert!(d.device_xml("disk", 9).is_none());
+    assert!(
+        d.device_xml("interface", 0)
+            .unwrap()
+            .starts_with("<interface")
+    );
+}

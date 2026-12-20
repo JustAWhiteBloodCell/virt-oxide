@@ -6,7 +6,7 @@ use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FontWeight, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{Editor, EditorState, InputEvent, InputState};
 use vo_core::connection::Driver;
 use vo_core::firmware::{FirmwareCaps, FirmwarePlan, PlanError, plan_firmware_switch};
 use vo_core::gpu::{
@@ -71,6 +71,22 @@ pub enum SettingsEvent {
     Close,
 }
 
+/// What the XML editor holds: the whole VM, or one device by kind
+/// (`disk`, `interface`) and position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XmlScope {
+    Vm,
+    Device(&'static str, usize),
+}
+
+struct XmlEditor {
+    scope: XmlScope,
+    state: Entity<EditorState>,
+    /// Why the text can't be used, if it can't.
+    error: Option<String>,
+    _sub: Subscription,
+}
+
 pub struct SettingsDialog {
     theme: Theme,
     domain: Domain,
@@ -97,6 +113,9 @@ pub struct SettingsDialog {
     modal: bool,
     /// Help for the current page is showing.
     help: bool,
+    /// The XML editor is showing in place of the page.
+    xml_mode: bool,
+    xml: Option<XmlEditor>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsDialog {}
@@ -109,6 +128,8 @@ impl SettingsDialog {
             page: SettingsPage::Memory,
             modal: false,
             help: false,
+            xml_mode: false,
+            xml: None,
             memory_kib: domain.memory_kib(),
             vcpus: domain.vcpus(),
             selected: domain.firmware(),
@@ -365,6 +386,12 @@ impl SettingsDialog {
 
     /// The definition OK would save, or `None` when nothing changed.
     pub fn pending_xml(&self) -> Option<String> {
+        let d = self.pending_domain()?;
+        (d != self.domain).then(|| d.to_xml())
+    }
+
+    /// The VM as edited so far, with every page's changes in it.
+    fn pending_domain(&self) -> Option<Domain> {
         let mut d = self.edited.clone();
         if let Ok(plan) = &self.plan {
             plan.apply(&mut d).ok()?;
@@ -378,10 +405,183 @@ impl SettingsDialog {
         if self.d3 != self.domain.display3d() {
             d.set_display3d(&self.d3);
         }
-        (d != self.domain).then(|| d.to_xml())
+        Some(d)
+    }
+
+    /// What the XML editor works on for the page that is open.
+    fn xml_scope(&self) -> XmlScope {
+        match self.page {
+            SettingsPage::Disk(i) => XmlScope::Device("disk", i),
+            SettingsPage::Network(i) => XmlScope::Device("interface", i),
+            _ => XmlScope::Vm,
+        }
+    }
+
+    /// Shows or hides the XML editor in place of the page.
+    pub fn show_xml(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.xml_mode = on;
+        self.xml = None;
+        if on {
+            self.ensure_xml_editor(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn xml_mode(&self) -> bool {
+        self.xml_mode
+    }
+
+    /// The text in the XML editor, when it is open.
+    pub fn xml_text(&self, cx: &gpui::App) -> Option<String> {
+        self.xml
+            .as_ref()
+            .filter(|_| self.xml_mode)
+            .map(|x| x.state.read(cx).value().to_string())
+    }
+
+    /// Makes the editor for the open page's scope, filled with its XML as
+    /// edited so far, unless it already shows that scope.
+    fn ensure_xml_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = self.xml_scope();
+        if self.xml.as_ref().is_some_and(|x| x.scope == scope) {
+            return;
+        }
+        let text = match scope {
+            XmlScope::Vm => self
+                .pending_domain()
+                .unwrap_or_else(|| self.edited.clone())
+                .to_xml(),
+            XmlScope::Device(kind, i) => self.edited.device_xml(kind, i).unwrap_or_default(),
+        };
+        let state = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .line_number(true)
+                .soft_wrap(false)
+                .default_value(text)
+        });
+        let sub = cx.subscribe(&state, |this, state, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let text = state.read(cx).value().to_string();
+                this.apply_xml(&text);
+                cx.notify();
+            }
+        });
+        self.xml = Some(XmlEditor {
+            scope,
+            state,
+            error: None,
+            _sub: sub,
+        });
+    }
+
+    /// Takes the editor's text into the edited VM if it is usable, else
+    /// records why not and changes nothing.
+    fn apply_xml(&mut self, text: &str) {
+        let Some(scope) = self.xml.as_ref().map(|x| x.scope) else {
+            return;
+        };
+        let result = match scope {
+            XmlScope::Vm => Domain::parse(text)
+                .map_err(|e| e.to_string())
+                .and_then(|d| {
+                    if d.name() != self.domain.name() {
+                        return Err(format!(
+                            "The name must stay {}. Rename the VM from its menu instead.",
+                            self.domain.name()
+                        ));
+                    }
+                    self.memory_kib = d.memory_kib();
+                    self.vcpus = d.vcpus();
+                    self.d3 = d.display3d();
+                    self.selected = d.firmware();
+                    self.plan = Ok(FirmwarePlan::default());
+                    self.edited = d;
+                    Ok(())
+                }),
+            XmlScope::Device(kind, i) => {
+                let mut d = self.edited.clone();
+                d.replace_device_xml(kind, i, text)
+                    .map_err(|e| e.to_string())
+                    .map(|()| self.edited = d)
+            }
+        };
+        if let Some(x) = &mut self.xml {
+            x.error = result.err();
+        }
+    }
+
+    /// Why the XML editor's text can't be saved, if it can't.
+    pub fn xml_error(&self) -> Option<&str> {
+        self.xml
+            .as_ref()
+            .filter(|_| self.xml_mode)
+            .and_then(|x| x.error.as_deref())
+    }
+
+    fn xml_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.ensure_xml_editor(window, cx);
+        let t = self.theme;
+        let Some(x) = &self.xml else {
+            return div().into_any_element();
+        };
+        let what = match x.scope {
+            XmlScope::Vm => "this virtual machine".to_owned(),
+            XmlScope::Device("disk", _) => "this drive".to_owned(),
+            XmlScope::Device("interface", _) => "this network adapter".to_owned(),
+            XmlScope::Device(kind, _) => format!("this <{kind}>"),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(page_title("XML"))
+            .child(
+                div()
+                    .text_size(text_xs())
+                    .text_color(t.text_muted)
+                    .child(format!(
+                        "The libvirt definition of {what}. Changes are checked as you type and \
+                         saved with OK; libvirt checks them again when it saves."
+                    )),
+            )
+            .child(
+                div()
+                    .id("settings-xml-editor")
+                    .debug_selector(|| "settings-xml-editor".into())
+                    .flex_1()
+                    .min_h(px(240.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .overflow_hidden()
+                    .border_color(if x.error.is_some() { t.fail } else { t.border })
+                    .bg(t.bg_sunken)
+                    .font_family(crate::theme::MONO_FONT)
+                    .child(
+                        Editor::new(&x.state)
+                            .size_full()
+                            .bg(t.bg_sunken)
+                            .text_color(t.text),
+                    ),
+            )
+            .children(x.error.clone().map(|e| {
+                div()
+                    .id("settings-xml-error")
+                    .debug_selector(|| "settings-xml-error".into())
+                    .flex_none()
+                    .min_w_0()
+                    .text_color(t.fail)
+                    .child(e)
+            }))
+            .into_any_element()
     }
 
     pub fn ok(&mut self, cx: &mut Context<Self>) {
+        if self.xml_error().is_some() {
+            // The error is on screen; nothing half-typed gets saved.
+            cx.notify();
+            return;
+        }
         cx.emit(match self.pending_xml() {
             Some(xml) => SettingsEvent::Save {
                 xml,
@@ -2261,25 +2461,29 @@ impl Render for SettingsDialog {
                 )
             });
 
-        let page = match self.page {
-            SettingsPage::Memory => self.memory_page(cx).into_any_element(),
-            SettingsPage::Processors => self.processors_page(cx).into_any_element(),
-            SettingsPage::Disk(i) => self.disk_page(i, window, cx),
-            SettingsPage::Network(i) => self.network_page(i, window, cx),
-            SettingsPage::Display => self.display_page(cx).into_any_element(),
-            SettingsPage::Usb => self.usb_page(cx).into_any_element(),
-            SettingsPage::Folders => self.folders_page(window, cx).into_any_element(),
-            SettingsPage::Integration => self.integration_page(cx).into_any_element(),
-            SettingsPage::Boot => self.boot_page(cx).into_any_element(),
-            SettingsPage::Firmware => div()
-                .flex()
-                .flex_col()
-                .gap(px(16.))
-                .child(page_title("Firmware"))
-                .child(options)
-                .child(secure_boot_row)
-                .children(self.preview())
-                .into_any_element(),
+        let page = if self.xml_mode {
+            self.xml_page(window, cx)
+        } else {
+            match self.page {
+                SettingsPage::Memory => self.memory_page(cx).into_any_element(),
+                SettingsPage::Processors => self.processors_page(cx).into_any_element(),
+                SettingsPage::Disk(i) => self.disk_page(i, window, cx),
+                SettingsPage::Network(i) => self.network_page(i, window, cx),
+                SettingsPage::Display => self.display_page(cx).into_any_element(),
+                SettingsPage::Usb => self.usb_page(cx).into_any_element(),
+                SettingsPage::Folders => self.folders_page(window, cx).into_any_element(),
+                SettingsPage::Integration => self.integration_page(cx).into_any_element(),
+                SettingsPage::Boot => self.boot_page(cx).into_any_element(),
+                SettingsPage::Firmware => div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .child(page_title("Firmware"))
+                    .child(options)
+                    .child(secure_boot_row)
+                    .children(self.preview())
+                    .into_any_element(),
+            }
         };
         div()
             .size_full()
@@ -2324,7 +2528,11 @@ impl Render for SettingsDialog {
                                     .px(px(24.))
                                     .py(px(20.))
                                     .when(self.help, |d| {
-                                        let (title, text) = page_help(self.page);
+                                        let (title, text) = if self.xml_mode {
+                                            XML_HELP
+                                        } else {
+                                            page_help(self.page)
+                                        };
                                         d.child(crate::widgets::help_panel(
                                             &t,
                                             "settings-help-panel",
@@ -2353,6 +2561,15 @@ impl Render for SettingsDialog {
                                         cx.notify();
                                     })),
                             )
+                            .child(
+                                button(&t, if self.xml_mode { "Hide XML" } else { "XML" })
+                                    .id("settings-xml")
+                                    .active(|s| s.opacity(0.75))
+                                    .debug_selector(|| "settings-xml".into())
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.show_xml(!this.xml_mode, window, cx);
+                                    })),
+                            )
                             .child(div().flex_1())
                             .child(
                                 button(&t, "Cancel")
@@ -2376,6 +2593,17 @@ impl Render for SettingsDialog {
             )
     }
 }
+
+const XML_HELP: (&str, &str) = (
+    "Editing the XML",
+    "This is libvirt's own definition: everything the other pages change, and \
+     everything they don't show. On a drive or network adapter's page it is \
+     just that device; on any other page it is the whole virtual machine.\n\n\
+     Text that isn't well-formed, or isn't the same kind of device, is \
+     outlined in red and OK won't save it. libvirt checks the rest when it \
+     saves, and every saved definition is kept in Configuration History, so a \
+     bad change can be put back.",
+);
 
 /// Help for a Settings page: a title and paragraphs, split on blank lines.
 fn page_help(page: SettingsPage) -> (&'static str, &'static str) {

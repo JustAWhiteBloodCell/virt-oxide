@@ -33,6 +33,10 @@ pub enum ModelError {
     NotANetwork(String),
     #[error("no network adapter number {0}")]
     NoSuchInterface(usize),
+    #[error("expected a <{expected}> element, found <{found}>")]
+    WrongDevice { expected: String, found: String },
+    #[error("no <{0}> number {1}")]
+    NoSuchDevice(String, usize),
     #[error("{0:?} is not a PCI address like 0000:03:00.0")]
     BadPciAddress(String),
 }
@@ -276,15 +280,7 @@ impl Domain {
 
     /// Serialises back to XML, indented with two spaces.
     pub fn to_xml(&self) -> String {
-        let mut out = Vec::new();
-        let config = EmitterConfig::new()
-            .perform_indent(true)
-            .indent_string("  ")
-            .write_document_declaration(false);
-        self.root
-            .write_with_config(&mut out, config)
-            .expect("writing XML to a Vec cannot fail");
-        String::from_utf8(out).expect("xmltree writes UTF-8")
+        element_xml(&self.root)
     }
 
     /// The raw tree, for features that have no typed accessor yet.
@@ -644,6 +640,57 @@ impl Domain {
         insert_device(&mut self.root, &kind, el);
     }
 
+    /// The XML of the `index`th `<kind>` device (`disk`, `interface`…),
+    /// indented, for the XML editor.
+    pub fn device_xml(&self, kind: &str, index: usize) -> Option<String> {
+        let el = self
+            .root
+            .get_child("devices")?
+            .children
+            .iter()
+            .filter_map(XMLNode::as_element)
+            .filter(|e| e.name == kind)
+            .nth(index)?;
+        // Without the domain's namespace declarations (xmlns:qemu…), which
+        // xmltree copies onto every element.
+        let mut el = el.clone();
+        strip_namespaces(&mut el);
+        Some(element_xml(&el))
+    }
+
+    /// Puts edited XML in place of the `index`th `<kind>` device. The text
+    /// must be one well-formed `<kind>` element.
+    pub fn replace_device_xml(
+        &mut self,
+        kind: &str,
+        index: usize,
+        xml: &str,
+    ) -> Result<(), ModelError> {
+        let config = ParserConfig::new()
+            .trim_whitespace(true)
+            .whitespace_to_characters(true);
+        let el = Element::parse_with_config(xml.as_bytes(), config)
+            .map_err(|e| ModelError::Xml(e.to_string()))?;
+        if el.name != kind {
+            return Err(ModelError::WrongDevice {
+                expected: kind.to_owned(),
+                found: el.name,
+            });
+        }
+        let slot = self
+            .root
+            .get_mut_child("devices")
+            .and_then(|d| {
+                d.children
+                    .iter_mut()
+                    .filter(|n| n.as_element().is_some_and(|e| e.name == kind))
+                    .nth(index)
+            })
+            .ok_or_else(|| ModelError::NoSuchDevice(kind.to_owned(), index))?;
+        *slot = XMLNode::Element(el);
+        Ok(())
+    }
+
     /// Removes a disk from the VM. The image file stays on disk.
     pub fn remove_disk(&mut self, target: &str) -> Result<(), ModelError> {
         let devices = self
@@ -877,6 +924,25 @@ pub(crate) fn child_or_insert<'a>(parent: &'a mut Element, name: &str) -> &'a mu
         parent.children.push(XMLNode::Element(Element::new(name)));
     }
     parent.get_mut_child(name).expect("just inserted")
+}
+
+fn strip_namespaces(el: &mut Element) {
+    el.namespaces = None;
+    for child in el.children.iter_mut().filter_map(XMLNode::as_mut_element) {
+        strip_namespaces(child);
+    }
+}
+
+/// An element as indented XML with no declaration.
+fn element_xml(el: &Element) -> String {
+    let mut out = Vec::new();
+    let config = EmitterConfig::new()
+        .perform_indent(true)
+        .indent_string("  ")
+        .write_document_declaration(false);
+    el.write_with_config(&mut out, config)
+        .expect("writing XML to a Vec cannot fail");
+    String::from_utf8(out).expect("xmltree writes UTF-8")
 }
 
 pub(crate) fn remove_children(parent: &mut Element, name: &str) {

@@ -79,6 +79,7 @@ each new one.
 | Wanted an AppImage (release build) | `an_appimage_launches_the_appimage_not_its_mount`, CI `appimage` job |
 | Haiku got a virtio disk it can't boot | `haiku_gets_a_disk_and_adapter_it_can_boot_and_use`, `uncommon_oses_get_buses_they_have_drivers_for` |
 | Disk moved to SATA clashed with the CD's `sda` | `changing_a_disks_bus_gives_it_a_free_name_on_that_bus` |
+| Wanted an XML editor (advanced) | `tests/xml_editor.rs`, `a_devices_xml_can_be_read_and_replaced` |
 
 ## Checks
 
