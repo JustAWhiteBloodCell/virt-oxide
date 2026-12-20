@@ -226,6 +226,13 @@ impl Session {
         Some(frame)
     }
 
+    /// Whether the guest takes absolute pointer positions (SPICE's client
+    /// mouse mode: a tablet or the agent), so the host's pointer can move
+    /// over it freely instead of being trapped.
+    pub fn absolute_pointer(&self) -> bool {
+        self.shared.client_mouse.load(Ordering::SeqCst)
+    }
+
     /// Whether a frame is waiting for [`Session::take_frame`].
     pub fn has_frame(&self) -> bool {
         self.shared.dirty.load(Ordering::SeqCst)

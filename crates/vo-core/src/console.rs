@@ -225,6 +225,12 @@ impl Console {
     }
 
     /// Whether a frame is waiting for [`Console::take_frame`].
+    /// Whether pointer positions are absolute: always for VNC, and for
+    /// SPICE in client mouse mode.
+    pub fn absolute_pointer(&self) -> bool {
+        self.spice.as_ref().is_none_or(|s| s.absolute_pointer())
+    }
+
     pub fn has_frame(&self) -> bool {
         if let Some(s) = &self.spice {
             return s.has_frame();

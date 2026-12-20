@@ -243,9 +243,26 @@ impl ConsoleView {
         self.send_pointer(ev.position);
     }
 
-    fn mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // With an absolute pointer there's nothing to trap: pointing at the
+        // guest's screen gives it input, as VMware's "grab when the pointer
+        // enters" does.
+        if !self.grabbed
+            && self.console.absolute_pointer()
+            && self.painted.get().contains(&ev.position)
+        {
+            self.grab(window, cx);
+        }
         if self.grabbed {
             self.send_pointer(ev.position);
+        }
+    }
+
+    /// The pointer left the console: with an absolute pointer, input goes
+    /// back to the app (a relative one stays grabbed until Ctrl+Alt).
+    fn hover(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        if !*hovered && self.grabbed && self.buttons == 0 && self.console.absolute_pointer() {
+            self.release(cx);
         }
     }
 
@@ -403,6 +420,7 @@ impl Render for ConsoleView {
             .on_any_mouse_down(cx.listener(Self::mouse_down))
             .capture_any_mouse_up(cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_hover(cx.listener(Self::hover))
             .on_scroll(cx.listener(Self::scroll))
             .map(|d| match image {
                 Some(image) => d.child(

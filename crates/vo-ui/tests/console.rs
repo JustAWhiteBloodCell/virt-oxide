@@ -193,6 +193,34 @@ fn clicking_in_the_console_grabs_and_clicks_in_the_guest(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn pointing_at_the_console_sends_input_without_a_click(cx: &mut TestAppContext) {
+    // VMware's "grab when the pointer enters": with an absolute pointer
+    // (VNC, or SPICE with its agent or a tablet) there's nothing to trap,
+    // so the guest gets the pointer and keys while it's over the console.
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(console.read_with(cx, |c, _| c.grabbed()), "no click needed");
+    wait_for_input(&h, "win11-dev", |got| {
+        got.iter()
+            .any(|i| matches!(i, Input::Pointer { buttons: 0, .. }))
+    });
+    cx.simulate_keystrokes("a");
+    wait_for_input(&h, "win11-dev", |got| got.contains(&key(true, 0x61)));
+    // Pointing back at the app gives it the keyboard back.
+    let toolbar = cx.debug_bounds("tool-power-on").unwrap();
+    cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!console.read_with(cx, |c, _| c.grabbed()));
+    cx.simulate_keystrokes("ctrl-w");
+    assert_eq!(view.read_with(cx, |w, _| w.tab_titles().join(",")), "Home");
+}
+
+#[gpui::test]
 fn powering_off_returns_the_tab_to_summary_and_power_on_reconnects(cx: &mut TestAppContext) {
     let (view, cx) = window(fixtures::local_system(), cx);
     open_console(&view, cx);
