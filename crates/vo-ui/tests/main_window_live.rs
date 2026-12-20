@@ -797,3 +797,32 @@ fn main_window_error_details() {
     });
     assert_snapshot!("main_window_error_details", image);
 }
+
+#[gpui::test]
+fn a_vm_that_shuts_down_gets_its_installer_ejected(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    let list = |state| {
+        HostEvent::Domains(vec![VmNode {
+            name: "fresh".into(),
+            state,
+            gpu: false,
+            autostart: false,
+        }])
+    };
+    view.update(cx, |w, cx| w.apply(0, list(PowerState::Running), cx));
+    // Still running (a reboot): nothing.
+    view.update(cx, |w, cx| w.apply(0, list(PowerState::Running), cx));
+    assert!(
+        !sent
+            .take()
+            .iter()
+            .any(|c| matches!(c, HostCommand::FinishInstall(_)))
+    );
+    view.update(cx, |w, cx| w.apply(0, list(PowerState::ShutOff), cx));
+    let finished: Vec<HostCommand> = sent
+        .take()
+        .into_iter()
+        .filter(|c| matches!(c, HostCommand::FinishInstall(_)))
+        .collect();
+    assert_eq!(finished, [HostCommand::FinishInstall("fresh".into())]);
+}

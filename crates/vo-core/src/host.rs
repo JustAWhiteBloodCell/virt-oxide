@@ -65,6 +65,9 @@ pub enum HostCommand {
         product: u16,
         on: bool,
     },
+    /// The VM shut down after being installed: eject its installer disc if
+    /// virt-oxide marked one, answered by [`HostEvent::Xml`] if it did.
+    FinishInstall(String),
     /// Start the VM when the host boots, or not.
     SetAutostart {
         name: String,
@@ -224,6 +227,7 @@ impl HostCommand {
             | Self::Delete { name: n, .. }
             | Self::Rename { name: n, .. }
             | Self::SetAutostart { name: n, .. }
+            | Self::FinishInstall(n)
             | Self::Clone { name: n, .. }
             | Self::SetUsb { name: n, .. } => Some(n.clone()),
         }
@@ -262,6 +266,7 @@ impl HostCommand {
             Self::Delete { .. } => "delete",
             Self::Rename { .. } => "rename",
             Self::SetAutostart { .. } => "change autostart of",
+            Self::FinishInstall(_) => "eject the installer of",
             Self::Clone { .. } => "clone",
             Self::SetUsb { on: true, .. } => "plug a USB device into",
             Self::SetUsb { on: false, .. } => "unplug a USB device from",
@@ -566,6 +571,28 @@ where
                 }
             }),
             HostCommand::SetAutostart { name, on } => hv.set_autostart(name, *on),
+            HostCommand::FinishInstall(name) => (|| {
+                let before = hv.domain_xml(name)?;
+                let Ok(mut d) = vo_model::Domain::parse(&before) else {
+                    return Ok(());
+                };
+                if !d.finish_install() {
+                    return Ok(());
+                }
+                keep(self.history.as_ref(), Some(before), "Original");
+                hv.define_xml(&d.to_xml())?;
+                let stored = hv.domain_xml(name)?;
+                keep(
+                    self.history.as_ref(),
+                    Some(stored.clone()),
+                    "Installer ejected",
+                );
+                (self.emit)(HostEvent::Xml {
+                    name: name.clone(),
+                    xml: stored,
+                });
+                Ok(())
+            })(),
             HostCommand::Clone { name, new_name } => clone_vm(hv.as_mut(), name, new_name),
             HostCommand::SetUsb {
                 name,
@@ -771,6 +798,7 @@ where
                 | HostCommand::FetchStats(_)
                 | HostCommand::OpenSerial(_)
                 | HostCommand::SetUsb { .. }
+                | HostCommand::FinishInstall(_)
                 | HostCommand::OpenConsole(_)
                 | HostCommand::FetchSnapshots(_)
                 | HostCommand::FetchNetworks

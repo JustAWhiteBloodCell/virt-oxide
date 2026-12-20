@@ -179,3 +179,55 @@ impl Domain {
         }
     }
 }
+
+/// virt-oxide's own metadata namespace.
+const VO_NS: &str = "https://github.com/justawhitebloodcell/virt-oxide";
+
+fn is_install_mark(e: &Element) -> bool {
+    e.name == "install" && e.namespace.as_deref() == Some(VO_NS)
+}
+
+impl Domain {
+    /// The CD/DVD drive (by target) holding the installer, to eject when
+    /// the guest first shuts down after installing.
+    pub fn install_media(&self) -> Option<String> {
+        self.root
+            .get_child("metadata")?
+            .children
+            .iter()
+            .filter_map(XMLNode::as_element)
+            .find(|e| is_install_mark(e))?
+            .attributes
+            .get("eject")
+            .cloned()
+    }
+
+    /// Marks drive `target` as holding the installer, or clears the mark.
+    pub fn set_install_media(&mut self, target: Option<&str>) {
+        if let Some(md) = self.root.get_mut_child("metadata") {
+            md.children
+                .retain(|n| !n.as_element().is_some_and(is_install_mark));
+            if md.children.is_empty() {
+                remove_children(&mut self.root, "metadata");
+            }
+        }
+        let Some(target) = target else { return };
+        let mut mark = Element::parse(format!("<vo:install xmlns:vo=\"{VO_NS}\"/>").as_bytes())
+            .expect("mark XML parses");
+        mark.attributes.insert("eject".into(), target.into());
+        child_or_insert(&mut self.root, "metadata")
+            .children
+            .push(XMLNode::Element(mark));
+    }
+
+    /// The install is over: ejects the marked installer disc and clears
+    /// the mark. Whether there was one.
+    pub fn finish_install(&mut self) -> bool {
+        let Some(target) = self.install_media() else {
+            return false;
+        };
+        let _ = self.set_media(&target, None);
+        self.set_install_media(None);
+        true
+    }
+}

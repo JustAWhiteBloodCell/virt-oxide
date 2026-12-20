@@ -326,10 +326,14 @@ impl NewVm {
             "    <type arch=\"x86_64\" machine=\"{}\">hvm</type>\n",
             esc(&self.machine)
         );
+        // The disk first: while it's empty the firmware falls through to
+        // the installer, and once installed it boots without going back
+        // into setup.
+        xml += "    <boot dev=\"hd\"/>\n";
         if self.existing_disk.is_none() && self.imports.is_empty() {
             xml += "    <boot dev=\"cdrom\"/>\n";
         }
-        xml += "    <boot dev=\"hd\"/>\n  </os>\n";
+        xml += "  </os>\n";
         xml += "  <features>\n    <acpi/>\n    <apic/>\n";
         if windows {
             xml += "    <hyperv mode=\"custom\">\n      <relaxed state=\"on\"/>\n      <vapic state=\"on\"/>\n      <spinlocks state=\"on\" retries=\"8191\"/>\n    </hyperv>\n";
@@ -431,7 +435,13 @@ impl NewVm {
         }
         // bhyve can't start with an empty drive.
         if !self.is_bhyve() || self.iso.is_some() {
-            dom.add_disk(&NewDisk::cdrom(self.iso.as_deref(), DiskBus::Sata));
+            let cd = dom.add_disk(&NewDisk::cdrom(self.iso.as_deref(), DiskBus::Sata));
+            // Ejected when the guest first shuts down, so it boots what it
+            // installed. Windows setup reboots several times and needs the
+            // disc throughout, so it keeps it.
+            if self.iso.is_some() && self.creates_disk() && !self.os.is_windows() {
+                dom.set_install_media(Some(&cd));
+            }
         }
         if self.disk_bus == DiskBus::Scsi {
             // libvirt would pick an LSI controller, which few guests drive.

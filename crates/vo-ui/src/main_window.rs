@@ -2067,7 +2067,23 @@ impl MainWindow {
             }
             HostEvent::Domains(vms) => {
                 node.status = HostStatus::Connected;
+                // A guest that shut down may have finished installing: its
+                // installer disc, if virt-oxide marked one, comes out.
+                let stopped: Vec<String> = vms
+                    .iter()
+                    .filter(|v| v.state == PowerState::ShutOff)
+                    .filter(|v| {
+                        node.vms.iter().any(|o| {
+                            o.name == v.name
+                                && matches!(o.state, PowerState::Running | PowerState::Paused)
+                        })
+                    })
+                    .map(|v| v.name.clone())
+                    .collect();
                 node.vms = vms;
+                for name in stopped {
+                    self.send(host, HostCommand::FinishInstall(name));
+                }
                 self.follow_renames(host);
                 self.open_clones(host, cx);
                 if let Some(((h, n), m, _)) = &self.snapshots

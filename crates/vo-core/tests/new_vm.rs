@@ -87,10 +87,13 @@ fn windows_11_definition() {
     assert!(xml.contains("org.qemu.guest_agent.0"), "{xml}");
     assert!(xml.contains("<graphics type=\"spice\""), "{xml}");
     assert!(dom.has_extra(vo_model::Extra::SpiceAgent), "{xml}");
-    // Boots the installer first.
+    // The disk first: empty, it falls through to the installer; installed,
+    // it boots without going back into setup.
     let cd = xml.find("<boot dev=\"cdrom\"").expect("cdrom boot");
     let hd = xml.find("<boot dev=\"hd\"").expect("hd boot");
-    assert!(cd < hd);
+    assert!(hd < cd);
+    // Windows setup reboots several times and needs its disc throughout.
+    assert_eq!(dom.install_media(), None);
 }
 
 #[test]
@@ -191,6 +194,8 @@ fn libvirt_accepts_the_definition() {
             .unwrap_or_else(|e| panic!("{os}: {e}\n{}", vm.to_xml()));
         let stored = Domain::parse(&hv.domain_xml(&vm.name).unwrap()).unwrap();
         assert_eq!(stored.disks().len(), 2, "{os}");
+        // libvirt keeps virt-oxide's install mark.
+        assert_eq!(stored.install_media().is_some(), os != "win11", "{os}");
     }
 }
 
@@ -384,4 +389,22 @@ fn no_network_means_no_adapter() {
     vm.network = Some(NetSource::Bridge("br0".into()));
     let dom = Domain::parse(&vm.to_xml()).unwrap();
     assert_eq!(dom.interfaces()[0].source, NetSource::Bridge("br0".into()));
+}
+
+#[test]
+fn a_linux_install_ejects_its_disc_on_the_first_shutdown() {
+    let db = OsDb::builtin();
+    let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps(), &[]);
+    vm.storage = Some(pool());
+    vm.iso = Some("/isos/Fedora.iso".into());
+    let dom = Domain::parse(&vm.to_xml()).unwrap();
+    let cd = dom
+        .disks()
+        .into_iter()
+        .find(|d| d.device == DiskDevice::Cdrom)
+        .unwrap();
+    assert_eq!(dom.install_media().as_deref(), Some(cd.target.as_str()));
+    // Nothing to eject without a disc.
+    vm.iso = None;
+    assert_eq!(Domain::parse(&vm.to_xml()).unwrap().install_media(), None);
 }

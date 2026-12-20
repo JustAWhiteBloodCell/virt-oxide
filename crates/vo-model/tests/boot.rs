@@ -63,3 +63,19 @@ fn the_boot_menu_is_switched_in_os() {
     d.set_boot_menu(false);
     assert!(!d.to_xml().contains("bootmenu"));
 }
+
+#[test]
+fn finishing_an_install_ejects_the_marked_disc_once() {
+    let mut d = Domain::parse(ARCH_BIOS).unwrap();
+    assert_eq!(d.install_media(), None);
+    assert!(!d.finish_install(), "nothing marked");
+    d.set_install_media(Some("hdc"));
+    // The mark survives a round trip, next to libosinfo's metadata.
+    let mut d = Domain::parse(&d.to_xml()).unwrap();
+    assert_eq!(d.install_media().as_deref(), Some("hdc"));
+    assert!(d.finish_install());
+    let cd = d.disks().into_iter().find(|x| x.target == "hdc").unwrap();
+    assert_eq!(cd.source, None, "ejected");
+    assert_eq!(d.install_media(), None);
+    assert!(!d.to_xml().contains("virt-oxide"), "{}", d.to_xml());
+}

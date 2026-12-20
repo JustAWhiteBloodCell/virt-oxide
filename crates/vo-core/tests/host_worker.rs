@@ -1451,3 +1451,39 @@ fn a_running_vm_opens_its_serial_console() {
         echo.extend_from_slice(&buf[..n]);
     }
 }
+
+#[test]
+fn finishing_an_install_ejects_the_installer_once() {
+    let mut d = vo_model::Domain::parse(
+        "<domain type='kvm'><name>fresh</name><memory unit='KiB'>1048576</memory><os><type>hvm</type></os><devices/></domain>",
+    )
+    .unwrap();
+    d.add_disk(&vo_model::NewDisk::cdrom(
+        Some("/isos/arch.iso"),
+        vo_model::DiskBus::Sata,
+    ));
+    d.set_install_media(Some("sda"));
+    let h = fake().with_domain(&d.to_xml(), PowerState::ShutOff);
+    let (w, rx) = spawn(h.clone());
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::FinishInstall("fresh".into()));
+    let HostEvent::Xml { name, xml } = next(&rx) else {
+        panic!("expected the new definition")
+    };
+    assert_eq!(name, "fresh");
+    let d = vo_model::Domain::parse(&xml).unwrap();
+    assert_eq!(d.disks()[0].source, None, "ejected");
+    assert_eq!(d.install_media(), None);
+    // A second time there's nothing to do and nothing is said.
+    w.send(HostCommand::FinishInstall("fresh".into()));
+    w.send(HostCommand::FetchXml("fresh".into()));
+    assert!(
+        matches!(next(&rx), HostEvent::Xml { .. }),
+        "only the fetch answers"
+    );
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(100))
+            .is_err()
+    );
+}
