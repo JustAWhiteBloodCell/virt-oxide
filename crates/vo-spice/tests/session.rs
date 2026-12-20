@@ -228,3 +228,48 @@ fn a_silent_display_times_out() {
         other => panic!("expected a timeout, got {other:?}"),
     }
 }
+
+#[test]
+fn a_guest_agent_is_started_and_told_the_screen_layout() {
+    // With spice-vdagent in the guest, client-mode pointer positions go
+    // through the agent, which places them by the monitor layout the
+    // client reports. Without one it guesses, and the pointer lands off.
+    let mut fake = FakeSpice::new(64, 48);
+    fake.agent = true;
+    let log = fake.input_log();
+    let (s, rx) = start(fake);
+    settled(&s, &rx);
+    let end = Instant::now() + WAIT;
+    loop {
+        let got = log.lock().unwrap().clone();
+        let started = got.iter().any(|i| matches!(i, Input::AgentStart));
+        let caps = got.iter().any(|i| matches!(i, Input::AgentCaps));
+        let monitors = got.iter().find_map(|i| match i {
+            Input::AgentMonitors(m) => Some(m.clone()),
+            _ => None,
+        });
+        if started && caps && monitors.is_some() {
+            assert_eq!(monitors.unwrap(), vec![(64, 48, 0, 0)]);
+            // Start comes before any agent data.
+            let start = got.iter().position(|i| matches!(i, Input::AgentStart));
+            let data = got.iter().position(|i| matches!(i, Input::AgentCaps));
+            assert!(start < data, "{got:?}");
+            break;
+        }
+        assert!(Instant::now() < end, "agent never set up: {got:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn without_an_agent_nothing_is_sent_to_it() {
+    let fake = FakeSpice::new(16, 16);
+    let log = fake.input_log();
+    let (s, rx) = start(fake);
+    settled(&s, &rx);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!log.lock().unwrap().iter().any(|i| matches!(
+        i,
+        Input::AgentStart | Input::AgentCaps | Input::AgentMonitors(_)
+    )));
+}

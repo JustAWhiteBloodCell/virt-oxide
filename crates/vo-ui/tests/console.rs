@@ -348,10 +348,21 @@ fn tab_goes_to_the_guest_not_to_focus_navigation(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("tab shift-tab");
     wait_for_input(&h, "win11-dev", |got| {
         got.iter()
-            .filter(|i| matches!(i, Input::Key { down: true, keysym: 0xff09 }))
+            .filter(|i| {
+                matches!(
+                    i,
+                    Input::Key {
+                        down: true,
+                        keysym: 0xff09
+                    }
+                )
+            })
             .count()
             >= 2
     });
     let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
-    assert!(console.read_with(cx, |c, _| c.grabbed()), "focus stayed put");
+    assert!(
+        console.read_with(cx, |c, _| c.grabbed()),
+        "focus stayed put"
+    );
 }

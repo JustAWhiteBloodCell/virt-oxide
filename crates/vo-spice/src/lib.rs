@@ -8,6 +8,7 @@
 //! `shakenfist-spice-protocol` and `shakenfist-spice-compression` crates
 //! (Apache-2.0, from the ryll SPICE client).
 
+mod agent;
 pub mod cursor;
 pub mod display;
 pub mod fake;
@@ -31,6 +32,7 @@ use shakenfist_spice_protocol::messages::MainInit;
 use shakenfist_spice_protocol::messages::WireType;
 use shakenfist_spice_protocol::messages::{KeyEvent, MouseButton, MouseMotion, MousePosition};
 
+use crate::agent::Agent;
 use crate::cursor::Cursor;
 use crate::display::{Change, Display};
 use crate::wire::{Channel, Sender};
@@ -105,6 +107,7 @@ struct Shared {
     dirty: AtomicBool,
     connected: AtomicBool,
     inputs: Mutex<Option<Sender>>,
+    agent: Mutex<Agent>,
     client_mouse: AtomicBool,
     pointer: Mutex<Pointer>,
     closing: AtomicBool,
@@ -177,6 +180,7 @@ impl Session {
             dirty: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             inputs: Mutex::new(None),
+            agent: Mutex::new(Agent::default()),
             client_mouse: AtomicBool::new(false),
             pointer: Mutex::new(Pointer::default()),
             closing: AtomicBool::new(false),
@@ -352,6 +356,14 @@ fn run_main(sockets: Sockets, options: Options, shared: &Arc<Shared>) -> Result<
         Ordering::SeqCst,
     );
     ch.send(main_client::ATTACH_CHANNELS, &[])?;
+    if init.agent_connected != 0 {
+        let tokens = init.agent_tokens;
+        shared
+            .agent
+            .lock()
+            .expect("agent")
+            .start(ch.sender(), tokens);
+    }
 
     let compression = if options.local {
         image_compression::OFF
@@ -385,6 +397,31 @@ fn run_main(sockets: Sockets, options: Options, shared: &Arc<Shared>) -> Result<
             if shared.connected.load(Ordering::SeqCst) {
                 shared.changed();
             }
+        }
+        let word = || {
+            body.get(..4)
+                .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
+        };
+        match kind {
+            main_server::AGENT_CONNECTED => {
+                // Without the tokens capability, a fresh agent window.
+                shared.agent.lock().expect("agent").start(ch.sender(), 10);
+            }
+            main_server::AGENT_CONNECTED_TOKENS => {
+                let tokens = word().unwrap_or(10);
+                shared
+                    .agent
+                    .lock()
+                    .expect("agent")
+                    .start(ch.sender(), tokens);
+            }
+            main_server::AGENT_DISCONNECTED => shared.agent.lock().expect("agent").stop(),
+            main_server::AGENT_TOKEN => {
+                if let Some(n) = word() {
+                    shared.agent.lock().expect("agent").add_tokens(n);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -428,6 +465,11 @@ fn run_display(
         match change {
             Change::None => {}
             Change::Resized(width, height) => {
+                shared
+                    .agent
+                    .lock()
+                    .expect("agent")
+                    .resized(u32::from(width), u32::from(height));
                 if !shared.connected.swap(true, Ordering::SeqCst) {
                     (shared.emit)(Event::Connected { width, height });
                 }

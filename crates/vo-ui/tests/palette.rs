@@ -40,7 +40,9 @@ fn ctrl_k_type_enter_opens_a_vm(cx: &mut TestAppContext) {
     let (view, cx, _) = window(cx);
     cx.simulate_keystrokes("ctrl-k");
     cx.run_until_parked();
-    let p = view.read_with(cx, |w, _| w.palette()).expect("palette open");
+    let p = view
+        .read_with(cx, |w, _| w.palette())
+        .expect("palette open");
     cx.simulate_input("debian");
     cx.run_until_parked();
     p.read_with(cx, |p, _| assert_eq!(p.shown(), vec!["debian-13-build"]));
@@ -66,10 +68,15 @@ fn arrows_pick_and_escape_closes(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("down");
     cx.run_until_parked();
-    p.read_with(cx, |p, _| assert_eq!(p.selected_label(), Some("Settings of arch-gpu")));
+    p.read_with(cx, |p, _| {
+        assert_eq!(p.selected_label(), Some("Settings of arch-gpu"))
+    });
     cx.simulate_keystrokes("up enter");
     cx.run_until_parked();
-    assert_eq!(*sent.0.borrow(), vec![HostCommand::Start("arch-gpu".into())]);
+    assert_eq!(
+        *sent.0.borrow(),
+        vec![HostCommand::Start("arch-gpu".into())]
+    );
 
     cx.simulate_keystrokes("ctrl-k");
     cx.run_until_parked();

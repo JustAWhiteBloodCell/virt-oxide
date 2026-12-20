@@ -25,11 +25,30 @@ use crate::Sockets;
 pub enum Input {
     KeyDown(u32),
     KeyUp(u32),
-    Position { x: u32, y: u32, buttons: u16 },
-    Motion { dx: i32, dy: i32 },
-    Press { button: u8, buttons: u16 },
-    Release { button: u8, buttons: u16 },
+    Position {
+        x: u32,
+        y: u32,
+        buttons: u16,
+    },
+    Motion {
+        dx: i32,
+        dy: i32,
+    },
+    Press {
+        button: u8,
+        buttons: u16,
+    },
+    Release {
+        button: u8,
+        buttons: u16,
+    },
     MouseModeRequest(u32),
+    /// The client started talking to the guest agent.
+    AgentStart,
+    /// It announced its agent capabilities.
+    AgentCaps,
+    /// It sent the agent a monitor layout: (width, height, x, y) each.
+    AgentMonitors(Vec<(u32, u32, i32, i32)>),
 }
 
 /// The picture: `width`x`height` filled with `background` (BGRX), with a
@@ -40,6 +59,8 @@ pub struct FakeSpice {
     pub background: u32,
     /// Mouse modes to offer: 1 server, 2 client, 3 both.
     pub mouse_modes: u32,
+    /// Whether the guest runs spice-vdagent.
+    pub agent: bool,
     log: Arc<Mutex<Vec<Input>>>,
 }
 
@@ -50,6 +71,7 @@ impl FakeSpice {
             height,
             background: 0x0020_4060,
             mouse_modes: 3,
+            agent: false,
             log: Arc::default(),
         }
     }
@@ -67,9 +89,10 @@ impl FakeSpice {
         let (cur_c, cur_s) = pair();
         let log = self.log.clone();
         let modes = self.mouse_modes;
+        let agent = self.agent;
         let main_log = log.clone();
         thread::spawn(move || {
-            let _ = serve_main(main_s, modes, &main_log);
+            let _ = serve_main(main_s, modes, agent, &main_log);
         });
         let (w, h, bg) = (self.width, self.height, self.background);
         thread::spawn(move || {
@@ -136,7 +159,12 @@ fn send(s: &UnixStream, kind: u16, body: &[u8]) -> std::io::Result<()> {
     s.write_all(&make_message(kind, body))
 }
 
-fn serve_main(s: UnixStream, modes: u32, log: &Mutex<Vec<Input>>) -> std::io::Result<()> {
+fn serve_main(
+    s: UnixStream,
+    modes: u32,
+    agent: bool,
+    log: &Mutex<Vec<Input>>,
+) -> std::io::Result<()> {
     accept(&s)?;
     // Ack every two messages, like a real server asks for.
     let mut set_ack = 1u32.to_le_bytes().to_vec();
@@ -148,8 +176,8 @@ fn serve_main(s: UnixStream, modes: u32, log: &Mutex<Vec<Input>>) -> std::io::Re
         display_channels_hint: 1,
         supported_mouse_modes: modes,
         current_mouse_mode: 1,
-        agent_connected: 0,
-        agent_tokens: 0,
+        agent_connected: u32::from(agent),
+        agent_tokens: if agent { 10 } else { 0 },
         multi_media_time: 0,
         ram_hint: 0,
     }
@@ -163,6 +191,32 @@ fn serve_main(s: UnixStream, modes: u32, log: &Mutex<Vec<Input>>) -> std::io::Re
             let mut m = (modes as u16).to_le_bytes().to_vec();
             m.extend_from_slice(&(mode as u16).to_le_bytes());
             send(&s, main_server::MOUSE_MODE, &m)?;
+        }
+        if kind == main_client::AGENT_START {
+            log.lock().expect("log").push(Input::AgentStart);
+        }
+        if kind == main_client::AGENT_DATA && body.len() >= 20 {
+            let u32_at = |i: usize| u32::from_le_bytes(body[i..i + 4].try_into().expect("4"));
+            let data = &body[20..];
+            let d32 = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().expect("4"));
+            match u32_at(4) {
+                shakenfist_spice_protocol::constants::vd_agent::VD_AGENT_ANNOUNCE_CAPABILITIES => {
+                    log.lock().expect("log").push(Input::AgentCaps)
+                }
+                shakenfist_spice_protocol::constants::vd_agent::VD_AGENT_MONITORS_CONFIG => {
+                    let n = d32(0) as usize;
+                    let monitors = (0..n)
+                        .map(|m| {
+                            let o = 8 + m * 20;
+                            (d32(o + 4), d32(o), d32(o + 12) as i32, d32(o + 16) as i32)
+                        })
+                        .collect();
+                    log.lock()
+                        .expect("log")
+                        .push(Input::AgentMonitors(monitors));
+                }
+                _ => {}
+            }
         }
     }
 }
