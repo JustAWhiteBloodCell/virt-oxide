@@ -14,6 +14,7 @@ fn caps() -> FirmwareCaps {
         efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
         efi_vars_template: None,
         kvm: true,
+        spice: true,
         driver: vo_core::connection::Driver::Qemu,
     }
 }
@@ -443,4 +444,27 @@ fn old_windows_gets_the_pc_machine_with_ide() {
         assert!(!p.legacy_pc, "{id}");
         assert_eq!(NewVm::new(&p, &caps(), &[]).machine, "pc-q35-10.1", "{id}");
     }
+}
+
+/// Ubuntu's QEMU has no SPICE unless qemu-system-modules-spice is
+/// installed, and libvirt refuses a SPICE VM there ("spice graphics are
+/// not supported with this QEMU"). Such a host gets a VNC console.
+#[test]
+fn a_host_without_spice_gets_a_vnc_console() {
+    let caps =
+        FirmwareCaps::from_domcaps_xml(include_str!("fixtures/domcaps-ubuntu-tcg.xml")).unwrap();
+    assert!(!caps.spice);
+    let vm = NewVm::new(&OsDb::builtin().profile("fedora41").unwrap(), &caps, &[]);
+    let xml = vm.to_xml();
+    assert!(xml.contains("<graphics type=\"vnc\""), "{xml}");
+    assert!(!xml.contains("spice"), "no SPICE channel or display: {xml}");
+
+    assert!(caps_with_kvm().spice, "the Arch host has SPICE");
+    let xml = NewVm::new(
+        &OsDb::builtin().profile("fedora41").unwrap(),
+        &caps_with_kvm(),
+        &[],
+    )
+    .to_xml();
+    assert!(xml.contains("<graphics type=\"spice\""), "{xml}");
 }

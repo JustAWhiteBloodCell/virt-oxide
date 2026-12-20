@@ -13,6 +13,7 @@ fn caps() -> FirmwareCaps {
         efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
         efi_vars_template: Some("/usr/share/edk2/x64/OVMF_VARS.4m.fd".into()),
         kvm: true,
+        spice: true,
         driver: vo_core::connection::Driver::Qemu,
     }
 }
@@ -160,6 +161,7 @@ fn caps_from_a_modern_hosts_domain_capabilities() {
             efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
             efi_vars_template: Some("/usr/share/edk2/x64/OVMF_VARS.4m.fd".into()),
             kvm: true,
+            spice: true,
             driver: vo_core::connection::Driver::Qemu,
         }
     );

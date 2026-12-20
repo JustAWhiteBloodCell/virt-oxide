@@ -20,6 +20,9 @@ pub struct FirmwareCaps {
     /// Hardware acceleration (`<domain>kvm</domain>`). Without it new VMs
     /// are `type='qemu'` (emulated, slow). Always true on bhyve.
     pub kvm: bool,
+    /// The host's QEMU has SPICE (Ubuntu ships it as a separate module);
+    /// without it new VMs get VNC.
+    pub spice: bool,
     /// The libvirt driver the capabilities came from.
     pub driver: Driver,
 }
@@ -34,6 +37,7 @@ impl FirmwareCaps {
             efi_code: None,
             efi_vars_template: None,
             kvm: true,
+            spice: true,
             driver: Driver::Qemu,
         }
     }
@@ -118,6 +122,12 @@ impl FirmwareCaps {
             efi_code,
             efi_vars_template,
             kvm: domain.is_none_or(|d| d == "kvm" || d == "bhyve"),
+            // Capabilities that don't list display types (older libvirt)
+            // say nothing against SPICE.
+            spice: {
+                let types = graphics_types(&root);
+                types.is_empty() || types.iter().any(|t| t == "spice")
+            },
             driver,
         })
     }
@@ -324,4 +334,20 @@ impl FirmwarePlan {
 
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The `<graphics>` types domain capabilities list.
+fn graphics_types(root: &xmltree::Element) -> Vec<String> {
+    root.get_child("devices")
+        .and_then(|d| d.get_child("graphics"))
+        .and_then(|g| g.get_child("enum"))
+        .map(|e| {
+            e.children
+                .iter()
+                .filter_map(xmltree::XMLNode::as_element)
+                .filter(|v| v.name == "value")
+                .filter_map(|v| v.get_text().map(|t| t.trim().to_owned()))
+                .collect()
+        })
+        .unwrap_or_default()
 }

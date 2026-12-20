@@ -61,6 +61,8 @@ pub struct NewVm {
     pub machine: String,
     /// `<domain type>`: `kvm` normally, `bhyve` on FreeBSD.
     pub domain_type: String,
+    /// A SPICE console; VNC where the host's QEMU has no SPICE.
+    pub spice: bool,
 }
 
 /// bhyve emulates e1000 and virtio-net only.
@@ -111,6 +113,7 @@ impl NewVm {
                 caps.q35_machine.clone()
             },
             domain_type: caps.domain_type().into(),
+            spice: caps.spice,
         }
     }
 
@@ -370,10 +373,14 @@ impl NewVm {
         }
         xml += "    <input type=\"tablet\" bus=\"usb\"/>\n";
         xml += "    <channel type=\"unix\">\n      <target type=\"virtio\" name=\"org.qemu.guest_agent.0\"/>\n    </channel>\n";
-        // SPICE, as virt-manager does, with the agent's channel for
-        // clipboard sharing and resizing.
-        xml += "    <channel type=\"spicevmc\">\n      <target type=\"virtio\" name=\"com.redhat.spice.0\"/>\n    </channel>\n";
-        xml += "    <graphics type=\"spice\" port=\"-1\" autoport=\"yes\">\n      <listen type=\"address\" address=\"127.0.0.1\"/>\n      <image compression=\"off\"/>\n    </graphics>\n";
+        if self.spice {
+            // SPICE, as virt-manager does, with the agent's channel for
+            // clipboard sharing and resizing.
+            xml += "    <channel type=\"spicevmc\">\n      <target type=\"virtio\" name=\"com.redhat.spice.0\"/>\n    </channel>\n";
+            xml += "    <graphics type=\"spice\" port=\"-1\" autoport=\"yes\">\n      <listen type=\"address\" address=\"127.0.0.1\"/>\n      <image compression=\"off\"/>\n    </graphics>\n";
+        } else {
+            xml += "    <graphics type=\"vnc\" port=\"-1\" autoport=\"yes\">\n      <listen type=\"address\" address=\"127.0.0.1\"/>\n    </graphics>\n";
+        }
         xml += &format!(
             "    <video>\n      <model type=\"{}\"/>\n    </video>\n",
             if linux { "virtio" } else { "vga" }
