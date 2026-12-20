@@ -32,7 +32,8 @@ actions!(
         SendCtrlAltDel,
         OpenSnapshots,
         OpenPalette,
-        Quit
+        Quit,
+        ToggleFullScreen
     ]
 );
 
@@ -66,5 +67,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-q", Quit, ctx),
         // Ctrl+Alt already took input back from the guest by now.
         KeyBinding::new("ctrl-alt-insert", SendCtrlAltDel, Some("MainWindow")),
+        KeyBinding::new("ctrl-alt-enter", ToggleFullScreen, Some("MainWindow")),
     ]);
 }

@@ -105,7 +105,12 @@ fn view_switches_console_and_summary_only_for_a_running_vm() {
     let running = menus(&ctx(Some(PowerState::Running)));
     assert_eq!(
         enabled(menu(&running, "View")),
-        ["Console", "Summary", "Switch Light/Dark Theme"]
+        [
+            "Console",
+            "Summary",
+            "Full Screen",
+            "Switch Light/Dark Theme"
+        ]
     );
     let off = menus(&ctx(Some(PowerState::ShutOff)));
     assert_eq!(enabled(menu(&off, "View")), ["Switch Light/Dark Theme"]);

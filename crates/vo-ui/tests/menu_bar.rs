@@ -118,7 +118,8 @@ fn edit_opens_the_palette_and_help_says_what_this_is(cx: &mut TestAppContext) {
 fn clicking_elsewhere_closes_the_menu(cx: &mut TestAppContext) {
     let (view, cx, _) = window(cx);
     click(cx, "menu-view");
-    click(cx, "tab-home");
+    // The toolbar's search box, well clear of the dropdown.
+    click(cx, "tool-search");
     assert_eq!(view.read_with(cx, |w, _| w.open_menu()), None);
 }
 

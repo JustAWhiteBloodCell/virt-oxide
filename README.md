@@ -181,6 +181,9 @@ setup (`~/.ssh/config`, ssh-agent, known_hosts).
 | Ctrl+G | Send input to the VM console |
 | Ctrl+Alt | Release input from the console |
 | Ctrl+Alt+Insert | Send Ctrl+Alt+Del to the VM |
+| Ctrl+Alt+Enter | Full screen console (and back) |
+| Ctrl+K | Command palette |
+| Ctrl+Q | Quit |
 
 ## Crates
 

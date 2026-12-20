@@ -380,3 +380,31 @@ fn text_copied_in_a_spice_guest_lands_on_the_host_clipboard(cx: &mut TestAppCont
         cx.read_from_clipboard().and_then(|c| c.text()).as_deref() == Some("copied in arch")
     });
 }
+
+#[gpui::test]
+fn full_screen_shows_just_the_console_until_ctrl_alt_enter(cx: &mut TestAppContext) {
+    let (view, cx) = window(fixtures::local_system(), cx);
+    open_console(&view, cx);
+    let b = cx.debug_bounds("tool-fullscreen").expect("toolbar button");
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |w, _| w.full_screen()));
+    assert!(cx.debug_bounds("console").is_some());
+    for chrome in ["menu-file", "tool-fullscreen", "tab-home"] {
+        assert!(cx.debug_bounds(chrome).is_none(), "{chrome} hidden");
+    }
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |w, _| w.full_screen()));
+    assert!(cx.debug_bounds("menu-file").is_some());
+}
+
+#[gpui::test]
+fn leaving_the_console_leaves_full_screen(cx: &mut TestAppContext) {
+    let (view, cx) = window(fixtures::local_system(), cx);
+    open_console(&view, cx);
+    view.update_in(cx, |w, window, cx| w.toggle_full_screen(window, cx));
+    view.update(cx, |w, cx| w.select_tab(None, cx));
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |w, _| w.full_screen()));
+}

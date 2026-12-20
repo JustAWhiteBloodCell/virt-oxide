@@ -30,7 +30,7 @@ use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
 use crate::xml_history::{XmlHistoryDialog, XmlHistoryEvent};
 use crate::{
     CloseTab, GrabConsole, NewVm, OpenPalette, OpenSettings, OpenSnapshots, Pause, PowerOff,
-    PowerOn, Quit, SendCtrlAltDel, ShutDown,
+    PowerOn, Quit, SendCtrlAltDel, ShutDown, ToggleFullScreen,
 };
 use vo_core::palette::{Command, PaletteAction};
 use vo_core::xml_history::XmlHistory;
@@ -150,6 +150,8 @@ pub struct MainWindow {
     palette: Option<(Entity<CommandPalette>, Subscription)>,
     /// The menu-bar menu dropped down, by title.
     open_menu: Option<&'static str>,
+    /// Just the console, filling the screen (VMware's Full Screen).
+    full_screen: bool,
     prefs: Option<vo_core::prefs::Prefs>,
     /// Where each VM's saved definitions are kept, shared with the host
     /// workers; `None` keeps no history.
@@ -202,6 +204,7 @@ impl MainWindow {
             xml_history: None,
             palette: None,
             open_menu: None,
+            full_screen: false,
             prefs: None,
             history_store: None,
             networks: None,
@@ -353,6 +356,25 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub fn full_screen(&self) -> bool {
+        self.full_screen
+    }
+
+    /// Shows only the open console, with the window full screen, or
+    /// goes back. Only a console goes full screen.
+    pub fn toggle_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = !self.full_screen && self.active_console().is_some();
+        self.set_full_screen(on, window);
+        cx.notify();
+    }
+
+    fn set_full_screen(&mut self, on: bool, window: &mut Window) {
+        self.full_screen = on;
+        if window.is_fullscreen() != on {
+            window.toggle_fullscreen();
+        }
+    }
+
     /// The menu-bar menu that's open, by title.
     pub fn open_menu(&self) -> Option<&'static str> {
         self.open_menu
@@ -395,6 +417,7 @@ impl MainWindow {
                 Command::XmlHistory => self.open_xml_history(cx),
                 Command::OpenPalette => self.open_palette(window, cx),
                 Command::ShowSummary => self.show_summary(cx),
+                Command::FullScreen => self.toggle_full_screen(window, cx),
                 Command::SendCtrlAltDel => self.send_ctrl_alt_del(cx),
                 Command::SelectTab(i) => self.select_tab(i, cx),
                 Command::CloseTab => {
@@ -1602,7 +1625,7 @@ impl MainWindow {
             .child(sep())
             .child(vm_tool("tool-snapshot", "Snapshot", true))
             .child(vm_tool("tool-snapshot-manager", "Snapshot manager", false))
-            .child(sep())
+            .when(view_toggle.is_some(), |d| d.child(sep()))
             .children(view_toggle)
             .children(self.active_console().map(|_| {
                 plain("Ctrl+Alt+Del")
@@ -1612,7 +1635,16 @@ impl MainWindow {
                     .hover(|d| d.bg(t.border))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_ctrl_alt_del(cx)))
             }))
-            .child(plain("Full screen"))
+            .children(self.active_console().map(|_| {
+                plain("Full screen")
+                    .id("tool-fullscreen")
+                    .debug_selector(|| "tool-fullscreen".into())
+                    .rounded(px(6.))
+                    .hover(|d| d.bg(t.border))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.toggle_full_screen(window, cx)
+                    }))
+            }))
             .child(div().flex_1())
             .child(
                 div()
@@ -2284,9 +2316,14 @@ fn host_label(host: &HostNode) -> String {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = crate::theme::active(cx);
         let t = self.theme;
+        if self.full_screen && self.active_console().is_none() {
+            // The console went (another tab, Summary, the VM stopped).
+            self.set_full_screen(false, window);
+        }
+        let full = self.full_screen;
         let content = match (self.active, self.active_console()) {
             (Some(_), Some(console)) => console.into_any_element(),
             (Some(i), None) => self.summary(i, cx).into_any_element(),
@@ -2311,6 +2348,9 @@ impl Render for MainWindow {
                 }
             }))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|this, _: &ToggleFullScreen, window, cx| {
+                this.toggle_full_screen(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &PowerOn, _, cx| this.power(Power::On, cx)))
             .on_action(cx.listener(|this, _: &ShutDown, _, cx| this.power(Power::ShutDown, cx)))
             .on_action(cx.listener(|this, _: &PowerOff, _, cx| this.power(Power::Off, cx)))
@@ -2330,24 +2370,28 @@ impl Render for MainWindow {
             .text_color(t.text)
             .font_family(UI_FONT)
             .text_size(text_sm())
-            .child(self.menu_bar(cx))
-            .child(self.toolbar(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .min_h_0()
-                    .child(self.library(cx))
-                    .child(
+            .map(|d| {
+                if full {
+                    d.child(div().flex_1().flex().min_h_0().child(content))
+                } else {
+                    d.child(self.menu_bar(cx)).child(self.toolbar(cx)).child(
                         div()
                             .flex_1()
                             .flex()
-                            .flex_col()
-                            .child(self.tab_strip(cx))
-                            .child(content)
-                            .child(self.status_bar(cx)),
-                    ),
-            )
+                            .min_h_0()
+                            .child(self.library(cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .child(self.tab_strip(cx))
+                                    .child(content)
+                                    .child(self.status_bar(cx)),
+                            ),
+                    )
+                }
+            })
             .children(self.modal())
             .children(self.palette.as_ref().map(|(p, _)| {
                 div()

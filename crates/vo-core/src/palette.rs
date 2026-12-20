@@ -31,6 +31,7 @@ pub enum Command {
     // From the menu bar:
     OpenPalette,
     ShowSummary,
+    FullScreen,
     SendCtrlAltDel,
     /// Home (`None`) or the n-th VM tab.
     SelectTab(Option<usize>),

@@ -91,6 +91,7 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
             items: vec![
                 MenuItem::new("Console", None, Command::OpenConsole).when(on),
                 MenuItem::new("Summary", None, Command::ShowSummary).when(on),
+                MenuItem::new("Full Screen", Some("Ctrl+Alt+Enter"), Command::FullScreen).when(on),
                 MenuItem::new("Switch Light/Dark Theme", None, Command::ToggleTheme)
                     .after_separator(),
             ],
