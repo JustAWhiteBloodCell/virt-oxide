@@ -14,3 +14,4 @@ vo-core.workspace = true
 vo-libvirt.workspace = true
 vo-ui.workspace = true
 env_logger.workspace = true
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }

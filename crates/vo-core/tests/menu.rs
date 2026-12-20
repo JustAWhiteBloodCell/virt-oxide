@@ -18,6 +18,7 @@ fn ctx(state: Option<PowerState>) -> MenuContext {
         toolbar_labels: false,
         popped_out: false,
         autostart: false,
+        tray: false,
     }
 }
 
@@ -169,6 +170,7 @@ fn tabs_lists_home_and_every_open_tab_with_the_current_one_checked() {
         toolbar_labels: false,
         popped_out: false,
         autostart: false,
+        tray: false,
     };
     let all = menus(&c);
     let tabs = menu(&all, "Tabs");
@@ -255,4 +257,26 @@ fn send_key_presses_x11_keysyms_in_order() {
     assert_eq!(SendKey::CtrlAltF(1).keysyms(), [0xffe3, 0xffe9, 0xffbe]);
     assert_eq!(SendKey::CtrlAltF(12).keysyms(), [0xffe3, 0xffe9, 0xffc9]);
     assert_eq!(SendKey::PrintScreen.keysyms(), [0xff61]);
+}
+
+#[test]
+fn file_offers_minimize_to_tray_when_there_is_a_tray() {
+    let label = |c: &MenuContext| {
+        let all = menus(c);
+        menu(&all, "File")
+            .items
+            .iter()
+            .find(|i| i.command == Command::HideToTray)
+            .map(|i| (i.label.clone(), i.enabled))
+    };
+    assert_eq!(
+        label(&ctx(None)),
+        Some(("Minimize to Tray".into(), false)),
+        "greyed out with no tray to go to"
+    );
+    let with_tray = MenuContext {
+        tray: true,
+        ..ctx(None)
+    };
+    assert_eq!(label(&with_tray), Some(("Minimize to Tray".into(), true)));
 }

@@ -23,6 +23,8 @@ pub struct MenuContext {
     pub popped_out: bool,
     /// The open VM starts when its host boots.
     pub autostart: bool,
+    /// The desktop shows virt-oxide's tray icon, so the window can hide.
+    pub tray: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +87,7 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                 MenuItem::new("Close Tab", Some("Ctrl+W"), Command::CloseTab)
                     .when(tab_open)
                     .after_separator(),
+                MenuItem::new("Minimize to Tray", None, Command::HideToTray).when(c.tray),
                 MenuItem::new("Quit", Some("Ctrl+Q"), Command::Quit),
             ],
         },

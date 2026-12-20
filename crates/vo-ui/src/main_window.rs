@@ -251,6 +251,8 @@ pub struct MainWindow {
     removed: HashSet<usize>,
     /// Hosts folded shut in the library, by URI.
     collapsed: HashSet<String>,
+    /// The tray icon is up, so the window can hide and come back.
+    tray: bool,
     /// Last screenshot of each VM, by (host, name).
     screens: HashMap<(usize, String), Arc<RenderImage>>,
     /// VM tabs shown in windows of their own.
@@ -328,6 +330,7 @@ impl MainWindow {
             host_order: (0..hosts.len()).collect(),
             removed: HashSet::new(),
             collapsed: HashSet::new(),
+            tray: false,
             screens: HashMap::new(),
             consoles: HashMap::new(),
             serials: HashMap::new(),
@@ -589,6 +592,7 @@ impl MainWindow {
             library_open: self.library_open,
             toolbar_labels: self.toolbar_labels,
             autostart: self.active_autostart(),
+            tray: self.tray,
             popped_out: self.active.is_some_and(|i| {
                 self.popped
                     .contains_key(&(self.tabs[i].host, self.tabs[i].name.clone()))
@@ -639,6 +643,7 @@ impl MainWindow {
                         self.close_tab(i, cx);
                     }
                 }
+                Command::HideToTray => self.hide_to_tray(window),
                 Command::Quit => cx.quit(),
                 Command::About => {
                     self.notice = Some(format!(
@@ -912,6 +917,24 @@ impl MainWindow {
         self.hosts[host].vms.clear();
         self.hosts[host].status = HostStatus::Offline;
         cx.notify();
+    }
+
+    /// Says whether the desktop shows virt-oxide's tray icon.
+    pub fn set_tray(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.tray = shown;
+        cx.notify();
+    }
+
+    pub fn tray(&self) -> bool {
+        self.tray
+    }
+
+    /// Closes the window, leaving the app (and its VMs' consoles)
+    /// running behind the tray icon, which opens it again.
+    pub fn hide_to_tray(&mut self, window: &mut Window) {
+        if self.tray {
+            window.remove_window();
+        }
     }
 
     /// Whether the host's VMs are folded away in the library.

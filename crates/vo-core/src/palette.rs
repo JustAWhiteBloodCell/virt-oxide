@@ -52,6 +52,8 @@ pub enum Command {
     /// Home (`None`) or the n-th VM tab.
     SelectTab(Option<usize>),
     CloseTab,
+    /// Hides the window; the tray icon brings it back.
+    HideToTray,
     Quit,
     About,
     ReportProblem,

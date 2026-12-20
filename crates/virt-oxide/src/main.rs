@@ -8,11 +8,12 @@
 //! Each host gets its own worker thread that owns the libvirt connection;
 //! the UI thread never calls libvirt.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{
-    App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,
-};
+mod tray;
+
+use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use vo_core::connection::HostsFile;
 use vo_core::library::{HostKind, HostNode};
 use vo_libvirt::{FakeHypervisor, Hypervisor, HypervisorError, LibvirtHypervisor};
@@ -165,42 +166,95 @@ fn main() {
             .unwrap_or_default();
         vo_ui::theme::set_appearance(look, cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                // Matches the desktop file, so docks show its icon and name.
-                app_id: Some(APP_ID.into()),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("virt-oxide".into()),
-                    ..Default::default()
-                }),
+        let options = move || WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // Matches the desktop file, so docks show its icon and name.
+            app_id: Some(APP_ID.into()),
+            titlebar: Some(TitlebarOptions {
+                title: Some("virt-oxide".into()),
                 ..Default::default()
-            },
-            |window, cx| {
-                let view = cx.new(|cx| {
-                    let mut w = build(mode, cx);
-                    if let Some(p) = prefs {
-                        w.set_prefs(p);
+            }),
+            ..Default::default()
+        };
+        let tray = tray::spawn();
+        let has_tray = tray.is_some();
+        let view = cx.new(|cx| {
+            let mut w = build(mode, cx);
+            if let Some(p) = prefs {
+                w.set_prefs(p);
+            }
+            w.set_tray(has_tray, cx);
+            w.start_screenshot_refresh(cx);
+            w.start_usage_refresh(cx);
+            w.load_system_os_db(cx);
+            if let Some(a) = vo_ui::path_access::LocalAccess::detect() {
+                w.set_path_access(std::rc::Rc::new(a));
+            }
+            w
+        });
+        // The main window, while it's open; the tray can close and reopen
+        // it around the same view.
+        let shown: Rc<RefCell<Option<gpui::AnyWindowHandle>>> = Rc::default();
+        let open = {
+            let view = view.clone();
+            let shown = shown.clone();
+            move |cx: &mut App| {
+                if let Some(w) = *shown.borrow()
+                    && w.update(cx, |_, window, _| window.activate_window())
+                        .is_ok()
+                {
+                    return;
+                }
+                let view = view.clone();
+                let shown = shown.clone();
+                cx.spawn(async move |cx| {
+                    let handle = cx.update(|cx| {
+                        cx.open_window(options(), move |window, cx| {
+                            let focus = view.read(cx).focus_handle();
+                            window.focus(&focus, cx);
+                            // With a tray, closing the window keeps the app
+                            // running behind it; without one, it quits
+                            // (pop-out windows go with it).
+                            window.on_window_should_close(cx, move |_, cx| {
+                                if !has_tray {
+                                    cx.quit();
+                                }
+                                true
+                            });
+                            view
+                        })
+                    });
+                    if let Ok(h) = handle.await {
+                        *shown.borrow_mut() = Some(h.into());
                     }
-                    w.start_screenshot_refresh(cx);
-                    w.start_usage_refresh(cx);
-                    w.load_system_os_db(cx);
-                    if let Some(a) = vo_ui::path_access::LocalAccess::detect() {
-                        w.set_path_access(std::rc::Rc::new(a));
+                })
+                .detach();
+            }
+        };
+        open(cx);
+        if let Some((handle, requests)) = tray {
+            let view = view.clone();
+            cx.spawn(async move |cx| {
+                let _handle = handle;
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(150))
+                        .await;
+                    while let Ok(req) = requests.try_recv() {
+                        let view = view.clone();
+                        cx.update(|cx| match req {
+                            tray::TrayRequest::Show => open(cx),
+                            tray::TrayRequest::NewVm => {
+                                open(cx);
+                                view.update(cx, |w, cx| w.open_new_vm(cx));
+                            }
+                            tray::TrayRequest::Quit => cx.quit(),
+                        });
                     }
-                    w
-                });
-                let focus = view.read(cx).focus_handle();
-                window.focus(&focus, cx);
-                // Pop-out windows go with the main one.
-                window.on_window_should_close(cx, |_, cx| {
-                    cx.quit();
-                    true
-                });
-                view
-            },
-        )
-        .detach_and_log_err(cx);
+                }
+            })
+            .detach();
+        }
         cx.activate(true);
     });
 }
