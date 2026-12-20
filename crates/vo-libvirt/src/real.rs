@@ -600,6 +600,17 @@ impl Hypervisor for LibvirtHypervisor {
         Ok(crate::parse_node_devices(&xmls))
     }
 
+    fn host_usb_devices(&self) -> Result<Vec<crate::UsbDevice>> {
+        let xmls: Vec<String> = self
+            .conn
+            .list_all_node_devices(virt::sys::VIR_CONNECT_LIST_NODE_DEVICES_CAP_USB_DEV)
+            .map_err(lv)?
+            .into_iter()
+            .filter_map(|d| d.xml_desc(0).ok())
+            .collect();
+        Ok(crate::parse_usb_devices(&xmls))
+    }
+
     fn host_nics(&self) -> Result<Vec<HostNic>> {
         let devs = self
             .conn

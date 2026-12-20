@@ -195,6 +195,7 @@ fn resources() -> vo_core::host::HostResources {
             },
         ],
         pci: vec![],
+        usb: vec![],
     }
 }
 
@@ -286,4 +287,58 @@ fn settings_new_disk_page() {
         d
     });
     assert_snapshot!("settings_new_disk_page", image);
+}
+
+fn usb_dialog(cx: &mut TestAppContext) -> (Entity<SettingsDialog>, &mut VisualTestContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_resources(fixtures::local_resources())
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+#[gpui::test]
+fn host_usb_devices_can_be_passed_through(cx: &mut TestAppContext) {
+    let (view, cx) = usb_dialog(cx);
+    click(cx, "hardware-usb");
+    assert_eq!(view.read_with(cx, |d, _| d.page()), SettingsPage::Usb);
+    click(cx, "settings-usb-046d-c52b");
+    assert_eq!(saved(&view, cx).usb_hostdevs(), [(0x046d, 0xc52b)]);
+    click(cx, "settings-usb-1050-0407");
+    click(cx, "settings-usb-046d-c52b");
+    assert_eq!(saved(&view, cx).usb_hostdevs(), [(0x1050, 0x0407)]);
+}
+
+#[gpui::test]
+fn a_passed_through_device_that_is_unplugged_still_shows(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let mut d = Domain::parse(fixtures::ARCH_GPU_XML).unwrap();
+    d.add_usb_hostdev(0x0951, 0x1666);
+    let xml = d.to_xml();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut s = SettingsDialog::new(Domain::parse(&xml).unwrap(), fixtures::modern_caps(), cx)
+            .with_resources(fixtures::local_resources());
+        s.show(SettingsPage::Usb, cx);
+        s
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-usb-0951-1666").is_some());
+    click(cx, "settings-usb-0951-1666");
+    assert!(saved(&view, cx).usb_hostdevs().is_empty());
+}
+
+#[test]
+fn settings_usb_page() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_resources(fixtures::local_resources());
+        d.toggle_usb(0x046d, 0xc52b, cx);
+        d.show(SettingsPage::Usb, cx);
+        d
+    });
+    assert_snapshot!("settings_usb_page", image);
 }

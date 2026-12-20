@@ -57,6 +57,14 @@ pub fn device_rows(domain: &Domain) -> Vec<(String, String)> {
     if !pci.is_empty() {
         rows.push(("PCI passthrough".to_owned(), pci.join(", ")));
     }
+    let usb = domain.usb_hostdevs();
+    if !usb.is_empty() {
+        let ids: Vec<String> = usb
+            .iter()
+            .map(|(v, p)| format!("{v:04x}:{p:04x}"))
+            .collect();
+        rows.push(("USB passthrough".to_owned(), ids.join(", ")));
+    }
     rows.push(("Firmware".to_owned(), domain.firmware().to_string()));
     if let Some(machine) = domain.machine() {
         rows.push(("Machine".to_owned(), machine.to_owned()));

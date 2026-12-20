@@ -59,3 +59,54 @@ fn a_host_without_iommu_reports_no_groups() {
     assert_eq!(devs[0].iommu_group, None);
     assert!(devs[0].group.is_empty());
 }
+
+#[test]
+fn usb_devices_are_read_from_node_devices_without_root_hubs() {
+    let xmls = [
+        "<device><name>usb_1_3</name><parent>usb_usb1</parent>\
+         <capability type='usb_device'><bus>1</bus><device>3</device>\
+         <product id='0xc52b'>Unifying Receiver</product>\
+         <vendor id='0x046d'>Logitech, Inc.</vendor></capability></device>"
+            .to_owned(),
+        "<device><name>usb_usb1</name><capability type='usb_device'><bus>1</bus>\
+         <device>1</device><product id='0x0002'>2.0 root hub</product>\
+         <vendor id='0x1d6b'>Linux Foundation</vendor></capability></device>"
+            .to_owned(),
+        "<device><name>usb_2_5</name><capability type='usb_device'><bus>2</bus>\
+         <device>5</device><product id='0x0407'/><vendor id='0x1050'/></capability></device>"
+            .to_owned(),
+    ];
+    assert_eq!(
+        vo_libvirt::parse_usb_devices(&xmls),
+        [
+            vo_libvirt::UsbDevice {
+                vendor_id: 0x046d,
+                product_id: 0xc52b,
+                vendor: "Logitech, Inc.".into(),
+                product: "Unifying Receiver".into(),
+                bus: 1,
+                device: 3,
+            },
+            vo_libvirt::UsbDevice {
+                vendor_id: 0x1050,
+                product_id: 0x0407,
+                vendor: String::new(),
+                product: String::new(),
+                bus: 2,
+                device: 5,
+            },
+        ]
+    );
+    assert_eq!(
+        vo_libvirt::UsbDevice {
+            vendor_id: 0x1050,
+            product_id: 0x0407,
+            vendor: String::new(),
+            product: String::new(),
+            bus: 2,
+            device: 5
+        }
+        .label(),
+        "USB device 1050:0407"
+    );
+}

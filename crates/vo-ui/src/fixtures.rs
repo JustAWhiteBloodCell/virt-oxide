@@ -105,7 +105,30 @@ pub fn local_resources() -> vo_core::host::HostResources {
             ..Default::default()
         }],
         pci: host_pci(),
+        usb: host_usb(),
     }
+}
+
+/// A Logitech receiver and a YubiKey plugged into the host.
+pub fn host_usb() -> Vec<vo_libvirt::UsbDevice> {
+    vec![
+        vo_libvirt::UsbDevice {
+            vendor_id: 0x046d,
+            product_id: 0xc52b,
+            vendor: "Logitech, Inc.".into(),
+            product: "Unifying Receiver".into(),
+            bus: 1,
+            device: 3,
+        },
+        vo_libvirt::UsbDevice {
+            vendor_id: 0x1050,
+            product_id: 0x0407,
+            vendor: "Yubico.com".into(),
+            product: "Yubikey 4/5 OTP+U2F+CCID".into(),
+            bus: 3,
+            device: 7,
+        },
+    ]
 }
 
 /// A desktop with Intel integrated graphics and an AMD card (with its HDMI

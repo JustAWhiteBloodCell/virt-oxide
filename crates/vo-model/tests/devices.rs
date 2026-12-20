@@ -247,3 +247,24 @@ fn a_vm_without_a_display_gets_one() {
     assert!(headless.has_video());
     assert_eq!(headless.to_xml().matches("<video>").count(), 1);
 }
+
+#[test]
+fn usb_devices_pass_through_by_vendor_and_product() {
+    let mut d = arch();
+    assert!(d.usb_hostdevs().is_empty());
+    d.add_usb_hostdev(0x046d, 0xc52b);
+    d.add_usb_hostdev(0x046d, 0xc52b); // once is enough
+    d.add_usb_hostdev(0x1050, 0x0407);
+    assert_eq!(d.usb_hostdevs(), [(0x046d, 0xc52b), (0x1050, 0x0407)]);
+    let xml = d.to_xml();
+    assert!(xml.contains("<vendor id=\"0x046d\" />"), "{xml}");
+    assert!(xml.contains("<product id=\"0xc52b\" />"), "{xml}");
+    // PCI passthrough is a separate list.
+    assert_eq!(
+        d.pci_hostdevs(),
+        Domain::parse(ARCH_BIOS).unwrap().pci_hostdevs()
+    );
+    d.remove_usb_hostdev(0x046d, 0xc52b);
+    assert_eq!(d.usb_hostdevs(), [(0x1050, 0x0407)]);
+    assert_eq!(Domain::parse(&d.to_xml()).unwrap(), d);
+}

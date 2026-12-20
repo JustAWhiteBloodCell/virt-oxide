@@ -36,6 +36,8 @@ pub enum SettingsPage {
     Network(usize),
     /// Display and GPU: 3D acceleration and PCI passthrough.
     Display,
+    /// Host USB devices passed through.
+    Usb,
     Firmware,
 }
 
@@ -435,6 +437,7 @@ impl SettingsDialog {
                         "Machine",
                         "Network adapter",
                         "PCI passthrough",
+                        "USB passthrough",
                     ]
                     .contains(&k.as_str())
                         && !k.starts_with("Hard disk")
@@ -462,6 +465,15 @@ impl SettingsDialog {
             "Display and GPU".into(),
             self.display_tag(),
             Some(SettingsPage::Display),
+        ));
+        let usb = self.edited.usb_hostdevs().len();
+        rows.push((
+            "USB devices".into(),
+            match usb {
+                0 => "None".into(),
+                n => format!("{n} passed through"),
+            },
+            Some(SettingsPage::Usb),
         ));
         rows.push((
             "Firmware".into(),
@@ -1230,6 +1242,109 @@ impl SettingsDialog {
     /// Passes the card at `address` through with its other functions, or
     /// gives it back to the host. An address that isn't a host GPU is
     /// toggled on its own.
+    /// Passes host USB device `vendor:product` through, or stops.
+    pub fn toggle_usb(&mut self, vendor: u16, product: u16, cx: &mut Context<Self>) {
+        if self.edited.usb_hostdevs().contains(&(vendor, product)) {
+            self.edited.remove_usb_hostdev(vendor, product);
+        } else {
+            self.edited.add_usb_hostdev(vendor, product);
+        }
+        cx.notify();
+    }
+
+    fn usb_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let passed = self.edited.usb_hostdevs();
+        // Plugged-in devices, then passed-through ones that aren't.
+        let mut rows: Vec<(u16, u16, String, String, bool)> = self
+            .resources
+            .usb
+            .iter()
+            .map(|d| {
+                (
+                    d.vendor_id,
+                    d.product_id,
+                    d.label(),
+                    format!(
+                        "{:04x}:{:04x} · bus {} device {}",
+                        d.vendor_id, d.product_id, d.bus, d.device
+                    ),
+                    passed.contains(&(d.vendor_id, d.product_id)),
+                )
+            })
+            .collect();
+        for &(v, p) in &passed {
+            if !rows.iter().any(|r| (r.0, r.1) == (v, p)) {
+                rows.push((
+                    v,
+                    p,
+                    format!("USB device {v:04x}:{p:04x}"),
+                    "Not plugged in now".into(),
+                    true,
+                ));
+            }
+        }
+        let list: gpui::AnyElement =
+            if rows.is_empty() {
+                div()
+                    .text_color(t.text_muted)
+                    .child("No USB devices found on this host.")
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .children(rows.into_iter().map(|(v, p, title, detail, on)| {
+                        let id = format!("settings-usb-{v:04x}-{p:04x}");
+                        let sel = id.clone();
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(12.))
+                            .py(px(9.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(t.border_strong)
+                            .id(SharedString::from(id))
+                            .debug_selector(move || sel.clone())
+                            .cursor_pointer()
+                            .child(checkbox(&t, on))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                                    .child(mono(detail).text_color(t.text_muted)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(text_xs())
+                                    .text_color(t.text_muted)
+                                    .child(if on { "passed through" } else { "" }),
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.toggle_usb(v, p, cx)
+                            }))
+                    }))
+                    .into_any_element()
+            };
+        div()
+            .id("settings-usb-page")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(page_title("USB devices"))
+            .child(div().text_color(t.text_muted).line_height(px(19.)).child(
+                "A device passed through is the guest's while the VM runs, \
+                         found by its vendor and product wherever it's plugged in.",
+            ))
+            .child(list)
+    }
+
     pub fn toggle_passthrough(&mut self, address: &str, cx: &mut Context<Self>) {
         let passed = self.edited.pci_hostdevs();
         let addresses = self
@@ -1663,6 +1778,7 @@ fn page_slug(p: SettingsPage) -> String {
         SettingsPage::Disk(i) => format!("disk-{i}"),
         SettingsPage::Network(i) => format!("network-{i}"),
         SettingsPage::Display => "display".into(),
+        SettingsPage::Usb => "usb".into(),
         SettingsPage::Firmware => "firmware".into(),
     }
 }
@@ -1753,6 +1869,7 @@ impl Render for SettingsDialog {
             SettingsPage::Disk(i) => self.disk_page(i, window, cx),
             SettingsPage::Network(i) => self.network_page(i, window, cx),
             SettingsPage::Display => self.display_page(cx).into_any_element(),
+            SettingsPage::Usb => self.usb_page(cx).into_any_element(),
             SettingsPage::Firmware => div()
                 .flex()
                 .flex_col()

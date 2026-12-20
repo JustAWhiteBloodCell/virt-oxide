@@ -167,6 +167,74 @@ pub struct PciDevice {
     pub render_node: Option<String>,
 }
 
+/// A USB device plugged into the host.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UsbDevice {
+    pub vendor_id: u16,
+    pub product_id: u16,
+    /// Names from the USB ID database; empty when unknown.
+    pub vendor: String,
+    pub product: String,
+    pub bus: u32,
+    pub device: u32,
+}
+
+impl UsbDevice {
+    /// "Logitech, Inc. Unifying Receiver", or the ids when unnamed.
+    pub fn label(&self) -> String {
+        match (self.vendor.is_empty(), self.product.is_empty()) {
+            (true, true) => format!("USB device {:04x}:{:04x}", self.vendor_id, self.product_id),
+            (false, true) => format!("{} {:04x}", self.vendor, self.product_id),
+            (true, false) => self.product.clone(),
+            (false, false) => format!("{} {}", self.vendor, self.product),
+        }
+    }
+}
+
+/// Reads libvirt node-device XML into the host's USB devices, by bus and
+/// device number. Root hubs (Linux Foundation's) are left out.
+pub fn parse_usb_devices(xmls: &[String]) -> Vec<UsbDevice> {
+    use xmltree::Element;
+    let mut out: Vec<UsbDevice> = xmls
+        .iter()
+        .filter_map(|x| Element::parse(x.as_bytes()).ok())
+        .filter_map(|dev| {
+            let cap = dev
+                .children
+                .iter()
+                .filter_map(|c| c.as_element())
+                .find(|c| {
+                    c.name == "capability"
+                        && c.attributes.get("type").is_some_and(|t| t == "usb_device")
+                })?
+                .clone();
+            let text = |k: &str| {
+                cap.get_child(k)
+                    .and_then(|e| e.get_text())
+                    .map(|t| t.trim().to_owned())
+                    .unwrap_or_default()
+            };
+            let id = |k: &str| {
+                cap.get_child(k)?
+                    .attributes
+                    .get("id")
+                    .and_then(|v| u16::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+            };
+            Some(UsbDevice {
+                vendor_id: id("vendor")?,
+                product_id: id("product")?,
+                vendor: text("vendor"),
+                product: text("product"),
+                bus: text("bus").parse().unwrap_or(0),
+                device: text("device").parse().unwrap_or(0),
+            })
+        })
+        .filter(|d| d.vendor_id != 0x1d6b)
+        .collect();
+    out.sort_by_key(|d| (d.bus, d.device));
+    out
+}
+
 /// Reads libvirt node-device XML (PCI and DRM devices) into PCI devices,
 /// each with its render node, sorted by address. Others are skipped.
 pub fn parse_node_devices(xmls: &[String]) -> Vec<PciDevice> {
@@ -625,6 +693,10 @@ pub trait Hypervisor: Send {
     fn host_pci_devices(&self) -> Result<Vec<PciDevice>> {
         Ok(Vec::new())
     }
+    /// USB devices plugged into the host, for passthrough.
+    fn host_usb_devices(&self) -> Result<Vec<UsbDevice>> {
+        Ok(Vec::new())
+    }
     /// Creates an empty volume of `capacity` bytes in `format` (`qcow2`,
     /// `raw`) and returns its path.
     fn create_volume(
@@ -711,6 +783,7 @@ pub struct FakeHypervisor {
     restarts: Arc<Mutex<Vec<(String, &'static str)>>>,
     autostart: BTreeSet<String>,
     stat_reads: Arc<std::sync::atomic::AtomicU64>,
+    usb: Vec<UsbDevice>,
 }
 
 impl std::fmt::Debug for FakeHypervisor {
@@ -734,6 +807,12 @@ impl FakeHypervisor {
     /// runs. Without one, a running fake VM shows a 4x3 black PPM.
     pub fn with_screenshot(mut self, name: &str, shot: Screenshot) -> Self {
         self.screens.insert(name.to_owned(), shot);
+        self
+    }
+
+    /// Builder for fixtures: a USB device plugged into the host.
+    pub fn with_usb_device(mut self, dev: UsbDevice) -> Self {
+        self.usb.push(dev);
         self
     }
 
@@ -1362,6 +1441,10 @@ impl Hypervisor for FakeHypervisor {
 
     fn host_nics(&self) -> Result<Vec<HostNic>> {
         Ok(self.nics.clone())
+    }
+
+    fn host_usb_devices(&self) -> Result<Vec<UsbDevice>> {
+        Ok(self.usb.clone())
     }
 
     fn host_pci_devices(&self) -> Result<Vec<PciDevice>> {

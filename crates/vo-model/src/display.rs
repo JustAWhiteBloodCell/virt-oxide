@@ -209,6 +209,51 @@ impl Domain {
         });
     }
 
+    /// USB devices passed through, as (vendor, product) ids.
+    pub fn usb_hostdevs(&self) -> Vec<(u16, u16)> {
+        let Some(devices) = self.root.get_child("devices") else {
+            return Vec::new();
+        };
+        children(devices, "hostdev")
+            .filter(|e| attr(e, "type") == Some("usb"))
+            .filter_map(usb_ids)
+            .collect()
+    }
+
+    /// Passes the host's USB device `vendor:product` through, wherever
+    /// it's plugged in.
+    pub fn add_usb_hostdev(&mut self, vendor: u16, product: u16) {
+        if self.usb_hostdevs().contains(&(vendor, product)) {
+            return;
+        }
+        let mut source = Element::new("source");
+        for (k, v) in [("vendor", vendor), ("product", product)] {
+            let mut el = Element::new(k);
+            el.attributes.insert("id".into(), format!("0x{v:04x}"));
+            source.children.push(XMLNode::Element(el));
+        }
+        let mut hostdev = Element::new("hostdev");
+        for (k, v) in [("mode", "subsystem"), ("type", "usb"), ("managed", "yes")] {
+            hostdev.attributes.insert(k.into(), v.into());
+        }
+        hostdev.children.push(XMLNode::Element(source));
+        insert_device(&mut self.root, "hostdev", hostdev);
+    }
+
+    /// Stops passing USB device `vendor:product` through.
+    pub fn remove_usb_hostdev(&mut self, vendor: u16, product: u16) {
+        let Some(devices) = self.root.get_mut_child("devices") else {
+            return;
+        };
+        devices.children.retain(|n| {
+            !n.as_element().is_some_and(|e| {
+                e.name == "hostdev"
+                    && attr(e, "type") == Some("usb")
+                    && usb_ids(e) == Some((vendor, product))
+            })
+        });
+    }
+
     /// Removes every element 3D acceleration adds, leaving the rest.
     fn clear_3d(&mut self) {
         let uses_virtiofs = self.root.get_child("devices").is_some_and(|d| {
@@ -348,6 +393,16 @@ impl Domain {
             })
         });
     }
+}
+
+/// A USB hostdev's (vendor, product) ids.
+fn usb_ids(e: &Element) -> Option<(u16, u16)> {
+    let src = e.get_child("source")?;
+    let id = |k: &str| {
+        let v = attr(src.get_child(k)?, "id")?;
+        u16::from_str_radix(v.trim_start_matches("0x"), 16).ok()
+    };
+    Some((id("vendor")?, id("product")?))
 }
 
 fn attr<'a>(e: &'a Element, k: &str) -> Option<&'a str> {

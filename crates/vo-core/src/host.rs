@@ -164,6 +164,8 @@ pub struct HostResources {
     pub pools: Vec<vo_libvirt::PoolInfo>,
     /// PCI devices, for GPU passthrough and picking a render node.
     pub pci: Vec<vo_libvirt::PciDevice>,
+    /// USB devices plugged into the host, for passthrough.
+    pub usb: Vec<vo_libvirt::UsbDevice>,
 }
 
 impl HostCommand {
@@ -732,6 +734,7 @@ where
             networks: hv.networks().unwrap_or_default(),
             pools: hv.storage_pools().unwrap_or_default(),
             pci: hv.host_pci_devices().unwrap_or_default(),
+            usb: hv.host_usb_devices().unwrap_or_default(),
         }));
     }
 
