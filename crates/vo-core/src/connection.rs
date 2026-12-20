@@ -278,6 +278,11 @@ impl HostsFile {
         self.save(&uris)
     }
 
+    /// Replaces the saved hosts with `uris`, in order.
+    pub fn set(&self, uris: &[String]) -> io::Result<()> {
+        self.save(uris)
+    }
+
     fn save(&self, uris: &[String]) -> io::Result<()> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;

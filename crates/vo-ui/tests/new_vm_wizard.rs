@@ -207,10 +207,8 @@ fn remote_hosts_browse_their_own_storage_too(cx: &mut TestAppContext) {
     let (view, cx, _) = wizard(cx);
     assert!(cx.debug_bounds("iso-browse").is_some());
     click(cx, "install-later");
-    click(cx, "wizard-next");
-    click(cx, "host-homelab");
+    click(cx, "wizard-host-1");
     assert_eq!(view.read_with(cx, |w, _| w.host().index), 2);
-    click(cx, "wizard-back");
     click(cx, "install-iso");
     // Remote hosts browse the host's storage pools, like virt-manager.
     assert!(cx.debug_bounds("iso-browse").is_some());
@@ -420,6 +418,13 @@ fn customizing_opens_settings_and_starts_the_vm_after(cx: &mut TestAppContext) {
     for _ in 0..4 {
         click(cx, "wizard-next");
     }
+    // The window is short, so the page scrolls to the checkbox.
+    let page = cx.debug_bounds("wizard-page").expect("the page is drawn");
+    cx.simulate_event(gpui::ScrollEvent {
+        position: page.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-400.))),
+        ..Default::default()
+    });
     click(cx, "customize");
     sent.0.borrow_mut().clear();
     click(cx, "wizard-finish");

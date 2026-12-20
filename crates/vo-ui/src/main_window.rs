@@ -245,6 +245,10 @@ pub struct MainWindow {
     uris: Vec<Option<String>>,
     connector: Option<Connector>,
     hosts_file: Option<HostsFile>,
+    /// Hosts in the order the library shows them, by index.
+    host_order: Vec<usize>,
+    /// Hosts taken out of the library. Their indexes stay, unused.
+    removed: HashSet<usize>,
     /// Last screenshot of each VM, by (host, name).
     screens: HashMap<(usize, String), Arc<RenderImage>>,
     /// VM tabs shown in windows of their own.
@@ -319,6 +323,8 @@ impl MainWindow {
             os_db: Arc::new(OsDb::builtin()),
             connector: None,
             hosts_file: None,
+            host_order: (0..hosts.len()).collect(),
+            removed: HashSet::new(),
             screens: HashMap::new(),
             consoles: HashMap::new(),
             serials: HashMap::new(),
@@ -845,13 +851,60 @@ impl MainWindow {
         self.resources.push(None);
         self.uris.push(Some(uri.to_owned()));
         let i = self.hosts.len() - 1;
+        self.host_order.push(i);
         self.attach_worker(i, connector(uri), Some(POLL), cx);
-        if save
-            && let Some(file) = &self.hosts_file
-            && let Err(e) = file.add(uri)
-        {
+        if save {
+            self.save_hosts();
+        }
+        cx.notify();
+    }
+
+    /// The library's hosts in the order it shows them, by index.
+    pub fn host_order(&self) -> Vec<usize> {
+        self.host_order.clone()
+    }
+
+    /// Writes every host in the library, in order, to the saved-hosts
+    /// file: the one the app started with too, so it's kept.
+    fn save_hosts(&mut self) {
+        let Some(file) = &self.hosts_file else { return };
+        let uris: Vec<String> = self
+            .host_order
+            .iter()
+            .filter_map(|&i| self.uris.get(i).cloned().flatten())
+            .collect();
+        if let Err(e) = file.set(&uris) {
             self.notice = Some(format!("Could not save {}: {e}", file.path().display()));
         }
+    }
+
+    /// Moves host `host` up (`-1`) or down (`1`) in the library.
+    pub fn move_host(&mut self, host: usize, step: i32, cx: &mut Context<Self>) {
+        let Some(at) = self.host_order.iter().position(|&h| h == host) else {
+            return;
+        };
+        let to = at as i32 + step;
+        if to < 0 || to as usize >= self.host_order.len() {
+            return;
+        }
+        self.host_order.swap(at, to as usize);
+        self.save_hosts();
+        cx.notify();
+    }
+
+    /// Takes host `host` out of the library: its tabs close, its
+    /// connection ends, and it's forgotten.
+    pub fn remove_host(&mut self, host: usize, cx: &mut Context<Self>) {
+        while let Some(i) = self.tabs.iter().position(|t| t.host == host) {
+            self.close_tab(i, cx);
+        }
+        self.host_order.retain(|&h| h != host);
+        self.removed.insert(host);
+        self.save_hosts();
+        self.links[host] = None;
+        self.uris[host] = None;
+        self.hosts[host].vms.clear();
+        self.hosts[host].status = HostStatus::Offline;
         cx.notify();
     }
 
@@ -1145,9 +1198,9 @@ impl MainWindow {
     /// the first connected one.
     pub fn open_new_vm(&mut self, cx: &mut Context<Self>) {
         let hosts: Vec<WizardHost> = self
-            .hosts
+            .host_order
             .iter()
-            .enumerate()
+            .map(|&i| (i, &self.hosts[i]))
             .filter(|(i, h)| h.status == HostStatus::Connected && self.links[*i].is_some())
             .map(|(i, h)| WizardHost {
                 index: i,
@@ -1163,9 +1216,16 @@ impl MainWindow {
             cx.notify();
             return;
         }
+        // The open VM's host, else this computer's system host.
         let start = self
             .active
             .and_then(|i| hosts.iter().position(|h| h.index == self.tabs[i].host))
+            .or_else(|| {
+                hosts
+                    .iter()
+                    .position(|h| self.hosts[h.index].kind == HostKind::System)
+            })
+            .or_else(|| hosts.iter().position(|h| h.local))
             .unwrap_or(0);
         let db = self.os_db.clone();
         let wizard = cx.new(|cx| NewVmWizard::new(db, hosts, start, cx));
@@ -2033,6 +2093,9 @@ impl MainWindow {
 
     /// Applies an event from host `host`'s worker.
     pub fn apply(&mut self, host: usize, event: HostEvent, cx: &mut Context<Self>) {
+        if self.removed.contains(&host) {
+            return;
+        }
         let node = &mut self.hosts[host];
         match event {
             HostEvent::Connected => {
@@ -3161,7 +3224,10 @@ impl MainWindow {
                             })),
                     ),
             );
-        for (hi, host) in self.hosts.iter().enumerate() {
+        let order = self.host_order.clone();
+        let last = order.len().saturating_sub(1);
+        for (pos, &hi) in order.iter().enumerate() {
+            let host = &self.hosts[hi];
             let offline = host.status != HostStatus::Connected;
             let tag = match host.status {
                 HostStatus::Offline => "offline",
@@ -3170,9 +3236,12 @@ impl MainWindow {
             };
             list = list.child(
                 div()
+                    .id(SharedString::from(format!("library-host-{hi}")))
+                    .group(SharedString::from(format!("library-host-{hi}")))
+                    .debug_selector(move || format!("library-host-{hi}"))
                     .h(px(30.))
                     .px(px(8.))
-                    .when(hi > 0, |d| d.mt(px(6.)))
+                    .when(pos > 0, |d| d.mt(px(6.)))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -3186,6 +3255,7 @@ impl MainWindow {
                             .truncate()
                             .child(host.label.clone()),
                     )
+                    .child(self.host_controls(hi, pos > 0, pos < last, cx))
                     .child(
                         div()
                             .debug_selector(move || format!("library-host-tag-{hi}"))
@@ -3274,6 +3344,56 @@ impl MainWindow {
             }
         }
         list.child(div().flex_1())
+    }
+
+    /// Move up, move down and remove, shown while pointing at a host.
+    fn host_controls(
+        &self,
+        hi: usize,
+        up: bool,
+        down: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let group = SharedString::from(format!("library-host-{hi}"));
+        let control = |id: String, glyph: &'static str, tip: &'static str| {
+            let sel = id.clone();
+            div()
+                .id(SharedString::from(id))
+                .debug_selector(move || sel.clone())
+                .px(px(4.))
+                .rounded(px(4.))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(t.text_muted)
+                .hover(|d| d.bg(t.border).text_color(t.text))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
+                })
+                .child(glyph)
+        };
+        div()
+            .flex()
+            .flex_none()
+            .gap(px(2.))
+            .invisible()
+            .group_hover(group, |s| s.visible())
+            .when(up, |d| {
+                d.child(control(format!("host-up-{hi}"), "↑", "Move up").on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.move_host(hi, -1, cx)),
+                ))
+            })
+            .when(down, |d| {
+                d.child(
+                    control(format!("host-down-{hi}"), "↓", "Move down").on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.move_host(hi, 1, cx)),
+                    ),
+                )
+            })
+            .child(
+                control(format!("host-remove-{hi}"), "×", "Remove from the library").on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.remove_host(hi, cx)),
+                ),
+            )
     }
 
     fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3747,7 +3867,12 @@ impl MainWindow {
 
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
-        let count = |st: HostStatus| self.hosts.iter().filter(|h| h.status == st).count();
+        let count = |st: HostStatus| {
+            self.host_order
+                .iter()
+                .filter(|&&i| self.hosts[i].status == st)
+                .count()
+        };
         let connected = count(HostStatus::Connected);
         let mut hosts = format!(
             "{connected} {} connected · {} offline",

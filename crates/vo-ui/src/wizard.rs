@@ -934,6 +934,21 @@ impl NewVmWizard {
         }
     }
 
+    /// The host the VM goes on, first: the ISO path and storage are that
+    /// host's.
+    fn host_chips(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(self.label("Create on"))
+            .children(self.hosts.iter().enumerate().map(|(i, h)| {
+                self.chip(format!("wizard-host-{i}"), h.label.clone(), i == self.host)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_host(i, cx)))
+            }))
+    }
+
     fn install_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let local = self.hosts[self.host].local;
@@ -1057,6 +1072,7 @@ impl NewVmWizard {
             .flex()
             .flex_col()
             .gap(px(14.))
+            .when(self.hosts.len() > 1, |d| d.child(self.host_chips(cx)))
             .child(page_title("Where is the operating system?"))
             .child(
                 div()
@@ -1092,26 +1108,6 @@ impl NewVmWizard {
             window,
             cx,
         );
-        let hosts = (self.hosts.len() > 1).then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(self.label("Host"))
-                .children(self.hosts.iter().enumerate().map(|(i, h)| {
-                    let slug = h
-                        .label
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("host")
-                        .to_lowercase();
-                    let label = h.label.clone();
-                    self.chip(format!("host-{slug}"), label, i == self.host)
-                        .on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_host(i, cx)),
-                        )
-                }))
-        });
         let pools = self.pools();
         let current_pool = self.vm.storage.as_ref().map(|s| s.pool.clone());
         let location = if let Some(path) = &self.vm.existing_disk {
@@ -1170,7 +1166,6 @@ impl NewVmWizard {
                     .child(self.label("Virtual machine name"))
                     .child(self.input_box("vm-name", input)),
             )
-            .children(hosts)
             .child(location)
     }
 
@@ -1690,7 +1685,18 @@ impl Render for NewVmWizard {
                             .min_h_0()
                             .flex()
                             .child(self.steps_list())
-                            .child(div().flex_1().min_w_0().px(px(28.)).py(px(24.)).child(page)),
+                            .child(
+                                div()
+                                    .id("wizard-page")
+                                    .debug_selector(|| "wizard-page".into())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .px(px(28.))
+                                    .py(px(24.))
+                                    .child(page),
+                            ),
                     )
                     .child(
                         div()
