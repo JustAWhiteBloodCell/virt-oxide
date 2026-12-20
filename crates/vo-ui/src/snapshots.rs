@@ -819,6 +819,7 @@ fn action(
 
 impl Render for SnapshotManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::theme::active(cx);
         let t = self.theme;
         let count = self.tree.as_ref().map(|t| t.snapshots().len());
         let panel = self.panel(window, cx);

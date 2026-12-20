@@ -3,8 +3,8 @@
 //! restore is itself kept, so it can be undone the same way.
 
 use gpui::{
-    ClickEvent, Context, Div, EventEmitter, FontWeight, Hsla, IntoElement, ParentElement, Render,
-    SharedString, Styled, Window, div, prelude::*, px, rgb,
+    ClickEvent, Context, Div, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
+    SharedString, Styled, Window, div, prelude::*, px,
 };
 use vo_core::snapshots::format_taken;
 use vo_core::xml_history::{Change, DiffLine, XmlVersion, diff_hunks, same_definition};
@@ -238,7 +238,11 @@ impl XmlHistoryDialog {
                 .child(
                     div()
                         .text_size(text_xs())
-                        .text_color(t.text_muted)
+                        .text_color(if selected {
+                            t.selection_muted
+                        } else {
+                            t.text_muted
+                        })
                         .child(v.reason.clone()),
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(&pick, cx)))
@@ -282,7 +286,7 @@ impl XmlHistoryDialog {
         if self.is_current(id) {
             return muted("This is the VM's configuration now.");
         }
-        let (red, green) = diff_colors();
+        let (red, green) = (t.diff_removed, t.diff_added);
         let line = |l: &DiffLine| {
             let (mark, bg, fg) = match l.change {
                 Change::Same => (" ", None, t.text_muted),
@@ -342,16 +346,9 @@ impl XmlHistoryDialog {
     }
 }
 
-/// (background, text) for removed and added lines.
-fn diff_colors() -> ((Hsla, Hsla), (Hsla, Hsla)) {
-    (
-        (rgb(0x3a1d22).into(), rgb(0xffb4bc).into()),
-        (rgb(0x16321f).into(), rgb(0xa6f0bd).into()),
-    )
-}
-
 impl Render for XmlHistoryDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::theme::active(cx);
         let t = self.theme;
         let can_restore = !self.busy
             && self

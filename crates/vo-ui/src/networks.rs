@@ -1141,6 +1141,7 @@ fn join(names: &[String]) -> String {
 
 impl Render for NetworkEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::theme::active(cx);
         if let Some(subnet) = self.resync.take() {
             self.sync_inputs(subnet, window, cx);
         }

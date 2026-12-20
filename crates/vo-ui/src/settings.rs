@@ -489,7 +489,11 @@ impl SettingsDialog {
                         div()
                             .truncate()
                             .text_size(text_xs())
-                            .text_color(t.text_muted)
+                            .text_color(if active {
+                                t.selection_muted
+                            } else {
+                                t.text_muted
+                            })
                             .child(v),
                     )
                     .when_some(page, |d, p| {
@@ -1463,7 +1467,6 @@ impl SettingsDialog {
         };
 
         let checks = self.gpu_checks();
-        let fail: gpui::Hsla = gpui::rgb(0xf87171).into();
         div()
             .id("settings-display-page")
             .size_full()
@@ -1528,7 +1531,7 @@ impl SettingsDialog {
                             let (mark, color) = match c.level {
                                 Level::Ok => ("✓", t.ok),
                                 Level::Warn => ("!", t.paused),
-                                Level::Fail => ("✕", fail),
+                                Level::Fail => ("✕", t.fail),
                             };
                             div()
                                 .flex()
@@ -1662,6 +1665,7 @@ fn short(f: Firmware) -> &'static str {
 
 impl Render for SettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::theme::active(cx);
         let t = self.theme;
         let uefi = matches!(self.selected, Firmware::Uefi { .. });
         let secure_boot = matches!(self.selected, Firmware::Uefi { secure_boot: true });

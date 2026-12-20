@@ -765,6 +765,7 @@ impl StorageManager {
 
 impl Render for StorageManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::theme::active(cx);
         if std::mem::take(&mut self.fill) {
             self.filling = true;
             let (name, size) = (self.name_text.clone(), self.size_text.clone());

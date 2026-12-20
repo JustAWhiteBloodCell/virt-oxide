@@ -117,3 +117,11 @@ fn a_name_prefix_beats_a_match_elsewhere() {
     let r = labels("win", None);
     assert_eq!(r[0], "win11-dev");
 }
+
+#[test]
+fn the_theme_can_be_switched_from_the_palette() {
+    assert_eq!(
+        labels("light", None),
+        vec!["Switch between light and dark theme"]
+    );
+}

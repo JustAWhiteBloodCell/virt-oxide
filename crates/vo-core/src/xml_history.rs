@@ -25,7 +25,7 @@ pub struct XmlHistory {
     root: PathBuf,
     limit: usize,
     enabled: Arc<AtomicBool>,
-    prefs: Option<PathBuf>,
+    prefs: Option<crate::prefs::Prefs>,
 }
 
 /// One host's part of the store.
@@ -62,18 +62,13 @@ impl XmlHistory {
     /// `~/.local/share/virt-oxide/xml-history`, with the on/off choice in
     /// the config folder's `settings` file.
     pub fn default_location() -> Option<Self> {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
         let root = Self::default_path_from(
             std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
-            home.clone(),
+            std::env::var_os("HOME").map(PathBuf::from),
         )?;
         let history = Self::at(root);
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| home.map(|h| h.join(".config")));
-        Some(match config {
-            Some(c) => history.remember_choice_in(c.join("virt-oxide").join("settings")),
+        Some(match crate::prefs::Prefs::default_location() {
+            Some(p) => history.remember_choice_in(p.path()),
             None => history,
         })
     }
@@ -93,13 +88,10 @@ impl XmlHistory {
     /// Reads the on/off choice from `settings` and writes it back there
     /// when it changes.
     pub fn remember_choice_in(mut self, settings: impl Into<PathBuf>) -> Self {
-        let settings = settings.into();
-        let off = std::fs::read_to_string(&settings)
-            .ok()
-            .and_then(|text| pref(&text, PREF_KEY).map(|v| v == "off"))
-            .unwrap_or(false);
+        let prefs = crate::prefs::Prefs::at(settings);
+        let off = prefs.get(PREF_KEY).is_some_and(|v| v == "off");
         self.enabled.store(!off, Ordering::Relaxed);
-        self.prefs = Some(settings);
+        self.prefs = Some(prefs);
         self
     }
 
@@ -110,13 +102,8 @@ impl XmlHistory {
     /// Switches recording on or off for every host, and remembers it.
     pub fn set_enabled(&self, on: bool) {
         self.enabled.store(on, Ordering::Relaxed);
-        if let Some(path) = &self.prefs {
-            let text = std::fs::read_to_string(path).unwrap_or_default();
-            let text = set_pref(&text, PREF_KEY, if on { "on" } else { "off" });
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::write(path, text);
+        if let Some(prefs) = &self.prefs {
+            prefs.set(PREF_KEY, if on { "on" } else { "off" });
         }
     }
 
@@ -269,32 +256,6 @@ fn safe_name(s: &str) -> String {
         .collect::<String>()
         .trim_start_matches('.')
         .to_owned()
-}
-
-/// `key = value` from a settings file.
-fn pref<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    text.lines().find_map(|l| {
-        let (k, v) = l.split_once('=')?;
-        (k.trim() == key).then(|| v.trim())
-    })
-}
-
-fn set_pref(text: &str, key: &str, value: &str) -> String {
-    let mut found = false;
-    let mut out: String = text
-        .lines()
-        .map(|l| match l.split_once('=') {
-            Some((k, _)) if k.trim() == key => {
-                found = true;
-                format!("{key} = {value}\n")
-            }
-            _ => format!("{l}\n"),
-        })
-        .collect();
-    if !found {
-        out.push_str(&format!("{key} = {value}\n"));
-    }
-    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -138,6 +138,13 @@ fn main() {
             .expect("bundled fonts load");
         vo_ui::init_components(cx);
         vo_ui::bind_keys(cx);
+        let prefs = vo_core::prefs::Prefs::default_location();
+        let look = prefs
+            .as_ref()
+            .and_then(|p| p.get("theme"))
+            .and_then(|t| vo_ui::theme::Appearance::from_name(&t))
+            .unwrap_or_default();
+        vo_ui::theme::set_appearance(look, cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
         cx.open_window(
             WindowOptions {
@@ -151,6 +158,9 @@ fn main() {
             |window, cx| {
                 let view = cx.new(|cx| {
                     let mut w = build(mode, cx);
+                    if let Some(p) = prefs {
+                        w.set_prefs(p);
+                    }
                     w.start_screenshot_refresh(cx);
                     w.load_system_os_db(cx);
                     w

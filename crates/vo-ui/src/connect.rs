@@ -328,6 +328,7 @@ impl ConnectDialog {
 
 impl Render for ConnectDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::theme::active(cx);
         let t = self.theme;
         let ssh = self.form.transport == Transport::Ssh;
         let bhyve = self.form.driver == Driver::Bhyve;

@@ -73,6 +73,13 @@ whether the IOMMU is on, whether the card is alone in its IOMMU group (naming
 whatever shares it), which driver holds it now, and when it is the host's only
 GPU.
 
+The **command palette** (Ctrl+K, or the search box in the toolbar) finds any
+VM on any connected host and any command: type a few letters, pick with the
+arrows, Enter. With a VM open it offers that VM's power actions (only those its
+state allows), Settings, Snapshot Manager and Configuration history. It also
+switches between the dark and **light theme**; the choice is remembered as
+`theme = light` in `~/.config/virt-oxide/settings`.
+
 **Configuration history** (on a VM's Summary) keeps every definition
 virt-oxide saves for a VM: the one before and after each settings change,
 snapshot revert or restore, plus changes made outside virt-oxide that it

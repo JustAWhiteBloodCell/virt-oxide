@@ -360,6 +360,7 @@ fn fit(outer: Bounds<Pixels>, w: u16, h: u16) -> Bounds<Pixels> {
 
 impl Render for ConsoleView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::theme::active(cx);
         if self.grabbed && !self.focus.is_focused(window) {
             // Focus went elsewhere (a dialog, a click in the Library).
             self.release(cx);

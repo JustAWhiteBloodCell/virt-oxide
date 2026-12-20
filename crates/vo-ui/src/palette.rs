@@ -118,6 +118,7 @@ impl CommandPalette {
 
 impl Render for CommandPalette {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::theme::active(cx);
         let t = self.theme;
         // Keep the selected row in the window of rows shown.
         let start = self.selected.saturating_sub(MAX_ROWS - 1);
@@ -155,7 +156,11 @@ impl Render for CommandPalette {
                     .child(
                         div()
                             .text_size(text_xs())
-                            .text_color(t.text_muted)
+                            .text_color(if selected {
+                                t.selection_muted
+                            } else {
+                                t.text_muted
+                            })
                             .child(item.detail.clone()),
                     )
                     .when_some(item.shortcut, |d, keys| {
@@ -164,10 +169,18 @@ impl Render for CommandPalette {
                                 .px(px(6.))
                                 .rounded(px(4.))
                                 .border_1()
-                                .border_color(t.border_strong)
+                                .border_color(if selected {
+                                    t.selection_muted
+                                } else {
+                                    t.border_strong
+                                })
                                 .font_family(MONO_FONT)
                                 .text_size(px(11.))
-                                .text_color(t.text_muted)
+                                .text_color(if selected {
+                                    t.selection_muted
+                                } else {
+                                    t.text_muted
+                                })
                                 .child(keys),
                         )
                     })

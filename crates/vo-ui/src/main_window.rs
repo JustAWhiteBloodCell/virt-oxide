@@ -130,6 +130,7 @@ pub struct MainWindow {
     xml_history: Option<(VmKey, Entity<XmlHistoryDialog>, Subscription)>,
     /// The open command palette.
     palette: Option<(Entity<CommandPalette>, Subscription)>,
+    prefs: Option<vo_core::prefs::Prefs>,
     /// Where each VM's saved definitions are kept, shared with the host
     /// workers; `None` keeps no history.
     history_store: Option<XmlHistory>,
@@ -180,6 +181,7 @@ impl MainWindow {
             snapshots: None,
             xml_history: None,
             palette: None,
+            prefs: None,
             history_store: None,
             networks: None,
             storage: None,
@@ -306,6 +308,25 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Where choices like the theme are remembered.
+    pub fn set_prefs(&mut self, prefs: vo_core::prefs::Prefs) {
+        self.prefs = Some(prefs);
+    }
+
+    /// Light to dark or back, for every window, remembered for next time.
+    pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        use crate::theme::Appearance;
+        let next = match crate::theme::appearance(cx) {
+            Appearance::Dark => Appearance::Light,
+            Appearance::Light => Appearance::Dark,
+        };
+        crate::theme::set_appearance(next, cx);
+        if let Some(p) = &self.prefs {
+            p.set("theme", next.name());
+        }
+        cx.notify();
+    }
+
     pub fn palette(&self) -> Option<Entity<CommandPalette>> {
         self.palette.as_ref().map(|(p, _)| p.clone())
     }
@@ -318,6 +339,7 @@ impl MainWindow {
                 Command::ConnectHost => self.open_connect(window, cx),
                 Command::NetworkEditor => self.open_networks(window, cx),
                 Command::StorageManager => self.open_storage(window, cx),
+                Command::ToggleTheme => self.toggle_theme(cx),
                 Command::PowerOn => self.power(Power::On, cx),
                 Command::Resume => self.power(Power::Resume, cx),
                 Command::Pause => self.power(Power::Pause, cx),
@@ -1537,7 +1559,11 @@ impl MainWindow {
                     Some(
                         div()
                             .text_size(text_xs())
-                            .text_color(t.text_muted)
+                            .text_color(if is_sel {
+                                t.selection_muted
+                            } else {
+                                t.text_muted
+                            })
                             .child(vm.state.label())
                             .into_any_element(),
                     )
@@ -1557,7 +1583,7 @@ impl MainWindow {
                         .rounded(px(6.))
                         .text_color(if is_sel { gpui::white() } else { t.text_body })
                         .when(is_sel, |d| d.bg(t.selection))
-                        .hover(|d| d.bg(t.border))
+                        .when(!is_sel, |d| d.hover(|d| d.bg(t.border)))
                         .child(dot(self.state_color(vm.state)))
                         .child(div().flex_1().child(vm.name.clone()))
                         .children(right)
@@ -1589,7 +1615,7 @@ impl MainWindow {
                 .gap(px(6.))
                 .rounded_t(px(6.))
                 .cursor_pointer()
-                .text_color(if active { gpui::white() } else { t.text_body })
+                .text_color(if active { t.text } else { t.text_body })
                 .when(active, |d| {
                     d.bg(t.bg).border_1().border_b_0().border_color(t.border)
                 })
@@ -2087,6 +2113,7 @@ fn host_label(host: &HostNode) -> String {
 
 impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::theme::active(cx);
         let t = self.theme;
         let content = match (self.active, self.active_console()) {
             (Some(_), Some(console)) => console.into_any_element(),

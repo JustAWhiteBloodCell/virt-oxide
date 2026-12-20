@@ -1294,6 +1294,7 @@ impl NewVmWizard {
 
 impl Render for NewVmWizard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::theme::active(cx);
         let t = self.theme;
         let page = match self.step {
             WizardStep::Install => self.install_page(window, cx).into_any_element(),

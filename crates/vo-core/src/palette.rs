@@ -17,6 +17,7 @@ pub enum Command {
     ConnectHost,
     NetworkEditor,
     StorageManager,
+    ToggleTheme,
     // The open VM's:
     PowerOn,
     Resume,
@@ -134,6 +135,11 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
         PaletteItem::command("Connect to host…", None, Command::ConnectHost),
         PaletteItem::command("Virtual Network Editor", None, Command::NetworkEditor),
         PaletteItem::command("Virtual Storage Manager", None, Command::StorageManager),
+        PaletteItem::command(
+            "Switch between light and dark theme",
+            None,
+            Command::ToggleTheme,
+        ),
     ]);
     out
 }
