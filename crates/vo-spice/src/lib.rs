@@ -18,11 +18,11 @@ mod wire;
 
 use std::io;
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use vo_vnc::socket::Socket;
 
 use shakenfist_spice_protocol::constants::{
     ChannelType, MOUSE_MODE_CLIENT, capabilities, image_compression, inputs_client, main_client,
@@ -68,10 +68,10 @@ impl From<io::Error> for Error {
 
 /// One socket per channel, each connected to the VM's SPICE display.
 pub struct Sockets {
-    pub main: UnixStream,
-    pub display: UnixStream,
-    pub inputs: UnixStream,
-    pub cursor: Option<UnixStream>,
+    pub main: Socket,
+    pub display: Socket,
+    pub inputs: Socket,
+    pub cursor: Option<Socket>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,7 +115,7 @@ struct Shared {
     pointer: Mutex<Pointer>,
     closing: AtomicBool,
     ended: AtomicBool,
-    sockets: Mutex<Vec<UnixStream>>,
+    sockets: Mutex<Vec<Socket>>,
     emit: Emit,
 }
 
@@ -487,7 +487,7 @@ fn spawn(
 }
 
 fn run_display(
-    stream: UnixStream,
+    stream: Socket,
     session: u32,
     compression: u8,
     shared: &Arc<Shared>,
@@ -521,7 +521,7 @@ fn run_display(
     }
 }
 
-fn run_inputs(stream: UnixStream, session: u32, shared: &Arc<Shared>) -> Result<(), Error> {
+fn run_inputs(stream: Socket, session: u32, shared: &Arc<Shared>) -> Result<(), Error> {
     let mut ch = Channel::link(stream, session, ChannelType::Inputs, 0, 0)?;
     *shared.inputs.lock().expect("inputs") = Some(ch.sender());
     loop {
@@ -530,7 +530,7 @@ fn run_inputs(stream: UnixStream, session: u32, shared: &Arc<Shared>) -> Result<
     }
 }
 
-fn run_cursor(stream: UnixStream, session: u32, shared: &Arc<Shared>) -> Result<(), Error> {
+fn run_cursor(stream: Socket, session: u32, shared: &Arc<Shared>) -> Result<(), Error> {
     let mut ch = Channel::link(stream, session, ChannelType::Cursor, 0, 0)?;
     loop {
         let (kind, body) = ch.next()?;

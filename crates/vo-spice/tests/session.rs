@@ -204,9 +204,9 @@ fn hanging_up_ends_quietly_and_a_dead_server_says_so() {
 
 #[test]
 fn a_silent_display_times_out() {
-    let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
-    let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
-    let (c, _d) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (ours, _theirs) = vo_vnc::socket::pair().unwrap();
+    let (a, _b) = vo_vnc::socket::pair().unwrap();
+    let (c, _d) = vo_vnc::socket::pair().unwrap();
     let (tx, rx) = mpsc::channel();
     let _s = Session::start(
         vo_spice::Sockets {

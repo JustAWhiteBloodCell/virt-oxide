@@ -11,6 +11,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[cfg(target_os = "linux")]
+mod tray;
+#[cfg(not(target_os = "linux"))]
+#[path = "tray_none.rs"]
 mod tray;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
@@ -134,6 +138,7 @@ fn build(mode: Mode, cx: &mut gpui::Context<MainWindow>) -> MainWindow {
 
 fn main() {
     // Outside a package, give the desktop our icon to show.
+    #[cfg(target_os = "linux")]
     let _ = vo_ui::desktop_entry::install_for_user_here();
     if std::env::args()
         .skip(1)

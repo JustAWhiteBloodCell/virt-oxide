@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 pub mod fake;
 pub mod keysym;
+pub mod socket;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum VncError {
@@ -161,7 +162,8 @@ pub trait Transport {
     fn split(self) -> io::Result<(Box<dyn Read + Send>, Box<dyn Write + Send>)>;
 }
 
-impl Transport for std::os::unix::net::UnixStream {
+#[cfg(unix)]
+impl Transport for crate::socket::Socket {
     fn split(self) -> io::Result<(Box<dyn Read + Send>, Box<dyn Write + Send>)> {
         Ok((Box::new(self.try_clone()?), Box::new(self)))
     }

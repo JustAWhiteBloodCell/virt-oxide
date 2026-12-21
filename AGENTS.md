@@ -100,6 +100,7 @@ each new one.
 | "Open a Virtual Machine" did nothing | `tests/open_vm.rs` (`open_a_virtual_machine_imports_the_vmx_you_pick`, `ctrl_o_and_the_file_menu_open_a_vm_too`) |
 | Remote hosts had to connect at start; wanted a connection manager | `tests/connections.rs` (`a_saved_remote_host_waits_to_be_connected`, `the_connection_manager_connects_and_remembers_autoconnect`), `remote_hosts_wait_to_be_connected_unless_told_otherwise` |
 | Home buttons ran off the window | `home_buttons_stay_inside_the_window` |
+| Wanted Windows and macOS builds | CI `macos` and `windows` jobs (build, `--version`, portable crates' tests), `a_socket_pair_carries_bytes_both_ways` |
 
 ## Checks
 

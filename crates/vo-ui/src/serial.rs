@@ -3,7 +3,7 @@
 //! then goes to the guest, like a grabbed graphical console.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use vo_vnc::socket::Socket;
 
 use gpui::{Context, EventEmitter, FocusHandle, KeyDownEvent, Window, div, prelude::*, px};
 use vo_core::terminal::{Terminal, key_bytes};
@@ -20,14 +20,14 @@ pub enum SerialEvent {
 pub struct SerialView {
     name: String,
     term: Terminal,
-    writer: Option<UnixStream>,
+    writer: Option<Socket>,
     focus: FocusHandle,
 }
 
 impl EventEmitter<SerialEvent> for SerialView {}
 
 impl SerialView {
-    pub fn new(name: &str, stream: UnixStream, cx: &mut Context<Self>) -> Self {
+    pub fn new(name: &str, stream: Socket, cx: &mut Context<Self>) -> Self {
         use futures::StreamExt;
         let writer = stream.try_clone().ok();
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Vec<u8>>();

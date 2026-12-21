@@ -1,6 +1,5 @@
 //! The fake desktop that the fake hypervisor serves, driven by the real client.
 
-use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use vo_vnc::fake::{FakeDesktop, Input};
@@ -15,7 +14,7 @@ fn next_update(c: &mut Client, fb: &mut Framebuffer) {
 
 #[test]
 fn serves_its_desktop_and_reacts_to_typing() {
-    let (server, client) = UnixStream::pair().unwrap();
+    let (server, client) = vo_vnc::socket::pair().unwrap();
     let desktop = FakeDesktop::new("win11-dev", 64, 48);
     let input = desktop.input_log();
     let expected = desktop.framebuffer();
@@ -69,7 +68,7 @@ fn serves_its_desktop_and_reacts_to_typing() {
 
 #[test]
 fn the_server_thread_ends_when_the_client_hangs_up() {
-    let (server, client) = UnixStream::pair().unwrap();
+    let (server, client) = vo_vnc::socket::pair().unwrap();
     let handle = FakeDesktop::new("vm", 8, 8).serve(server);
     drop(Client::connect(client).unwrap());
     handle.join().unwrap();

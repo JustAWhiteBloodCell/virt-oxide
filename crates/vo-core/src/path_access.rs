@@ -5,6 +5,7 @@
 //! (search permission only, with an ACL); virt-oxide does the same, and
 //! can copy the image into a storage pool instead.
 
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -89,7 +90,15 @@ pub fn searchable(mode: u32, uid: u32, gid: u32, acl: Option<&str>, who: &Accoun
 }
 
 /// The directories above `path` that `who` can't pass through, outermost
+/// first. (Only UNIX permissions can block QEMU; elsewhere, none.)
+#[cfg(not(unix))]
+pub fn blocked_dirs(_path: &Path, _who: &Account) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// The directories above `path` that `who` can't pass through, outermost
 /// first.
+#[cfg(unix)]
 pub fn blocked_dirs(path: &Path, who: &Account) -> Vec<PathBuf> {
     let mut dirs: Vec<&Path> = path.ancestors().skip(1).collect();
     dirs.reverse();
@@ -110,6 +119,7 @@ pub fn blocked_dirs(path: &Path, who: &Account) -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(unix)]
 fn getfacl(dir: &Path) -> Option<String> {
     let out = Command::new("getfacl")
         .args(["--omit-header", "--absolute-names", "-n"])

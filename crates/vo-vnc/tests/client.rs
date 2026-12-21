@@ -1,12 +1,12 @@
 //! The client against a scripted fake server on a socket pair.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::thread;
+use vo_vnc::socket::Socket;
 
 use vo_vnc::{Client, Framebuffer, Rect, RectData, ServerMessage, VncError, keysym};
 
-fn read_n(s: &mut UnixStream, n: usize) -> Vec<u8> {
+fn read_n(s: &mut Socket, n: usize) -> Vec<u8> {
     let mut b = vec![0; n];
     s.read_exact(&mut b).unwrap();
     b
@@ -14,7 +14,7 @@ fn read_n(s: &mut UnixStream, n: usize) -> Vec<u8> {
 
 /// Server side of the RFB 3.8 handshake with security type None, a 4x2
 /// desktop called "win11-dev". Returns the client's init messages.
-fn serve_handshake(s: &mut UnixStream) {
+fn serve_handshake(s: &mut Socket) {
     s.write_all(b"RFB 003.008\n").unwrap();
     assert_eq!(read_n(s, 12), b"RFB 003.008\n");
     s.write_all(&[1, 1]).unwrap(); // one type: None
@@ -34,7 +34,7 @@ fn serve_handshake(s: &mut UnixStream) {
 
 #[test]
 fn handshake_then_negotiates_bgrx_and_encodings() {
-    let (mut server, client) = UnixStream::pair().unwrap();
+    let (mut server, client) = vo_vnc::socket::pair().unwrap();
     let t = thread::spawn(move || {
         serve_handshake(&mut server);
         // SetPixelFormat: 32bpp, depth 24, little endian, true colour,
@@ -63,7 +63,7 @@ fn handshake_then_negotiates_bgrx_and_encodings() {
 
 #[test]
 fn refuses_passwords_it_cannot_do_yet_with_a_clear_error() {
-    let (mut server, client) = UnixStream::pair().unwrap();
+    let (mut server, client) = vo_vnc::socket::pair().unwrap();
     let t = thread::spawn(move || {
         server.write_all(b"RFB 003.008\n").unwrap();
         read_n(&mut server, 12);
@@ -77,7 +77,7 @@ fn refuses_passwords_it_cannot_do_yet_with_a_clear_error() {
 
 #[test]
 fn security_failure_reason_is_reported() {
-    let (mut server, client) = UnixStream::pair().unwrap();
+    let (mut server, client) = vo_vnc::socket::pair().unwrap();
     let t = thread::spawn(move || {
         server.write_all(b"RFB 003.008\n").unwrap();
         read_n(&mut server, 12);
@@ -97,7 +97,7 @@ fn security_failure_reason_is_reported() {
 
 #[test]
 fn reads_raw_and_copyrect_updates_into_the_framebuffer() {
-    let (mut server, client) = UnixStream::pair().unwrap();
+    let (mut server, client) = vo_vnc::socket::pair().unwrap();
     let t = thread::spawn(move || {
         serve_handshake(&mut server);
         read_n(&mut server, 20);
@@ -164,7 +164,7 @@ fn reads_raw_and_copyrect_updates_into_the_framebuffer() {
 
 #[test]
 fn sends_keys_and_pointer_events() {
-    let (mut server, client) = UnixStream::pair().unwrap();
+    let (mut server, client) = vo_vnc::socket::pair().unwrap();
     let t = thread::spawn(move || {
         serve_handshake(&mut server);
         read_n(&mut server, 20);
@@ -188,7 +188,7 @@ fn sends_keys_and_pointer_events() {
 /// keymap (say `keymap='en-gb'` on the VM) can't change what keys type.
 #[test]
 fn sends_scancodes_once_the_server_offers_extended_key_events() {
-    let (mut server, client) = UnixStream::pair().unwrap();
+    let (mut server, client) = vo_vnc::socket::pair().unwrap();
     let t = thread::spawn(move || {
         serve_handshake(&mut server);
         read_n(&mut server, 20);

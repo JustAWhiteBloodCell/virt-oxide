@@ -1,7 +1,8 @@
 //! [`Hypervisor`] backed by libvirt through the `virt` crate.
 
+#[cfg(unix)]
 use std::os::fd::FromRawFd;
-use std::os::unix::net::UnixStream;
+use vo_vnc::socket::Socket;
 
 use virt::connect::Connect;
 use virt::domain::{Domain as VirtDomain, DomainState};
@@ -203,7 +204,7 @@ impl Hypervisor for LibvirtHypervisor {
         self.lookup(name)?.reset().map(|_| ()).map_err(lv)
     }
 
-    fn open_serial(&self, name: &str) -> Result<std::os::unix::net::UnixStream> {
+    fn open_serial(&self, name: &str) -> Result<vo_vnc::socket::Socket> {
         use std::io::{Read, Write};
         use std::sync::Arc;
         let dom = self.lookup(name)?;
@@ -214,8 +215,8 @@ impl Hypervisor for LibvirtHypervisor {
         // FORCE takes the console from another client (virsh console).
         dom.open_console(None, &stream, virt::sys::VIR_DOMAIN_CONSOLE_FORCE)
             .map_err(lv)?;
-        let (ours, theirs) = std::os::unix::net::UnixStream::pair()
-            .map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+        let (ours, theirs) =
+            vo_vnc::socket::pair().map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
         let mut to_ui = theirs
             .try_clone()
             .map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
@@ -547,12 +548,21 @@ impl Hypervisor for LibvirtHypervisor {
         // libvirt connects to QEMU's display for us and hands over the
         // socket; SKIPAUTH spares us the password. SPICE wants one
         // socket per channel, so ask four times.
-        let open = || -> Result<UnixStream> {
+        let open = || -> Result<Socket> {
             let fd = dom
                 .open_graphics_fd(index as u32, virt::sys::VIR_DOMAIN_OPEN_GRAPHICS_SKIPAUTH)
                 .map_err(lv)?;
             // SAFETY: libvirt gives us a new descriptor that nothing else owns.
-            Ok(unsafe { UnixStream::from_raw_fd(fd as i32) })
+            #[cfg(unix)]
+            return Ok(unsafe { Socket::from_raw_fd(fd as i32) });
+            #[cfg(not(unix))]
+            {
+                let _ = fd;
+                Err(HypervisorError::Libvirt(
+                    "libvirt can't hand a display to this system; use a remote host over ssh"
+                        .into(),
+                ))
+            }
         };
         Ok(if kind == "vnc" {
             Graphics::Vnc(open()?)

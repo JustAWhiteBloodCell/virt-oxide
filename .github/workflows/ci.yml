@@ -121,3 +121,56 @@ jobs:
         with:
           name: appimage
           path: target/appimage/*.AppImage
+
+  macos:
+    # A release .app for Apple silicon. It links Homebrew's libvirt, which
+    # users install the same way (brew install libvirt).
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Homebrew packages
+        run: brew install libvirt pkg-config librsvg
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # The parts that don't draw: GPUI's screenshot tests are Linux-only.
+      - run: cargo test -p vo-model -p vo-vnc -p vo-spice -p vo-libvirt -p vo-core
+      - run: packaging/macos/build.sh
+      - name: Runs
+        run: target/macos/virt-oxide.app/Contents/MacOS/virt-oxide --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: target/macos/*.zip
+
+  windows:
+    # A release .exe with libvirt's DLLs from MSYS2, built with the GNU
+    # toolchain so it links them directly.
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          install: >-
+            zip
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-libvirt
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --target x86_64-pc-windows-gnu -p vo-model -p vo-vnc -p vo-spice
+      - run: packaging/windows/build.sh
+      - name: Runs
+        run: target/windows/virt-oxide-*/virt-oxide.exe --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/windows/*.zip

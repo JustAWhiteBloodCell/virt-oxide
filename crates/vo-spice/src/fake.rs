@@ -2,9 +2,9 @@
 //! picture on the display channel, and records what arrives on inputs.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
+use vo_vnc::socket::Socket;
 
 use shakenfist_spice_protocol::constants::{
     SpiceError, bitmap_fmt, capabilities, display_server, inputs_client, main_client, main_server,
@@ -91,7 +91,7 @@ impl FakeSpice {
 
     /// Serves on fresh socket pairs and returns the client ends.
     pub fn serve(self) -> Sockets {
-        let pair = || UnixStream::pair().expect("socket pair");
+        let pair = || vo_vnc::socket::pair().expect("socket pair");
         let (main_c, main_s) = pair();
         let (disp_c, disp_s) = pair();
         let (in_c, in_s) = pair();
@@ -134,7 +134,7 @@ fn key() -> &'static Vec<u8> {
 }
 
 /// Server side of the link handshake.
-fn accept(s: &UnixStream) -> std::io::Result<()> {
+fn accept(s: &Socket) -> std::io::Result<()> {
     let mut s = s;
     let mut header = [0u8; 16];
     s.read_exact(&mut header)?;
@@ -153,7 +153,7 @@ fn accept(s: &UnixStream) -> std::io::Result<()> {
     s.write_all(&0u32.to_le_bytes())
 }
 
-fn read_msg(s: &UnixStream) -> std::io::Result<(u16, Vec<u8>)> {
+fn read_msg(s: &Socket) -> std::io::Result<(u16, Vec<u8>)> {
     let mut s = s;
     let mut h = [0u8; 6];
     s.read_exact(&mut h)?;
@@ -164,13 +164,13 @@ fn read_msg(s: &UnixStream) -> std::io::Result<(u16, Vec<u8>)> {
     Ok((kind, body))
 }
 
-fn send(s: &UnixStream, kind: u16, body: &[u8]) -> std::io::Result<()> {
+fn send(s: &Socket, kind: u16, body: &[u8]) -> std::io::Result<()> {
     let mut s = s;
     s.write_all(&make_message(kind, body))
 }
 
 /// Sends one agent message to the client, in one chunk.
-fn to_client(s: &UnixStream, kind: u32, body: &[u8]) -> std::io::Result<()> {
+fn to_client(s: &Socket, kind: u32, body: &[u8]) -> std::io::Result<()> {
     let mut msg = Vec::new();
     msg.extend_from_slice(&1u32.to_le_bytes());
     msg.extend_from_slice(&kind.to_le_bytes());
@@ -182,7 +182,7 @@ fn to_client(s: &UnixStream, kind: u32, body: &[u8]) -> std::io::Result<()> {
 
 /// `agent`: `None` without one, else what the guest copies.
 fn serve_main(
-    s: UnixStream,
+    s: Socket,
     modes: u32,
     agent: Option<Option<String>>,
     late: bool,
@@ -311,7 +311,7 @@ fn base(x: i32, y: i32, w: i32, h: i32) -> DrawBase {
     }
 }
 
-fn serve_display(s: UnixStream, w: u32, h: u32, bg: u32) -> std::io::Result<()> {
+fn serve_display(s: Socket, w: u32, h: u32, bg: u32) -> std::io::Result<()> {
     accept(&s)?;
     let mut surface = Vec::new();
     SurfaceCreate {
@@ -378,7 +378,7 @@ fn serve_display(s: UnixStream, w: u32, h: u32, bg: u32) -> std::io::Result<()> 
     }
 }
 
-fn serve_inputs(s: UnixStream, log: &Mutex<Vec<Input>>) -> std::io::Result<()> {
+fn serve_inputs(s: Socket, log: &Mutex<Vec<Input>>) -> std::io::Result<()> {
     accept(&s)?;
     loop {
         let (kind, b) = read_msg(&s)?;

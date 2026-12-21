@@ -5,8 +5,8 @@
 //! pixel format and Raw updates. Each key press draws a block on the
 //! "screen", so input visibly round-trips.
 
+use crate::socket::Socket;
 use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -63,7 +63,7 @@ impl FakeDesktop {
     }
 
     /// Serves one client on its own thread until it disconnects.
-    pub fn serve(self, stream: UnixStream) -> JoinHandle<()> {
+    pub fn serve(self, stream: Socket) -> JoinHandle<()> {
         thread::Builder::new()
             .name(format!("fake-vnc {}", self.name))
             .spawn(move || {
@@ -72,7 +72,7 @@ impl FakeDesktop {
             .expect("spawn fake VNC server")
     }
 
-    fn run(mut self, mut s: UnixStream) -> io::Result<()> {
+    fn run(mut self, mut s: Socket) -> io::Result<()> {
         s.write_all(b"RFB 003.008\n")?;
         read_n(&mut s, 12)?;
         s.write_all(&[1, 1])?;
@@ -167,7 +167,7 @@ impl FakeDesktop {
         (x, y, bw, bh)
     }
 
-    fn send(&self, s: &mut UnixStream, (x, y, w, h): (u16, u16, u16, u16)) -> io::Result<()> {
+    fn send(&self, s: &mut Socket, (x, y, w, h): (u16, u16, u16, u16)) -> io::Result<()> {
         let mut m = vec![0u8, 0];
         m.extend(1u16.to_be_bytes());
         for v in [x, y, w, h] {
@@ -204,7 +204,7 @@ fn union(a: Option<(u16, u16, u16, u16)>, b: (u16, u16, u16, u16)) -> (u16, u16,
     (x0, y0, x1 - x0, y1 - y0)
 }
 
-fn read_n(s: &mut UnixStream, n: usize) -> io::Result<Vec<u8>> {
+fn read_n(s: &mut Socket, n: usize) -> io::Result<Vec<u8>> {
     let mut b = vec![0u8; n];
     s.read_exact(&mut b)?;
     Ok(b)

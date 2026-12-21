@@ -1,9 +1,10 @@
 //! Remote consoles: libvirt can't pass a display socket over ssh, so the
 //! console goes through `ssh -W` to the VNC port on the remote host.
+#![cfg(unix)]
 
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 
 use vo_libvirt::tunnel::{SshTarget, TunnelError, open_tunnel_with, tunnel_args, vnc_address};
 
@@ -143,7 +144,7 @@ fn fake_vnc_over_tcp(name: &'static str, w: u16, h: u16) -> (u16, vo_vnc::Frameb
     let fb = desktop.framebuffer();
     std::thread::spawn(move || {
         let (tcp, _) = listener.accept().unwrap();
-        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (ours, theirs) = vo_vnc::socket::pair().unwrap();
         desktop.serve(theirs);
         let (mut a, mut b) = (tcp.try_clone().unwrap(), ours.try_clone().unwrap());
         std::thread::spawn(move || std::io::copy(&mut a, &mut b));

@@ -98,7 +98,7 @@ fn a_powered_off_vm_has_no_serial_console_button(cx: &mut TestAppContext) {
 fn serial_console_screen() {
     let mut s = vo_snap::SnapContext::new(vo_ui::assets::fonts(), vo_ui::theme::UI_FONT);
     let image = s.render_view(gpui::size(gpui::px(800.), gpui::px(520.)), |_, cx| {
-        let (ours, _guest) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (ours, _guest) = vo_vnc::socket::pair().unwrap();
         let mut v = vo_ui::serial::SerialView::new("fedora-41", ours, cx);
         v.feed(
             b"\r\nFedora Linux 41 (Server Edition)\r\nKernel 6.11.4-301.fc41.x86_64 on an x86_64 (ttyS0)\r\n\r\n\

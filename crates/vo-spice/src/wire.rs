@@ -2,8 +2,8 @@
 //! and the housekeeping every channel shares (acks, pings, notifies).
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
+use vo_vnc::socket::Socket;
 
 use shakenfist_spice_protocol::constants::{
     AUTH_MECHANISM_SPICE, ChannelType, SpiceError, capabilities,
@@ -29,7 +29,7 @@ const MAX_MESSAGE: usize = 64 << 20;
 /// Sends on a channel; cloneable so the UI thread can send input while
 /// the channel's own thread reads.
 #[derive(Clone)]
-pub struct Sender(Arc<Mutex<UnixStream>>);
+pub struct Sender(Arc<Mutex<Socket>>);
 
 impl Sender {
     pub fn send(&self, kind: u16, payload: &[u8]) -> Result<(), Error> {
@@ -41,7 +41,7 @@ impl Sender {
 }
 
 pub struct Channel {
-    reader: UnixStream,
+    reader: Socket,
     sender: Sender,
     buf: ReceiveBuffer,
     ack_window: u32,
@@ -53,7 +53,7 @@ impl Channel {
     /// (0 for the main channel) and authenticates with an empty ticket:
     /// libvirt hands over its sockets with auth already skipped.
     pub fn link(
-        mut stream: UnixStream,
+        mut stream: Socket,
         connection_id: u32,
         kind: ChannelType,
         id: u8,
@@ -154,7 +154,7 @@ impl Channel {
     }
 
     /// Hangs up both directions.
-    pub fn shutdown_handle(&self) -> Option<UnixStream> {
+    pub fn shutdown_handle(&self) -> Option<Socket> {
         self.reader.try_clone().ok()
     }
 }

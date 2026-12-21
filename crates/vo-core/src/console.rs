@@ -8,11 +8,11 @@
 //! it calls [`Console::take_frame`].
 
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use vo_vnc::socket::Socket;
 
 /// How long a display gets to finish the VNC handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -53,14 +53,14 @@ impl Eq for GraphicsSocket {}
 /// A VM's serial console stream, handed from the host worker to the UI.
 /// Taken once.
 #[derive(Clone, Default)]
-pub struct SerialSocket(Arc<Mutex<Option<UnixStream>>>);
+pub struct SerialSocket(Arc<Mutex<Option<Socket>>>);
 
 impl SerialSocket {
-    pub fn new(stream: UnixStream) -> Self {
+    pub fn new(stream: Socket) -> Self {
         Self(Arc::new(Mutex::new(Some(stream))))
     }
 
-    pub fn take(&self) -> Option<UnixStream> {
+    pub fn take(&self) -> Option<Socket> {
         self.0.lock().expect("serial socket").take()
     }
 }
@@ -117,7 +117,7 @@ struct Shared {
 /// Handle to a console session. Dropping it hangs up.
 pub struct Console {
     shared: Arc<Shared>,
-    socket: Option<UnixStream>,
+    socket: Option<Socket>,
     spice: Option<vo_spice::Session>,
 }
 
@@ -165,14 +165,14 @@ impl Console {
         }
     }
 
-    pub fn start(stream: UnixStream, emit: impl Fn(ConsoleEvent) + Send + 'static) -> Self {
+    pub fn start(stream: Socket, emit: impl Fn(ConsoleEvent) + Send + 'static) -> Self {
         Self::start_with_timeout(stream, HANDSHAKE_TIMEOUT, emit)
     }
 
     /// Like [`Console::start`], giving up if the display hasn't finished
     /// the VNC handshake after `handshake`.
     pub fn start_with_timeout(
-        stream: UnixStream,
+        stream: Socket,
         handshake: Duration,
         emit: impl Fn(ConsoleEvent) + Send + 'static,
     ) -> Self {
@@ -310,7 +310,7 @@ impl Drop for Console {
 }
 
 fn run(
-    stream: UnixStream,
+    stream: Socket,
     handshake: Duration,
     shared: &Shared,
     emit: &impl Fn(ConsoleEvent),

@@ -161,7 +161,7 @@ fn a_powered_off_vm_has_no_console() {
 
 #[test]
 fn a_display_that_is_not_vnc_is_reported() {
-    let (mine, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (mine, theirs) = vo_vnc::socket::pair().unwrap();
     std::thread::spawn(move || {
         use std::io::Write;
         let mut s = theirs;
@@ -243,7 +243,7 @@ fn a_vm_whose_display_we_cant_show_says_so() {
 #[test]
 fn a_display_that_never_speaks_vnc_times_out() {
     // SPICE waits for the client to speak first; so would we, forever.
-    let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (ours, _theirs) = vo_vnc::socket::pair().unwrap();
     let (tx, rx) = mpsc::channel();
     let _console = Console::start_with_timeout(ours, Duration::from_millis(200), move |ev| {
         let _ = tx.send(ev);

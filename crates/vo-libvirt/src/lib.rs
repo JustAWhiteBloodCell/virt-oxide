@@ -6,8 +6,8 @@
 //! worker thread. Nothing in this crate touches the UI.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
+use vo_vnc::socket::Socket;
 
 use vo_model::{Domain, PowerState};
 
@@ -41,17 +41,17 @@ pub type Result<T> = std::result::Result<T, HypervisorError>;
 /// A connection to a VM's display.
 #[derive(Debug)]
 pub enum Graphics {
-    Vnc(UnixStream),
+    Vnc(Socket),
     Spice(SpiceSockets),
 }
 
 /// One connection per SPICE channel. SPICE opens a socket for each.
 #[derive(Debug)]
 pub struct SpiceSockets {
-    pub main: UnixStream,
-    pub display: UnixStream,
-    pub inputs: UnixStream,
-    pub cursor: UnixStream,
+    pub main: Socket,
+    pub display: Socket,
+    pub inputs: Socket,
+    pub cursor: Socket,
     /// On this machine (libvirt's own sockets), rather than tunnelled.
     pub local: bool,
 }
@@ -434,7 +434,7 @@ impl SnapshotInfo {
 /// A screenshot taken by reading one full frame from the VM's VNC
 /// display, for drivers without `virDomainScreenshot` (bhyve). PPM, like
 /// QEMU's.
-pub fn screenshot_over_vnc(stream: UnixStream) -> Result<Screenshot> {
+pub fn screenshot_over_vnc(stream: Socket) -> Result<Screenshot> {
     let vnc = |e: vo_vnc::VncError| HypervisorError::Libvirt(format!("VNC: {e}"));
     // A guest that never draws must not hang the host's worker.
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
@@ -611,7 +611,7 @@ pub trait Hypervisor: Send {
     }
     /// The running VM's first serial console, as a byte stream: what the
     /// guest writes comes out, what's written goes to the guest.
-    fn open_serial(&self, _name: &str) -> Result<UnixStream> {
+    fn open_serial(&self, _name: &str) -> Result<Socket> {
         Err(unsupported("open serial consoles"))
     }
     /// The running VM's counters, for live usage graphs.
@@ -796,7 +796,7 @@ pub struct FakeHypervisor {
     consoles: Arc<Mutex<BTreeMap<String, vo_vnc::fake::InputLog>>>,
     /// Server ends of open consoles, closed when the VM stops (as QEMU's
     /// display goes away with it).
-    displays: Arc<Mutex<BTreeMap<String, Vec<UnixStream>>>>,
+    displays: Arc<Mutex<BTreeMap<String, Vec<Socket>>>>,
     /// Networks by name: definition, running, autostart.
     networks: BTreeMap<String, NetworkDef>,
     nics: Vec<HostNic>,
@@ -1146,13 +1146,13 @@ impl Hypervisor for FakeHypervisor {
         self.restart(name, "reset")
     }
 
-    fn open_serial(&self, name: &str) -> Result<UnixStream> {
+    fn open_serial(&self, name: &str) -> Result<Socket> {
         if !matches!(self.state(name)?, PowerState::Running | PowerState::Paused) {
             return Err(HypervisorError::NotRunning(name.to_owned()));
         }
         // A getty that echoes what's typed.
         let (ours, mut guest) =
-            UnixStream::pair().map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+            vo_vnc::socket::pair().map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
         let prompt = format!("\r\n{name} login: ");
         std::thread::spawn(move || {
             use std::io::{Read, Write};
@@ -1431,7 +1431,7 @@ impl Hypervisor for FakeHypervisor {
             }));
         }
         let (server, client) =
-            UnixStream::pair().map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+            vo_vnc::socket::pair().map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
         let desktop = vo_vnc::fake::FakeDesktop::new(name, 1024, 768);
         // One log per VM, shared by every console opened on it.
         let log = desktop.input_log();

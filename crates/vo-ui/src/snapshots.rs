@@ -748,7 +748,15 @@ impl SnapshotManager {
     }
 }
 
+/// Seconds east of UTC of the local time zone at `epoch` (UTC where
+/// there's no `localtime_r`).
+#[cfg(not(unix))]
+pub(crate) fn local_offset(_epoch: i64) -> i64 {
+    0
+}
+
 /// Seconds east of UTC of the local time zone at `epoch`.
+#[cfg(unix)]
 pub(crate) fn local_offset(epoch: i64) -> i64 {
     let t = epoch as libc::time_t;
     // SAFETY: localtime_r only writes the `tm` we hand it.

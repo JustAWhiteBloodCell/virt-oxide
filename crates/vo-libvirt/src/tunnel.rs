@@ -7,8 +7,8 @@
 //! over ssh's stdin and stdout.
 
 use std::io::{BufRead, BufReader};
-use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
+use vo_vnc::socket::Socket;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TunnelError {
@@ -174,18 +174,41 @@ pub fn open_tunnel_with(
     t: &SshTarget,
     address: &str,
     port: u16,
-) -> Result<UnixStream, TunnelError> {
+) -> Result<Socket, TunnelError> {
     let spawn = |e: std::io::Error| TunnelError::Spawn(e.to_string());
-    let (ours, theirs) = UnixStream::pair().map_err(spawn)?;
-    let stdin: std::os::fd::OwnedFd = theirs.try_clone().map_err(spawn)?.into();
-    let stdout: std::os::fd::OwnedFd = theirs.into();
-    let mut child = Command::new(program)
+    let (ours, theirs) = vo_vnc::socket::pair().map_err(spawn)?;
+    let mut command = Command::new(program);
+    command
         .args(tunnel_args(t, address, port))
-        .stdin(Stdio::from(stdin))
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(spawn)?;
+        .stderr(Stdio::piped());
+    // ssh reads and writes our socket's other end directly.
+    #[cfg(unix)]
+    let mut child = {
+        let stdin: std::os::fd::OwnedFd = theirs.try_clone().map_err(spawn)?.into();
+        let stdout: std::os::fd::OwnedFd = theirs.into();
+        command
+            .stdin(Stdio::from(stdin))
+            .stdout(Stdio::from(stdout))
+            .spawn()
+            .map_err(spawn)?
+    };
+    // A socket can't be a child's stdio here: copy between them.
+    #[cfg(not(unix))]
+    let mut child = {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(spawn)?;
+        let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err(TunnelError::Spawn("ssh has no stdio".into()));
+        };
+        let mut from = theirs.try_clone().map_err(spawn)?;
+        let mut to = theirs;
+        std::thread::spawn(move || std::io::copy(&mut from, &mut stdin));
+        std::thread::spawn(move || std::io::copy(&mut stdout, &mut to));
+        child
+    };
     let stderr = child.stderr.take();
     let host = t.host.clone();
     std::thread::Builder::new()
@@ -205,12 +228,12 @@ pub fn open_tunnel_with(
 /// Connects to a VNC server on this machine over TCP, for drivers that
 /// can't hand over the display socket (bhyve). The stream is relayed into a
 /// UNIX socket so consoles get the same kind of stream either way.
-pub fn open_tcp(address: &str, port: u16) -> Result<UnixStream, TunnelError> {
+pub fn open_tcp(address: &str, port: u16) -> Result<Socket, TunnelError> {
     let io = |e: std::io::Error| TunnelError::Spawn(e.to_string());
     let tcp = std::net::TcpStream::connect((address, port))
         .map_err(|e| TunnelError::Spawn(format!("{address}:{port}: {e}")))?;
     let _ = tcp.set_nodelay(true);
-    let (ours, theirs) = UnixStream::pair().map_err(io)?;
+    let (ours, theirs) = vo_vnc::socket::pair().map_err(io)?;
     let relay = |mut from: Box<dyn std::io::Read + Send>,
                  mut to: Box<dyn std::io::Write + Send>,
                  done: Box<dyn FnOnce() + Send>| {
@@ -246,6 +269,6 @@ pub fn open_tcp(address: &str, port: u16) -> Result<UnixStream, TunnelError> {
 }
 
 /// [`open_tunnel_with`] the system's `ssh`.
-pub fn open_tunnel(t: &SshTarget, address: &str, port: u16) -> Result<UnixStream, TunnelError> {
+pub fn open_tunnel(t: &SshTarget, address: &str, port: u16) -> Result<Socket, TunnelError> {
     open_tunnel_with("ssh", t, address, port)
 }

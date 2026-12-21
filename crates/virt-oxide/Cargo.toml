@@ -9,9 +9,12 @@ repository.workspace = true
 
 [dependencies]
 gpui.workspace = true
-gpui_platform = { workspace = true, features = ["x11", "wayland"] }
+gpui_platform.workspace = true
 vo-core.workspace = true
 vo-libvirt.workspace = true
 vo-ui.workspace = true
 env_logger.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { workspace = true, features = ["x11", "wayland"] }
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
