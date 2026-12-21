@@ -24,6 +24,7 @@ BuildRequires:  rust >= 1.100
 BuildRequires:  gcc
 BuildRequires:  clang-devel
 BuildRequires:  pkgconfig(libvirt)
+BuildRequires:  pkgconfig(alsa)
 BuildRequires:  pkgconfig(xkbcommon)
 BuildRequires:  pkgconfig(xkbcommon-x11)
 BuildRequires:  pkgconfig(xcb)

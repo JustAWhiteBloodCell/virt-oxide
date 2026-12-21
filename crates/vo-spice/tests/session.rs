@@ -214,10 +214,11 @@ fn a_silent_display_times_out() {
             display: a,
             inputs: c,
             cursor: None,
+            playback: None,
         },
         Options {
             handshake: Duration::from_millis(200),
-            local: true,
+            ..Options::default()
         },
         move |e| {
             let _ = tx.send(e);
@@ -457,4 +458,66 @@ fn a_moving_guest_cursor_updates_only_where_it_was_and_is() {
     assert_eq!(pixel(old, 11, 11), [0x60, 0x40, 0x20], "the cursor left");
     let new = u.tiles.iter().find(|t| (t.x, t.y) == (256, 128)).unwrap();
     assert_eq!(pixel(new, 301, 201), [255, 255, 255], "and arrived");
+}
+
+/// Will asked for sound: what the guest plays reaches the host, as it was
+/// sent, with the guest's volume.
+#[test]
+fn the_guests_sound_is_played_on_the_host() {
+    use vo_spice::playback::Sound;
+    let mut fake = FakeSpice::new(16, 16);
+    // A 440 Hz tone, a fifth of a second, both channels.
+    let tone: Vec<i16> = (0..9600)
+        .flat_map(|i| {
+            let v = ((i as f32 * 440. * std::f32::consts::TAU / 48_000.).sin() * 8000.) as i16;
+            [v, v]
+        })
+        .collect();
+    fake.sound = Some(tone.clone());
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let h = heard.clone();
+    let (tx, rx) = mpsc::channel();
+    let _s = Session::start(
+        fake.serve(),
+        Options {
+            sound: Some(std::sync::Arc::new(move |s| h.lock().unwrap().push(s))),
+            ..Options::default()
+        },
+        move |e| {
+            let _ = tx.send(e);
+        },
+    );
+    let end = Instant::now() + WAIT;
+    while !heard.lock().unwrap().contains(&Sound::Stop) {
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+        assert!(Instant::now() < end, "the sound never ended");
+    }
+    let heard = heard.lock().unwrap();
+    assert_eq!(heard[0], Sound::Linked);
+    assert_eq!(heard[1], Sound::Volume(0.49999237));
+    assert_eq!(
+        heard[2],
+        Sound::Start {
+            rate: 48_000,
+            channels: 2
+        }
+    );
+    let played: Vec<i16> = heard
+        .iter()
+        .filter_map(|s| match s {
+            Sound::Samples(p) => Some(p.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(played, tone);
+}
+
+#[test]
+fn without_a_speaker_the_sound_is_not_fetched() {
+    let mut fake = FakeSpice::new(16, 16);
+    fake.sound = Some(vec![1; 960]);
+    let (s, rx) = start(fake);
+    // The session works as ever; nothing links the playback channel.
+    settled(&s, &rx);
 }

@@ -208,6 +208,58 @@ fn a_new_vms_spice_console_shows_the_guest() {
     assert!(console.sends_scancodes());
 }
 
+/// A new VM's sound card plays through SPICE: libvirt hands over a
+/// playback channel and QEMU takes it, alongside a working console.
+#[test]
+fn a_new_vms_sound_reaches_the_console() {
+    let mut hv = real_or_skip!();
+    let caps = caps(&hv);
+    let mut vm = NewVm::new(&OsDb::builtin().profile("fedora41").unwrap(), &caps, &[]);
+    vm.name = "vo-real-sound".into();
+    vm.firmware = Firmware::Bios;
+    vm.memory_mib = 256;
+    vm.vcpus = 1;
+    vm.disk_gib = 0;
+    vm.network = None;
+    let xml = vm.to_xml();
+    assert!(vo_libvirt::has_sound_card(&xml), "new VMs get a sound card");
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(&xml).expect("defines");
+    c.0.start("vo-real-sound").expect("starts");
+    let vo_core::console::Graphics::Spice(sockets) =
+        c.0.open_graphics("vo-real-sound").expect("console opens")
+    else {
+        panic!("a new VM has a SPICE display");
+    };
+    assert!(
+        sockets.playback.is_some(),
+        "a playback channel is handed over"
+    );
+    let (sound_tx, sound_rx) = mpsc::channel();
+    let sink: vo_spice::playback::SoundSink = std::sync::Arc::new(move |s| {
+        let _ = sound_tx.send(s);
+    });
+    let (tx, rx) = mpsc::channel();
+    let _console =
+        Console::start_spice_with_sound(sockets, Duration::from_secs(30), Some(sink), move |e| {
+            let _ = tx.send(e);
+        });
+    assert_eq!(
+        sound_rx.recv_timeout(Duration::from_secs(60)),
+        Ok(vo_spice::playback::Sound::Linked),
+        "QEMU takes the playback channel"
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(ConsoleEvent::Frame) => break,
+            Ok(ConsoleEvent::Closed(e)) => panic!("console closed: {e:?}"),
+            Ok(_) => {}
+            Err(_) => panic!("no picture with sound linked"),
+        }
+    }
+}
+
 /// Removes a pool the test made, however the test ends.
 struct PoolCleanup(String);
 

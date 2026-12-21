@@ -133,12 +133,33 @@ pub struct Console {
     spice: Option<vo_spice::Session>,
 }
 
+/// Plays a guest's sound on the host's default output device.
+pub fn speaker() -> vo_spice::playback::SoundSink {
+    use vo_audio::Command;
+    use vo_spice::playback::Sound;
+    let out = vo_audio::Speaker::new();
+    Arc::new(move |s| {
+        out.send(match s {
+            Sound::Linked => return,
+            Sound::Start { rate, channels } => Command::Start { rate, channels },
+            Sound::Samples(pcm) => Command::Samples(pcm),
+            Sound::Stop => Command::Stop,
+            Sound::Volume(v) => Command::Volume(v),
+            Sound::Mute(m) => Command::Mute(m),
+        })
+    })
+}
+
 impl Console {
     /// Starts a console on whatever kind of display the VM has.
     pub fn open(graphics: Graphics, emit: impl Fn(ConsoleEvent) + Send + Sync + 'static) -> Self {
         match graphics {
             Graphics::Vnc(stream) => Self::start(stream, emit),
-            Graphics::Spice(s) => Self::start_spice(s, HANDSHAKE_TIMEOUT, emit),
+            Graphics::Spice(s) => {
+                // The guest's sound plays on the host, as in VMware.
+                let sound = s.playback.is_some().then(speaker);
+                Self::start_spice_with_sound(s, HANDSHAKE_TIMEOUT, sound, emit)
+            }
         }
     }
 
@@ -148,15 +169,27 @@ impl Console {
         handshake: Duration,
         emit: impl Fn(ConsoleEvent) + Send + Sync + 'static,
     ) -> Self {
+        Self::start_spice_with_sound(s, handshake, None, emit)
+    }
+
+    /// A SPICE console whose guest's sound goes to `sound`.
+    pub fn start_spice_with_sound(
+        s: SpiceSockets,
+        handshake: Duration,
+        sound: Option<vo_spice::playback::SoundSink>,
+        emit: impl Fn(ConsoleEvent) + Send + Sync + 'static,
+    ) -> Self {
         let sockets = vo_spice::Sockets {
             main: s.main,
             display: s.display,
             inputs: s.inputs,
             cursor: Some(s.cursor),
+            playback: s.playback,
         };
         let options = vo_spice::Options {
             handshake,
             local: s.local,
+            sound,
         };
         let session = vo_spice::Session::start(sockets, options, move |ev| {
             emit(match ev {

@@ -415,3 +415,16 @@ fn a_vm_picks_vnc_then_spice_and_refuses_the_rest() {
         "gl has no display the console can show (it has egl-headless)"
     );
 }
+
+#[test]
+fn a_vm_with_a_sound_card_has_sound_to_play() {
+    use vo_libvirt::has_sound_card;
+    assert!(has_sound_card("<devices><sound model='ich9'/></devices>"));
+    assert!(has_sound_card(
+        "<devices><sound model=\"ich9\">\n<codec type=\"micro\"/></sound></devices>"
+    ));
+    assert!(!has_sound_card("<devices><sound model='none'/></devices>"));
+    assert!(!has_sound_card(
+        "<devices><graphics type='spice'/></devices>"
+    ));
+}

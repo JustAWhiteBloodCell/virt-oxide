@@ -20,7 +20,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libvirt-dev pkg-config clang \
+            libvirt-dev libasound2-dev pkg-config clang \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libvulkan-dev mesa-vulkan-drivers libfontconfig-dev
       - name: Rust toolchain (from rust-toolchain.toml)
@@ -52,7 +52,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libvirt-dev pkg-config clang \
+            libvirt-dev libasound2-dev pkg-config clang \
             libvirt-daemon-system qemu-system-x86 qemu-system-modules-spice qemu-utils ovmf \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libvulkan-dev libfontconfig-dev
@@ -107,7 +107,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libvirt-dev pkg-config clang file \
+            libvirt-dev libasound2-dev pkg-config clang file \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libvulkan-dev libfontconfig-dev
       - name: Rust toolchain (from rust-toolchain.toml)

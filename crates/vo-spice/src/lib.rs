@@ -13,6 +13,7 @@ pub mod cursor;
 pub mod display;
 pub mod fake;
 pub mod keymap;
+pub mod playback;
 pub mod surface;
 mod wire;
 
@@ -72,6 +73,8 @@ pub struct Sockets {
     pub display: Socket,
     pub inputs: Socket,
     pub cursor: Option<Socket>,
+    /// The guest's sound, played through [`Options::sound`].
+    pub playback: Option<Socket>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,13 +159,25 @@ impl Shared {
 }
 
 /// Options for [`Session::start`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 pub struct Options {
     /// How long the server gets to answer the handshake.
     pub handshake: Duration,
     /// Ask for uncompressed images: right for a local socket, wasteful
     /// over a network.
     pub local: bool,
+    /// Where the guest's sound goes; without one it isn't fetched.
+    pub sound: Option<playback::SoundSink>,
+}
+
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Options")
+            .field("handshake", &self.handshake)
+            .field("local", &self.local)
+            .field("sound", &self.sound.is_some())
+            .finish()
+    }
 }
 
 impl Default for Options {
@@ -170,6 +185,7 @@ impl Default for Options {
         Self {
             handshake: Duration::from_secs(10),
             local: true,
+            sound: None,
         }
     }
 }
@@ -187,6 +203,7 @@ impl Session {
     ) -> Self {
         let mut all = vec![&sockets.main, &sockets.display, &sockets.inputs];
         all.extend(sockets.cursor.as_ref());
+        all.extend(sockets.playback.as_ref());
         let clones = all.iter().filter_map(|s| s.try_clone().ok()).collect();
         let shared = Arc::new(Shared {
             display: Mutex::new(Display::new()),
@@ -412,6 +429,7 @@ fn run_main(sockets: Sockets, options: Options, shared: &Arc<Shared>) -> Result<
         display,
         inputs,
         cursor,
+        playback,
     } = sockets;
     // Best effort: macOS refuses socket options once the peer has closed.
     let _ = main.set_read_timeout(Some(options.handshake));
@@ -464,6 +482,15 @@ fn run_main(sockets: Sockets, options: Options, shared: &Arc<Shared>) -> Result<
             .name("vo-spice-cursor".into())
             .spawn(move || {
                 let _ = run_cursor(c, session, &s);
+            })
+            .expect("spawn SPICE thread");
+    }
+    if let (Some(p), Some(sink)) = (playback, options.sound.clone()) {
+        // Nor is sound failing (a VM without a sound card has no channel).
+        thread::Builder::new()
+            .name("vo-spice-playback".into())
+            .spawn(move || {
+                let _ = playback::run(p, session, &sink);
             })
             .expect("spawn SPICE thread");
     }

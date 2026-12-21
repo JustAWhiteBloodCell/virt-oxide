@@ -52,8 +52,19 @@ pub struct SpiceSockets {
     pub display: Socket,
     pub inputs: Socket,
     pub cursor: Socket,
+    /// The guest's sound, when the VM has a sound card.
+    pub playback: Option<Socket>,
     /// On this machine (libvirt's own sockets), rather than tunnelled.
     pub local: bool,
+}
+
+/// Whether a domain's XML gives it a sound card, so its SPICE display
+/// has a playback channel to open.
+pub fn has_sound_card(xml: &str) -> bool {
+    xml.split("<sound").skip(1).any(|rest| {
+        let tag = rest.split('>').next().unwrap_or("");
+        tag.starts_with([' ', '/']) && !tag.contains("'none'") && !tag.contains("\"none\"")
+    })
 }
 
 /// One row of the library: enough to draw it without fetching XML.
@@ -1451,6 +1462,7 @@ impl Hypervisor for FakeHypervisor {
                 display: s.display,
                 inputs: s.inputs,
                 cursor: s.cursor.expect("the fake serves a cursor channel"),
+                playback: s.playback,
                 local: true,
             }));
         }

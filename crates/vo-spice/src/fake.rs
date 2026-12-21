@@ -7,8 +7,8 @@ use std::thread;
 use vo_vnc::socket::Socket;
 
 use shakenfist_spice_protocol::constants::{
-    SpiceError, bitmap_fmt, capabilities, cursor_server, cursor_type, display_server,
-    inputs_client, main_client, main_server,
+    SpiceError, audio_data_mode, audio_fmt, bitmap_fmt, capabilities, cursor_server, cursor_type,
+    display_server, inputs_client, main_client, main_server, playback_server,
 };
 use shakenfist_spice_protocol::link::{SpiceLinkReply, generate_ticket_keypair};
 use shakenfist_spice_protocol::messages::MainInit;
@@ -19,7 +19,8 @@ use shakenfist_spice_protocol::messages::{
     ImagePayload, Rect, SpiceImage, SurfaceCreate,
 };
 use shakenfist_spice_protocol::messages::{
-    CursorHeader, CursorInit, CursorInitHead, CursorMove, SpiceCursor,
+    CursorHeader, CursorInit, CursorInitHead, CursorMove, PlaybackMode, PlaybackStart,
+    PlaybackVolume, SpiceCursor,
 };
 
 use crate::Sockets;
@@ -78,6 +79,8 @@ pub struct FakeSpice {
     log: Arc<Mutex<Vec<Input>>>,
     /// A 4x4 white guest cursor and where it starts, then where it moves.
     cursor: Option<((i16, i16), Moves)>,
+    /// Stereo 48 kHz samples the guest plays once linked, at half volume.
+    pub sound: Option<Vec<i16>>,
 }
 
 impl FakeSpice {
@@ -92,6 +95,7 @@ impl FakeSpice {
             agent_connects_later: false,
             log: Arc::default(),
             cursor: None,
+            sound: None,
         }
     }
 
@@ -114,6 +118,7 @@ impl FakeSpice {
         let (disp_c, disp_s) = pair();
         let (in_c, in_s) = pair();
         let (cur_c, cur_s) = pair();
+        let (play_c, play_s) = pair();
         let log = self.log.clone();
         let modes = self.mouse_modes;
         let agent = self.agent.then(|| self.guest_clipboard.clone());
@@ -142,11 +147,24 @@ impl FakeSpice {
             let mut s = &cur_s;
             while matches!(s.read(&mut sink), Ok(n) if n > 0) {}
         });
+        let sound = self.sound;
+        thread::spawn(move || {
+            if accept(&play_s).is_err() {
+                return;
+            }
+            if let Some(pcm) = sound {
+                let _ = serve_playback(&play_s, &pcm);
+            }
+            let mut sink = [0u8; 64];
+            let mut s = &play_s;
+            while matches!(s.read(&mut sink), Ok(n) if n > 0) {}
+        });
         Sockets {
             main: main_c,
             display: disp_c,
             inputs: in_c,
             cursor: Some(cur_c),
+            playback: Some(play_c),
         }
     }
 }
@@ -182,6 +200,40 @@ fn serve_cursor(s: &Socket, x: i16, y: i16, moves: &Moves) -> std::io::Result<()
         send(s, cursor_server::MOVE, &body)?;
     }
     Ok(())
+}
+
+fn serve_playback(s: &Socket, pcm: &[i16]) -> std::io::Result<()> {
+    let mut body = Vec::new();
+    PlaybackMode {
+        time: 0,
+        mode: audio_data_mode::RAW,
+    }
+    .write(&mut body);
+    send(s, playback_server::MODE, &body)?;
+    body.clear();
+    PlaybackVolume {
+        volumes: vec![u16::MAX / 2, u16::MAX / 2],
+    }
+    .write(&mut body);
+    send(s, playback_server::VOLUME, &body)?;
+    body.clear();
+    PlaybackStart {
+        channels: 2,
+        format: audio_fmt::S16,
+        frequency: 48_000,
+        time: 0,
+    }
+    .write(&mut body);
+    send(s, playback_server::START, &body)?;
+    // QEMU sends 10 ms of sound a packet.
+    for chunk in pcm.chunks(960) {
+        let mut body = 0u32.to_le_bytes().to_vec();
+        for v in chunk {
+            body.extend_from_slice(&v.to_le_bytes());
+        }
+        send(s, playback_server::DATA, &body)?;
+    }
+    send(s, playback_server::STOP, &[])
 }
 
 fn key() -> &'static Vec<u8> {

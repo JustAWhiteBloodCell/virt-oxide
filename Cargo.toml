@@ -19,6 +19,7 @@ vo-snap = { path = "crates/vo-snap" }
 vo-ui = { path = "crates/vo-ui" }
 vo-vnc = { path = "crates/vo-vnc" }
 vo-spice = { path = "crates/vo-spice" }
+vo-audio = { path = "crates/vo-audio" }
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 gpui_renderer_wgpu = "=0.3.0"

@@ -18,6 +18,7 @@ vo-libvirt = { workspace = true, default-features = false }
 thiserror.workspace = true
 vo-vnc.workspace = true
 vo-spice.workspace = true
+vo-audio.workspace = true
 xmltree.workspace = true
 image.workspace = true
 regex.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "vo-audio"
+description = "Plays a VM's sound on the host for virt-oxide's console"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+cpal = "0.18"
+log = "0.4"

@@ -98,7 +98,7 @@ instead.
 ### Debian, Ubuntu and others (from source)
 
 ```sh
-sudo apt install libvirt-dev pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev \
+sudo apt install libvirt-dev libasound2-dev pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev \
   libwayland-dev libvulkan-dev mesa-vulkan-drivers libfontconfig-dev
 git clone https://github.com/justawhitebloodcell/virt-oxide
 cd virt-oxide

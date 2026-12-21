@@ -528,6 +528,8 @@ impl Hypervisor for LibvirtHypervisor {
                 });
             }
         };
+        // Sound has a channel of its own, there when the VM has a sound card.
+        let sound = crate::has_sound_card(&live);
         // File descriptors can't cross ssh: tunnel to the port QEMU
         // picked (it's in the live XML) instead, one tunnel per socket.
         if let Some(ssh) = SshTarget::from_uri(&self.uri) {
@@ -541,6 +543,7 @@ impl Hypervisor for LibvirtHypervisor {
                     display: open()?,
                     inputs: open()?,
                     cursor: open()?,
+                    playback: sound.then(open).transpose()?,
                     local: false,
                 })
             });
@@ -572,6 +575,7 @@ impl Hypervisor for LibvirtHypervisor {
                 display: open()?,
                 inputs: open()?,
                 cursor: open()?,
+                playback: sound.then(open).transpose()?,
                 local: true,
             })
         })

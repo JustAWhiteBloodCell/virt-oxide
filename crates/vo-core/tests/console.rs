@@ -268,6 +268,7 @@ fn a_spice_console_shares_the_clipboard_both_ways() {
         display: s.display,
         inputs: s.inputs,
         cursor: s.cursor.expect("cursor channel"),
+        playback: s.playback,
         local: true,
     };
     let (tx, rx) = mpsc::channel();
