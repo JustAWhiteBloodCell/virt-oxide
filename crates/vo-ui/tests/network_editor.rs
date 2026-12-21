@@ -356,3 +356,17 @@ fn the_running_box_starts_and_stops_networks(cx: &mut TestAppContext) {
     assert!(by("default").stop);
     assert!(by("isolated").start);
 }
+
+/// FreeBSD has no macvtap: a bhyve host's editor doesn't offer it.
+#[gpui::test]
+fn bhyve_hosts_offer_no_macvtap(cx: &mut TestAppContext) {
+    let (view, cx, _) = editor(cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("net-mode-macvtap").is_some(), "QEMU has it");
+    view.update(cx, |e, cx| {
+        e.set_driver(vo_core::connection::Driver::Bhyve, cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("net-mode-macvtap").is_none());
+    assert!(cx.debug_bounds("net-mode-bridged").is_some());
+}

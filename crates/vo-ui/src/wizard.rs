@@ -4,6 +4,7 @@
 //! emits its definition and the disk images to create.
 
 use std::sync::Arc;
+use vo_core::connection::Driver;
 
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FontWeight, PathPromptOptions, SharedString,
@@ -1335,6 +1336,7 @@ impl NewVmWizard {
 
     fn network_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        let driver = self.hosts[self.host].caps.driver;
         let kind = |n: &Option<NetSource>| match n {
             Some(NetSource::Network(n)) if n == "default" => "nat",
             Some(NetSource::Network(_)) => "network",
@@ -1371,8 +1373,11 @@ impl NewVmWizard {
             (
                 "bridge",
                 "Bridged",
-                "On the host's LAN through a bridge such as br0.",
-                Some(NetSource::Bridge("br0".into())),
+                match driver {
+                    Driver::Qemu => "On the host's LAN through a bridge such as br0.",
+                    Driver::Bhyve => "On the host's LAN through a bridge such as bridge0.",
+                },
+                Some(NetSource::Bridge(driver.example_bridge().into())),
             ),
             (
                 "direct",
@@ -1388,6 +1393,7 @@ impl NewVmWizard {
             ),
             ("none", "None", "No network adapter.", None),
         ]);
+        choices.retain(|c| c.0 != "direct" || driver.has_macvtap());
         let mut radios = div().flex().flex_col().gap(px(2.));
         for (slug, label, hint, source) in choices {
             let id = format!("wizard-net-{slug}");
@@ -1442,11 +1448,7 @@ impl NewVmWizard {
             }
             _ => None,
         };
-        let models = [
-            ("virtio", "VirtIO"),
-            ("e1000e", "e1000e"),
-            ("rtl8139", "RTL8139"),
-        ];
+        let models = driver.nic_models();
         div()
             .flex()
             .flex_col()
@@ -1461,7 +1463,7 @@ impl NewVmWizard {
                         .items_center()
                         .gap(px(6.))
                         .child(self.label("Adapter"))
-                        .children(models.map(|(m, label)| {
+                        .children(models.iter().map(|&(m, label)| {
                             let on = self.vm.nic_model == m;
                             self.chip(format!("wizard-nic-{m}"), label.into(), on)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

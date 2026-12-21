@@ -453,3 +453,23 @@ fn help_explains_the_page_that_is_open(cx: &mut TestAppContext) {
     click(cx, "settings-help");
     assert!(cx.debug_bounds("settings-help-panel").is_none());
 }
+
+/// On bhyve an adapter can't be macvtap, its models are virtio and e1000,
+/// and a bridge is called bridge0.
+#[gpui::test]
+fn bhyve_adapters_offer_what_bhyve_has(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(fixtures::bhyve_vm(), fixtures::bhyve_caps(), cx)
+    });
+    cx.run_until_parked();
+    click(cx, "add-network");
+    assert!(cx.debug_bounds("net-direct").is_none());
+    assert!(cx.debug_bounds("nic-model-e1000e").is_none());
+    assert!(cx.debug_bounds("nic-model-rtl8139").is_none());
+    click(cx, "nic-model-e1000");
+    click(cx, "net-bridge");
+    let nic = saved(&view, cx).interfaces()[0].clone();
+    assert_eq!(nic.source, NetSource::Bridge("bridge0".into()));
+    assert_eq!(nic.model.as_deref(), Some("e1000"));
+}

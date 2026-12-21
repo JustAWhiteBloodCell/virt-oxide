@@ -1108,7 +1108,8 @@ impl SettingsDialog {
             .first()
             .cloned()
             .unwrap_or_else(|| "isolated".into());
-        let choices: [(&'static str, &'static str, &'static str, NetSource); 5] = [
+        let driver = self.caps.driver;
+        let mut choices: Vec<(&'static str, &'static str, &'static str, NetSource)> = vec![
             (
                 "nat",
                 "NAT",
@@ -1119,7 +1120,7 @@ impl SettingsDialog {
                 "bridge",
                 "Bridged",
                 "appear on the host's LAN through a bridge",
-                NetSource::Bridge("br0".into()),
+                NetSource::Bridge(driver.example_bridge().into()),
             ),
             (
                 "network",
@@ -1140,6 +1141,7 @@ impl SettingsDialog {
                 NetSource::User,
             ),
         ];
+        choices.retain(|c| c.0 != "direct" || driver.has_macvtap());
         let mut radios = div().flex().flex_col().gap(px(2.));
         for (slug, label, hint, source) in choices {
             let id = format!("net-{slug}");
@@ -1232,11 +1234,11 @@ impl SettingsDialog {
             );
             self.field("nic-name", label, input)
         });
-        let models = vec![
-            (Some("virtio".to_owned()), "VirtIO"),
-            (Some("e1000e".to_owned()), "e1000e"),
-            (Some("rtl8139".to_owned()), "RTL8139"),
-        ];
+        let models: Vec<_> = driver
+            .nic_models()
+            .iter()
+            .map(|&(m, l)| (Some(m.to_owned()), l))
+            .collect();
         let connected = nic.link_up;
         let nic3 = nic.clone();
         let changed = self.edited.interfaces() != self.domain.interfaces();

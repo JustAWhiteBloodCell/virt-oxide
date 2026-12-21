@@ -52,6 +52,33 @@ impl Driver {
         self == Self::Qemu
     }
 
+    /// macvtap (`<interface type='direct'>`, `<forward mode='bridge'>` on a
+    /// NIC): Linux only. libvirt's bhyve driver refuses it.
+    pub fn has_macvtap(self) -> bool {
+        self == Self::Qemu
+    }
+
+    /// The NIC models the hypervisor emulates, with their labels.
+    pub fn nic_models(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Qemu => &[
+                ("virtio", "VirtIO"),
+                ("e1000e", "e1000e"),
+                ("rtl8139", "RTL8139"),
+            ],
+            Self::Bhyve => &[("virtio", "VirtIO"), ("e1000", "e1000")],
+        }
+    }
+
+    /// What a host bridge is usually called: `br0` on Linux, `bridge0` on
+    /// FreeBSD.
+    pub fn example_bridge(self) -> &'static str {
+        match self {
+            Self::Qemu => "br0",
+            Self::Bhyve => "bridge0",
+        }
+    }
+
     /// The driver a libvirt URI names; `None` for others (`test:///`).
     pub fn from_uri(uri: &str) -> Option<Self> {
         let scheme = uri.split("://").next()?;

@@ -812,3 +812,25 @@ fn wizard_help() {
     });
     assert_snapshot!("wizard_help", image);
 }
+
+/// A bhyve host's network step has no macvtap and bhyve's adapters.
+#[gpui::test]
+fn the_network_step_on_bhyve(cx: &mut TestAppContext) {
+    let bhyve = WizardHost {
+        index: 0,
+        label: "freebsd (bhyve+ssh://freebsd/system)".into(),
+        local: false,
+        caps: fixtures::bhyve_caps(),
+        resources: fixtures::local_resources(),
+        vm_names: vec![],
+    };
+    let (_view, cx, _) = wizard_with(cx, vec![bhyve]);
+    click(cx, "install-later");
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    assert!(cx.debug_bounds("wizard-net-direct").is_none());
+    assert!(cx.debug_bounds("wizard-nic-e1000e").is_none());
+    assert!(cx.debug_bounds("wizard-nic-e1000").is_some());
+    click(cx, "wizard-net-bridge");
+}

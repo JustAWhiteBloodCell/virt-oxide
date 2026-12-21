@@ -1161,7 +1161,12 @@ impl MainWindow {
             return;
         };
         let label = host_label(&self.hosts[host]);
-        let editor = cx.new(|cx| NetworkEditor::new(&label, window, cx));
+        let driver = self.driver(host);
+        let editor = cx.new(|cx| {
+            let mut e = NetworkEditor::new(&label, window, cx);
+            e.set_driver(driver, cx);
+            e
+        });
         let sub = cx.subscribe(&editor, move |this, _, ev: &NetworkEditorEvent, cx| {
             match ev {
                 NetworkEditorEvent::Apply {

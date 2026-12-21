@@ -168,3 +168,16 @@ fn driver_from_uri() {
     assert!(Driver::Qemu.can_pause() && Driver::Qemu.has_snapshots());
     assert!(!Driver::Bhyve.can_pause() && !Driver::Bhyve.has_snapshots());
 }
+
+/// FreeBSD has no macvtap, and bhyve emulates only virtio-net and e1000;
+/// its bridges are `bridgeN`, not Linux's `br0`.
+#[test]
+fn what_each_driver_can_network() {
+    assert!(Driver::Qemu.has_macvtap());
+    assert!(!Driver::Bhyve.has_macvtap());
+    let models = |d: Driver| d.nic_models().iter().map(|(m, _)| *m).collect::<Vec<_>>();
+    assert_eq!(models(Driver::Qemu), ["virtio", "e1000e", "rtl8139"]);
+    assert_eq!(models(Driver::Bhyve), ["virtio", "e1000"]);
+    assert_eq!(Driver::Qemu.example_bridge(), "br0");
+    assert_eq!(Driver::Bhyve.example_bridge(), "bridge0");
+}

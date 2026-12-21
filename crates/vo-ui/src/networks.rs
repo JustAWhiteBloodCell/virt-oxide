@@ -6,6 +6,7 @@
 //! running network has to restart for a change, the dialog says so first.
 
 use std::net::Ipv4Addr;
+use vo_core::connection::Driver;
 
 use gpui::{
     ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
@@ -82,6 +83,8 @@ pub struct NetworkEditor {
     removed: Vec<String>,
     removed_running: Vec<String>,
     nics: Vec<HostNic>,
+    /// The host's hypervisor: bhyve hosts have no macvtap.
+    driver: Driver,
     selected: Option<usize>,
     loaded: bool,
     busy: bool,
@@ -140,6 +143,7 @@ impl NetworkEditor {
             removed: Vec::new(),
             removed_running: Vec::new(),
             nics: Vec::new(),
+            driver: Driver::Qemu,
             selected: None,
             loaded: false,
             busy: false,
@@ -154,6 +158,12 @@ impl NetworkEditor {
             syncing: false,
             _subs: subs,
         }
+    }
+
+    /// The host's hypervisor, which decides the modes on offer.
+    pub fn set_driver(&mut self, driver: Driver, cx: &mut Context<Self>) {
+        self.driver = driver;
+        cx.notify();
     }
 
     /// The host's networks and NICs. Throws away unsaved edits, keeping the
@@ -906,14 +916,16 @@ impl NetworkEditor {
                     .then(|| self.nic_chips(&mode, cx))
                     .flatten(),
             )
-            .child(self.mode_option(
-                ModeChoice::Macvtap,
-                "net-mode-macvtap",
-                "Macvtap",
-                "Straight onto a network card; the host can't reach them",
-                current,
-                cx,
-            ))
+            .when(self.driver.has_macvtap() || current == Some(ModeChoice::Macvtap), |d| {
+                d.child(self.mode_option(
+                    ModeChoice::Macvtap,
+                    "net-mode-macvtap",
+                    "Macvtap",
+                    "Straight onto a network card; the host can't reach them",
+                    current,
+                    cx,
+                ))
+            })
             .children(
                 matches!(mode, NetworkMode::Macvtap(_))
                     .then(|| self.nic_chips(&mode, cx))
