@@ -13,6 +13,7 @@ use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+pub mod damage;
 pub mod fake;
 pub mod keysym;
 pub mod socket;

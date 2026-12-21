@@ -16,7 +16,8 @@ use gpui::{
     Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Point, RenderImage, ScrollEvent, Window, canvas, div, point, prelude::*, px, size,
 };
-use vo_core::console::{Console, ConsoleEvent, Frame, Graphics};
+use vo_core::console::{Console, ConsoleEvent, Graphics};
+use vo_vnc::damage::Tile;
 use vo_vnc::keysym;
 
 use crate::theme::Theme;
@@ -41,9 +42,13 @@ pub struct ConsoleView {
     name: String,
     /// Guest screen size, once connected.
     guest: Option<(u16, u16)>,
-    image: Option<Arc<RenderImage>>,
-    /// Frames replaced since the last paint, to free from the GPU atlas.
+    /// The guest's screen as it is drawn: its size, and its tiles by
+    /// position. Only tiles that change are replaced and uploaded again.
+    picture: Option<Picture>,
+    /// Tiles replaced since the last paint, to free from the GPU atlas.
     stale: Vec<Arc<RenderImage>>,
+    /// Tiles turned into images so far (each is a GPU upload).
+    uploaded: usize,
     /// Where the last frame was painted, for mapping the pointer.
     painted: Rc<Cell<Bounds<Pixels>>>,
     grabbed: bool,
@@ -85,8 +90,9 @@ impl ConsoleView {
             console,
             name: name.to_owned(),
             guest: None,
-            image: None,
+            picture: None,
             stale: Vec::new(),
+            uploaded: 0,
             painted: Rc::new(Cell::new(Bounds::default())),
             grabbed: false,
             buttons: 0,
@@ -140,7 +146,13 @@ impl ConsoleView {
 
     /// Whether a picture of the guest is waiting to be drawn or drawn.
     pub fn has_picture(&self) -> bool {
-        self.image.is_some() || self.console.has_frame()
+        self.picture.is_some() || self.console.has_frame()
+    }
+
+    /// How many tiles of the guest's screen have been uploaded so far.
+    /// A small change in the guest uploads only the tiles it touched.
+    pub fn tiles_uploaded(&self) -> usize {
+        self.uploaded
     }
 
     fn apply(&mut self, ev: ConsoleEvent, cx: &mut Context<Self>) {
@@ -375,12 +387,34 @@ impl ConsoleView {
         Some((x, y))
     }
 
-    /// Swaps in the newest frame from the session, if any.
-    fn take_frame(&mut self) {
-        if let Some(frame) = self.console.take_frame() {
-            // The guest can change resolution; pointer mapping follows.
-            self.guest = Some((frame.width, frame.height));
-            if let Some(old) = self.image.replace(Arc::new(frame_image(frame))) {
+    /// Takes in what changed on the guest's screen, if anything.
+    fn take_update(&mut self) {
+        let Some(update) = self.console.take_update() else {
+            return;
+        };
+        // The guest can change resolution; pointer mapping follows.
+        self.guest = Some((update.width, update.height));
+        let size = (u32::from(update.width), u32::from(update.height));
+        let picture = self.picture.get_or_insert_with(|| Picture {
+            size,
+            tiles: HashMap::new(),
+        });
+        if picture.size != size {
+            picture.size = size;
+            self.stale
+                .extend(picture.tiles.drain().map(|(_, (_, image))| image));
+        }
+        for tile in update.tiles {
+            let at = (tile.x, tile.y);
+            let (x, y) = (i64::from(tile.x), i64::from(tile.y));
+            let (w, h) = (i64::from(tile.w), i64::from(tile.h));
+            let place = Place {
+                area: (x, y, w, h),
+                image: (x - 1, y - 1, w + 2, h + 2),
+            };
+            let image = Arc::new(tile_image(tile));
+            self.uploaded += 1;
+            if let Some((_, old)) = picture.tiles.insert(at, (place, image)) {
                 self.stale.push(old);
             }
         }
@@ -438,10 +472,25 @@ fn button_bit(b: MouseButton) -> u8 {
     }
 }
 
-fn frame_image(f: Frame) -> RenderImage {
+/// The guest's screen as drawn: its size and its tiles, each with its
+/// place on the screen.
+struct Picture {
+    size: (u32, u32),
+    tiles: HashMap<(u32, u32), (Place, Arc<RenderImage>)>,
+}
+
+/// Where a tile goes, in guest pixels (x, y, width, height): the area it
+/// covers, and the slightly larger area its image holds.
+#[derive(Clone, Copy)]
+struct Place {
+    area: (i64, i64, i64, i64),
+    image: (i64, i64, i64, i64),
+}
+
+fn tile_image(t: Tile) -> RenderImage {
     // The session keeps BGRA, which is what GPUI uploads as-is.
-    let buf = image::RgbaImage::from_raw(f.width as u32, f.height as u32, f.bgra)
-        .expect("frame size matches its pixels");
+    let buf =
+        image::RgbaImage::from_raw(t.w + 2, t.h + 2, t.bgra).expect("tile size matches its pixels");
     RenderImage::new(vec![image::Frame::new(buf)])
 }
 
@@ -466,13 +515,16 @@ impl Render for ConsoleView {
             // Focus went elsewhere (a dialog, a click in the Library).
             self.release(cx);
         }
-        self.take_frame();
+        self.take_update();
         self.fit_guest(cx);
         for old in self.stale.drain(..) {
             let _ = window.drop_image(old);
         }
         let t = &self.theme;
-        let image = self.image.clone();
+        let picture = self.picture.as_ref().map(|p| {
+            let tiles: Vec<_> = p.tiles.values().cloned().collect();
+            (p.size, tiles)
+        });
         let painted = self.painted.clone();
         let area = self.area.clone();
         let me = cx.entity().downgrade();
@@ -501,8 +553,8 @@ impl Render for ConsoleView {
             // the guest must not hand the keyboard back.
             .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
             .on_scroll(cx.listener(Self::scroll))
-            .map(|d| match image {
-                Some(image) => d.child(
+            .map(|d| match picture {
+                Some((size, tiles)) => d.child(
                     canvas(
                         move |bounds, window, app| {
                             let scale = window.scale_factor();
@@ -517,20 +569,36 @@ impl Render for ConsoleView {
                                     let _ = me.update(cx, |v, cx| v.fit_guest(cx));
                                 });
                             }
-                            let s = image.size(0);
-                            let fitted = fit(bounds, s.width.0 as u16, s.height.0 as u16);
+                            let fitted = fit(bounds, size.0 as u16, size.1 as u16);
                             painted.set(fitted);
-                            (image, fitted)
+                            (tiles, fitted)
                         },
-                        |_, (image, fitted), window, _| {
-                            let _ = window.paint_image(
-                                fitted,
-                                fitted,
-                                Corners::default(),
-                                image,
-                                0,
-                                false,
-                            );
+                        move |_, (tiles, fitted), window, _| {
+                            let s = f32::from(fitted.size.width) / size.0 as f32;
+                            // Edges are worked out from the screen's origin so
+                            // neighbouring tiles meet without a seam.
+                            let edge = |o: Pixels, v: i64| o + px(v as f32 * s);
+                            let rect = |(x, y, w, h): (i64, i64, i64, i64)| {
+                                Bounds::from_corners(
+                                    point(edge(fitted.origin.x, x), edge(fitted.origin.y, y)),
+                                    point(
+                                        edge(fitted.origin.x, x + w),
+                                        edge(fitted.origin.y, y + h),
+                                    ),
+                                )
+                            };
+                            for (place, image) in tiles {
+                                // Only the tile's own area is drawn; its border
+                                // pixels are there for blending.
+                                let _ = window.paint_image(
+                                    rect(place.area),
+                                    rect(place.image),
+                                    Corners::default(),
+                                    image,
+                                    0,
+                                    false,
+                                );
+                            }
                         },
                     )
                     .size_full(),

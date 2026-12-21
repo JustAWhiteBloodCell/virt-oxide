@@ -106,9 +106,21 @@ pub struct Frame {
     pub bgra: Vec<u8>,
 }
 
+/// What changed on the guest's screen since the last
+/// [`Console::take_update`]: its size and the changed tiles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Update {
+    pub width: u16,
+    pub height: u16,
+    pub tiles: Vec<vo_vnc::damage::Tile>,
+}
+
 #[derive(Default)]
 struct Shared {
     fb: Mutex<Option<Framebuffer>>,
+    /// The parts of `fb` changed since the last update was taken. Locked
+    /// after `fb`.
+    damage: Mutex<vo_vnc::damage::Damage>,
     dirty: AtomicBool,
     input: Mutex<Option<InputSender>>,
     closing: AtomicBool,
@@ -224,13 +236,37 @@ impl Console {
         })
     }
 
-    /// Whether a frame is waiting for [`Console::take_frame`].
+    /// The parts of the screen that changed since the last call, if any:
+    /// what a view keeps on screen needs only these copied and uploaded.
+    pub fn take_update(&self) -> Option<Update> {
+        if let Some(s) = &self.spice {
+            return s.take_update().map(|u| Update {
+                width: u.width as u16,
+                height: u.height as u16,
+                tiles: u.tiles,
+            });
+        }
+        if !self.shared.dirty.swap(false, Ordering::SeqCst) {
+            return None;
+        }
+        let fb = self.shared.fb.lock().expect("console framebuffer");
+        let fb = fb.as_ref()?;
+        let mut damage = self.shared.damage.lock().expect("console damage");
+        damage.resize(u32::from(fb.width()), u32::from(fb.height()));
+        Some(Update {
+            width: fb.width(),
+            height: fb.height(),
+            tiles: damage.take_tiles(fb.bgra()),
+        })
+    }
+
     /// Whether pointer positions are absolute: always for VNC, and for
     /// SPICE in client mouse mode.
     pub fn absolute_pointer(&self) -> bool {
         self.spice.as_ref().is_none_or(|s| s.absolute_pointer())
     }
 
+    /// Whether a frame is waiting for [`Console::take_frame`].
     pub fn has_frame(&self) -> bool {
         if let Some(s) = &self.spice {
             return s.has_frame();
@@ -338,8 +374,13 @@ fn run(
                 {
                     let mut fb = shared.fb.lock().expect("console framebuffer");
                     let fb = fb.get_or_insert_with(|| Framebuffer::new(width, height));
+                    let mut damage = shared.damage.lock().expect("console damage");
                     for r in &rects {
                         fb.apply(r);
+                        damage.resize(u32::from(fb.width()), u32::from(fb.height()));
+                        if r.data != vo_vnc::RectData::DesktopSize {
+                            damage.mark(r.x.into(), r.y.into(), r.w.into(), r.h.into());
+                        }
                     }
                 }
                 if !shared.dirty.swap(true, Ordering::SeqCst) {

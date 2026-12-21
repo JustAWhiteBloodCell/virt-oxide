@@ -95,6 +95,15 @@ pub struct Frame {
     pub bgra: Vec<u8>,
 }
 
+/// What changed on the guest's screen: its size and the changed tiles,
+/// cursor included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Update {
+    pub width: u32,
+    pub height: u32,
+    pub tiles: Vec<vo_vnc::damage::Tile>,
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 struct Pointer {
     buttons: u8,
@@ -107,6 +116,8 @@ type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 struct Shared {
     display: Mutex<Display>,
     cursor: Mutex<Cursor>,
+    /// Where the cursor was last drawn into an update, to wipe it there.
+    drawn_cursor: Mutex<Option<(i64, i64, i64, i64)>>,
     dirty: AtomicBool,
     connected: AtomicBool,
     inputs: Mutex<Option<Sender>>,
@@ -180,6 +191,7 @@ impl Session {
         let shared = Arc::new(Shared {
             display: Mutex::new(Display::new()),
             cursor: Mutex::new(Cursor::default()),
+            drawn_cursor: Mutex::new(None),
             dirty: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             inputs: Mutex::new(None),
@@ -224,6 +236,50 @@ impl Session {
             );
         }
         Some(frame)
+    }
+
+    /// The parts of the guest's screen that changed since the last update,
+    /// with the guest's cursor drawn in when the guest draws it (server
+    /// mouse mode); `None` when nothing changed.
+    pub fn take_update(&self) -> Option<Update> {
+        if !self.shared.dirty.swap(false, Ordering::SeqCst) {
+            return None;
+        }
+        let mut display = self.shared.display.lock().expect("display");
+        let p = display.primary_mut()?;
+        let cursor = self.shared.cursor.lock().expect("cursor");
+        let mut drawn = self.shared.drawn_cursor.lock().expect("drawn cursor");
+        // The cursor moves over the screen without changing it, so where it
+        // was and where it is now have to be taken again.
+        let area = if self.shared.client_mouse.load(Ordering::SeqCst) {
+            None
+        } else {
+            cursor.area()
+        };
+        if *drawn != area {
+            for (x, y, w, h) in drawn.iter().chain(area.iter()) {
+                p.damage.mark(*x, *y, *w, *h);
+            }
+            *drawn = area;
+        }
+        let (width, height) = (p.width, p.height);
+        let mut tiles = p.damage.take_tiles(&p.bgra);
+        drop(display);
+        if let Some((x, y, w, h)) = area {
+            for t in &mut tiles {
+                // Tiles carry a pixel of border all round.
+                let (tx, ty) = (i64::from(t.x) - 1, i64::from(t.y) - 1);
+                let (tw, th) = (i64::from(t.w) + 2, i64::from(t.h) + 2);
+                if x < tx + tw && x + w > tx && y < ty + th && y + h > ty {
+                    cursor.draw_on_part(&mut t.bgra, tx as i32, ty as i32, t.w + 2, t.h + 2);
+                }
+            }
+        }
+        Some(Update {
+            width,
+            height,
+            tiles,
+        })
     }
 
     /// Whether the guest takes absolute pointer positions (SPICE's client

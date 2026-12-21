@@ -104,6 +104,10 @@ impl Display {
         self.surfaces.get(&self.primary?)
     }
 
+    pub fn primary_mut(&mut self) -> Option<&mut Surface> {
+        self.surfaces.get_mut(&self.primary?)
+    }
+
     /// Applies one display-channel message.
     pub fn handle(&mut self, kind: u16, body: &[u8]) -> Result<Change, Error> {
         let bad = |e: &dyn std::fmt::Display| Error::Protocol(format!("display {kind}: {e}"));

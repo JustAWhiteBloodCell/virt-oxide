@@ -110,13 +110,30 @@ impl Cursor {
         }
     }
 
+    /// Where the cursor is drawn: x, y, width, height; `None` when hidden.
+    pub fn area(&self) -> Option<(i64, i64, i64, i64)> {
+        let shape = self.shape.as_ref().filter(|_| self.visible)?;
+        Some((
+            i64::from(self.x - shape.hot_x),
+            i64::from(self.y - shape.hot_y),
+            i64::from(shape.image.width),
+            i64::from(shape.image.height),
+        ))
+    }
+
     /// Draws the cursor onto a BGRA frame.
     pub fn draw_on(&self, bgra: &mut [u8], width: u32, height: u32) {
+        self.draw_on_part(bgra, 0, 0, width, height);
+    }
+
+    /// Draws the cursor onto the part of the screen at `(px, py)`,
+    /// `width`x`height`, held in `bgra`.
+    pub fn draw_on_part(&self, bgra: &mut [u8], px: i32, py: i32, width: u32, height: u32) {
         let Some(shape) = self.shape.as_ref().filter(|_| self.visible) else {
             return;
         };
         let img = &shape.image;
-        let (ox, oy) = (self.x - shape.hot_x, self.y - shape.hot_y);
+        let (ox, oy) = (self.x - shape.hot_x - px, self.y - shape.hot_y - py);
         for cy in 0..img.height as i32 {
             let y = oy + cy;
             if y < 0 || y >= height as i32 {

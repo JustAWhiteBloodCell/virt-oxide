@@ -825,3 +825,27 @@ fn type_text_dialog() {
     });
     assert_snapshot!("type_text_dialog", image);
 }
+
+#[gpui::test]
+fn a_small_change_in_the_guest_uploads_only_what_changed(cx: &mut TestAppContext) {
+    // Will: the console "feels a touch sluggish, feels very cpu". A key's
+    // echo shouldn't copy and upload the whole screen.
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    // The first picture is the whole 1024x768 screen: 8x6 tiles.
+    wait_until(&view, cx, "the whole first picture", |_, cx| {
+        console.read(cx).tiles_uploaded() >= 48
+    });
+    let before = console.read_with(cx, |c, _| c.tiles_uploaded());
+    assert_eq!(before, 48, "the first picture is uploaded once");
+    // A key press makes the fake desktop draw one small block.
+    cx.simulate_keystrokes("ctrl-g");
+    cx.simulate_keystrokes("a");
+    wait_until(&view, cx, "the echo", |_, cx| {
+        console.read(cx).tiles_uploaded() > before
+    });
+    let echo = console.read_with(cx, |c, _| c.tiles_uploaded()) - before;
+    assert!(echo <= 4, "{echo} tiles uploaded for one character");
+}

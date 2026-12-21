@@ -2,12 +2,13 @@
 //! picture on the display channel, and records what arrives on inputs.
 
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use vo_vnc::socket::Socket;
 
 use shakenfist_spice_protocol::constants::{
-    SpiceError, bitmap_fmt, capabilities, display_server, inputs_client, main_client, main_server,
+    SpiceError, bitmap_fmt, capabilities, cursor_server, cursor_type, display_server,
+    inputs_client, main_client, main_server,
 };
 use shakenfist_spice_protocol::link::{SpiceLinkReply, generate_ticket_keypair};
 use shakenfist_spice_protocol::messages::MainInit;
@@ -16,6 +17,9 @@ use shakenfist_spice_protocol::messages::make_message;
 use shakenfist_spice_protocol::messages::{
     BitmapHeader, BitmapPalette, BitmapPayload, Clip, DrawBase, DrawCopyBuilder, ImageDescriptor,
     ImagePayload, Rect, SpiceImage, SurfaceCreate,
+};
+use shakenfist_spice_protocol::messages::{
+    CursorHeader, CursorInit, CursorInitHead, CursorMove, SpiceCursor,
 };
 
 use crate::Sockets;
@@ -53,6 +57,9 @@ pub enum Input {
     AgentClipboard(String),
 }
 
+/// Where the guest's cursor goes next.
+type Moves = mpsc::Receiver<(i16, i16)>;
+
 /// The picture: `width`x`height` filled with `background` (BGRX), with a
 /// 2x2 bitmap at (1, 1): red, green / blue, white.
 pub struct FakeSpice {
@@ -69,6 +76,8 @@ pub struct FakeSpice {
     /// spice-vdagent starts in the guest and client mode becomes possible.
     pub agent_connects_later: bool,
     log: Arc<Mutex<Vec<Input>>>,
+    /// A 4x4 white guest cursor and where it starts, then where it moves.
+    cursor: Option<((i16, i16), Moves)>,
 }
 
 impl FakeSpice {
@@ -82,7 +91,16 @@ impl FakeSpice {
             guest_clipboard: None,
             agent_connects_later: false,
             log: Arc::default(),
+            cursor: None,
         }
+    }
+
+    /// Gives the guest a 4x4 white cursor at `(x, y)`, drawn by the guest
+    /// side (as in server mouse mode). Send positions to move it.
+    pub fn cursor_at(&mut self, x: i16, y: i16) -> mpsc::Sender<(i16, i16)> {
+        let (tx, rx) = mpsc::channel();
+        self.cursor = Some(((x, y), rx));
+        tx
     }
 
     pub fn input_log(&self) -> Arc<Mutex<Vec<Input>>> {
@@ -111,13 +129,18 @@ impl FakeSpice {
         thread::spawn(move || {
             let _ = serve_inputs(in_s, &log);
         });
+        let cursor = self.cursor;
         thread::spawn(move || {
-            // Link, then stay quiet until the client hangs up.
-            if accept(&cur_s).is_ok() {
-                let mut sink = [0u8; 64];
-                let mut s = &cur_s;
-                while matches!(s.read(&mut sink), Ok(n) if n > 0) {}
+            if accept(&cur_s).is_err() {
+                return;
             }
+            if let Some(((x, y), moves)) = cursor {
+                let _ = serve_cursor(&cur_s, x, y, &moves);
+            }
+            // Then stay quiet until the client hangs up.
+            let mut sink = [0u8; 64];
+            let mut s = &cur_s;
+            while matches!(s.read(&mut sink), Ok(n) if n > 0) {}
         });
         Sockets {
             main: main_c,
@@ -126,6 +149,39 @@ impl FakeSpice {
             cursor: Some(cur_c),
         }
     }
+}
+
+fn serve_cursor(s: &Socket, x: i16, y: i16, moves: &Moves) -> std::io::Result<()> {
+    let init = CursorInit {
+        head: CursorInitHead {
+            x,
+            y,
+            trail_length: 0,
+            trail_frequency: 0,
+            visible: 1,
+        },
+        cursor: SpiceCursor {
+            flags: 0,
+            header: Some(CursorHeader {
+                unique_id: 1,
+                cursor_type: cursor_type::ALPHA,
+                width: 4,
+                height: 4,
+                hot_spot_x: 0,
+                hot_spot_y: 0,
+            }),
+            data: [255u8; 4 * 4 * 4].to_vec(),
+        },
+    };
+    let mut body = Vec::new();
+    init.write(&mut body);
+    send(s, cursor_server::INIT, &body)?;
+    while let Ok((x, y)) = moves.recv() {
+        let mut body = Vec::new();
+        CursorMove { x, y }.write(&mut body);
+        send(s, cursor_server::MOVE, &body)?;
+    }
+    Ok(())
 }
 
 fn key() -> &'static Vec<u8> {

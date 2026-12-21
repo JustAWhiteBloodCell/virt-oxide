@@ -406,3 +406,55 @@ fn the_guest_is_asked_to_fit_the_console() {
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(log.lock().unwrap().len(), before);
 }
+
+/// Will: the console "feels very cpu". The guest's cursor moving copies
+/// only the tiles it left and the tiles it went to, and the old place
+/// shows the screen again.
+#[test]
+fn a_moving_guest_cursor_updates_only_where_it_was_and_is() {
+    use vo_vnc::damage::Tile;
+    let mut fake = FakeSpice::new(512, 384);
+    fake.mouse_modes = 1;
+    let mover = fake.cursor_at(10, 10);
+    let (s, rx) = start(fake);
+    let pixel = |t: &Tile, x: u32, y: u32| {
+        // Tiles carry a pixel of border all round.
+        let i = (((y - t.y + 1) * (t.w + 2) + (x - t.x + 1)) * 4) as usize;
+        t.bgra[i..i + 3].to_vec()
+    };
+    let end = Instant::now() + WAIT;
+    let mut seen: std::collections::HashMap<(u32, u32), Tile> = Default::default();
+    // The whole screen arrives, with the cursor drawn at (10, 10).
+    loop {
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+        if let Some(u) = s.take_update() {
+            assert_eq!((u.width, u.height), (512, 384));
+            for t in u.tiles {
+                seen.insert((t.x, t.y), t);
+            }
+        }
+        if seen.len() == 12
+            && pixel(&seen[&(0, 0)], 11, 11) == [255, 255, 255]
+            && pixel(&seen[&(0, 0)], 2, 2) == [255, 255, 255]
+        {
+            break;
+        }
+        assert!(Instant::now() < end, "the screen and cursor never arrived");
+    }
+    while s.take_update().is_some() {}
+    mover.send((300, 200)).unwrap();
+    let u = loop {
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+        if let Some(u) = s.take_update() {
+            break u;
+        }
+        assert!(Instant::now() < end, "the cursor never moved");
+    };
+    let mut at: Vec<_> = u.tiles.iter().map(|t| (t.x, t.y)).collect();
+    at.sort();
+    assert_eq!(at, [(0, 0), (256, 128)]);
+    let old = u.tiles.iter().find(|t| (t.x, t.y) == (0, 0)).unwrap();
+    assert_eq!(pixel(old, 11, 11), [0x60, 0x40, 0x20], "the cursor left");
+    let new = u.tiles.iter().find(|t| (t.x, t.y) == (256, 128)).unwrap();
+    assert_eq!(pixel(new, 301, 201), [255, 255, 255], "and arrived");
+}

@@ -87,6 +87,8 @@ pub struct Surface {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    /// What changed since a view last took it.
+    pub damage: vo_vnc::damage::Damage,
 }
 
 impl Surface {
@@ -99,6 +101,7 @@ impl Surface {
             width,
             height,
             bgra,
+            damage: vo_vnc::damage::Damage::new(width, height),
         }
     }
 
@@ -125,16 +128,23 @@ impl Surface {
         })
     }
 
-    /// The parts of `bbox` inside `clip` (or all of it) and the surface.
-    fn targets(&self, bbox: Area, clip: &[Area]) -> Vec<Area> {
+    /// The parts of `bbox` inside `clip` (or all of it) and the surface,
+    /// noted as changed: every drawing call paints exactly these.
+    fn targets(&mut self, bbox: Area, clip: &[Area]) -> Vec<Area> {
         let bbox = bbox.intersect(&self.bounds());
-        if clip.is_empty() {
-            return vec![bbox].into_iter().filter(|a| !a.is_empty()).collect();
+        let out: Vec<Area> = if clip.is_empty() {
+            vec![bbox].into_iter().filter(|a| !a.is_empty()).collect()
+        } else {
+            clip.iter()
+                .map(|c| c.intersect(&bbox))
+                .filter(|a| !a.is_empty())
+                .collect()
+        };
+        for t in &out {
+            self.damage
+                .mark(t.x.into(), t.y.into(), t.w.into(), t.h.into());
         }
-        clip.iter()
-            .map(|c| c.intersect(&bbox))
-            .filter(|a| !a.is_empty())
-            .collect()
+        out
     }
 
     /// Fills `bbox` (within `clip`) with a BGRX colour.
@@ -238,12 +248,21 @@ impl Surface {
         if src.intersect(&self.bounds()) != src {
             return;
         }
+        // Only the pixels that move, not a copy of the whole screen per
+        // scrolled line.
+        let stride = self.width as usize * 4;
+        let mut moved = Vec::with_capacity(src.w as usize * src.h as usize * 4);
+        for y in src.y..src.y + src.h {
+            let at = y as usize * stride + src.x as usize * 4;
+            moved.extend_from_slice(&self.bgra[at..at + src.w as usize * 4]);
+        }
         let snap = Image {
-            width: self.width,
-            height: self.height,
-            bgra: self.bgra.clone(),
+            width: src.w as u32,
+            height: src.h as u32,
+            bgra: moved,
         };
-        self.draw(bbox, clip, &snap, src, Blend::Copy);
+        let whole = Area::new(0, 0, src.w, src.h);
+        self.draw(bbox, clip, &snap, whole, Blend::Copy);
     }
 }
 
