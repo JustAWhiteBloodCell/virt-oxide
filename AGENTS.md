@@ -116,6 +116,7 @@ each new one.
 | Wanted the guest's sound (SPICE) | `the_guests_sound_is_played_on_the_host`, `without_a_speaker_the_sound_is_not_fetched`, `vo-audio/tests/buffer.rs`, `a_vm_with_a_sound_card_has_sound_to_play`, real stack `a_new_vms_sound_reaches_the_console` |
 | "OpenGL scanout": SPICE OpenGL VMs show a black console | `a_spice_opengl_vm_is_offered_off_screen_3d_the_console_can_show`, `main_window_console_spice_gl_note`, `virgl_on_spice_with_gl_renders_off_screen_so_the_console_shows_it`, `a_spice_gl_vm_is_switched_to_off_screen_3d_keeping_its_render_node`, real stack `libvirt_accepts_a_spice_gl_vm_switched_to_off_screen_3d` |
 | Host row's controls sat on top of "not connected" | `a_hosts_controls_never_sit_on_its_status`, `library_host_controls_hovered` snapshot |
+| Wanted to know what QEMU sends for SPICE OpenGL before zero-copy (`--probe-gl`) | `the_gl_probe_reports_the_scanout_and_its_buffer`, `a_display_without_opengl_says_no_scanout_arrived`, `the_gl_probe_reports_a_spice_opengl_vms_scanout`, real stack `the_gl_probe_runs_against_real_qemu` |
 
 ## Checks
 

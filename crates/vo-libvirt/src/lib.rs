@@ -1436,9 +1436,8 @@ impl Hypervisor for FakeHypervisor {
             return Err(HypervisorError::NotRunning(name.to_owned()));
         }
         // Fixtures without any <graphics> still get the fake desktop.
-        let displays = Domain::parse(&self.domain_xml(name)?)
-            .map(|d| d.displays())
-            .unwrap_or_default();
+        let parsed = Domain::parse(&self.domain_xml(name)?).ok();
+        let displays = parsed.as_ref().map(|d| d.displays()).unwrap_or_default();
         if !displays.is_empty() && !displays.iter().any(|k| k == "vnc") {
             if !displays.iter().any(|k| k == "spice") {
                 return Err(HypervisorError::NoVncDisplay {
@@ -1447,6 +1446,7 @@ impl Hypervisor for FakeHypervisor {
                 });
             }
             let mut fake = vo_spice::fake::FakeSpice::new(1024, 768);
+            fake.gl_scanout = parsed.as_ref().is_some_and(|d| d.spice_gl());
             fake.agent = self.guest_clipboard.is_some();
             fake.guest_clipboard = self.guest_clipboard.clone();
             if self.server_mouse_only {

@@ -521,3 +521,46 @@ fn without_a_speaker_the_sound_is_not_fetched() {
     // The session works as ever; nothing links the playback channel.
     settled(&s, &rx);
 }
+
+/// Will asked what QEMU sends for SPICE OpenGL before we build zero-copy
+/// drawing: the probe reports the scanout, the buffer passed with it, and
+/// answers each draw so the guest keeps going.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_gl_probe_reports_the_scanout_and_its_buffer() {
+    let mut fake = FakeSpice::new(64, 48);
+    fake.gl_scanout = true;
+    let log = fake.input_log();
+    let report = vo_spice::gl_probe::probe(
+        fake.serve(),
+        vo_spice::gl_probe::Options {
+            duration: Duration::from_secs(1),
+            multi_plane: false,
+        },
+    )
+    .expect("probe runs");
+    let text = report.join("\n");
+    assert!(text.contains("GL_SCANOUT_UNIX: 20 bytes"), "{text}");
+    assert!(text.contains("64x48, stride 256, format XR24"), "{text}");
+    assert!(text.contains("(y0 top)"), "{text}");
+    assert!(text.contains("memfd:vo-fake-dmabuf"), "{text}");
+    assert!(text.contains("12288 bytes"), "{text}");
+    assert!(text.contains("GL_DRAW messages: 1"), "{text}");
+    assert!(wait_for(&log, 1).contains(&Input::GlDrawDone), "{text}");
+}
+
+#[test]
+fn a_display_without_opengl_says_no_scanout_arrived() {
+    let report = vo_spice::gl_probe::probe(
+        FakeSpice::new(16, 16).serve(),
+        vo_spice::gl_probe::Options {
+            duration: Duration::from_millis(500),
+            multi_plane: false,
+        },
+    )
+    .expect("probe runs");
+    assert!(
+        report.join("\n").contains("no GL scanout arrived"),
+        "{report:?}"
+    );
+}

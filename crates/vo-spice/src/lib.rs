@@ -12,6 +12,7 @@ mod agent;
 pub mod cursor;
 pub mod display;
 pub mod fake;
+pub mod gl_probe;
 pub mod keymap;
 pub mod playback;
 pub mod surface;

@@ -46,7 +46,15 @@ pub struct Channel {
     buf: ReceiveBuffer,
     ack_window: u32,
     unacked: u32,
+    /// Descriptors the server passed alongside its messages (SPICE OpenGL
+    /// hands over GPU buffers this way), oldest first.
+    fds: std::collections::VecDeque<Fd>,
 }
+
+#[cfg(unix)]
+pub type Fd = std::os::fd::OwnedFd;
+#[cfg(not(unix))]
+pub type Fd = ();
 
 impl Channel {
     /// Links `stream` as channel `kind`/`id` of session `connection_id`
@@ -100,6 +108,7 @@ impl Channel {
             buf: ReceiveBuffer::new(),
             ack_window: 0,
             unacked: 0,
+            fds: Default::default(),
         })
     }
 
@@ -124,7 +133,7 @@ impl Channel {
                     break m;
                 }
                 let mut chunk = [0u8; 256 * 1024];
-                let n = self.reader.read(&mut chunk)?;
+                let n = read_with_fds(&mut self.reader, &mut chunk, &mut self.fds)?;
                 if n == 0 {
                     return Err(Error::Closed);
                 }
@@ -153,8 +162,112 @@ impl Channel {
         }
     }
 
+    /// The oldest descriptor the server passed and nobody took yet.
+    pub fn take_fd(&mut self) -> Option<Fd> {
+        self.fds.pop_front()
+    }
+
     /// Hangs up both directions.
     pub fn shutdown_handle(&self) -> Option<Socket> {
         self.reader.try_clone().ok()
     }
+}
+
+/// Reads like `Read::read`, keeping any descriptors passed with the bytes.
+#[cfg(unix)]
+pub fn read_with_fds(
+    s: &mut Socket,
+    buf: &mut [u8],
+    fds: &mut std::collections::VecDeque<Fd>,
+) -> std::io::Result<usize> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    // Room for a few descriptors (a multi-plane buffer passes up to four).
+    let mut space = [0u64; 16];
+    // SAFETY: msghdr is plain data; zeroed is a valid empty header.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = space.as_mut_ptr().cast();
+    msg.msg_controllen = std::mem::size_of_val(&space) as _;
+    let n = loop {
+        // SAFETY: msg points at live buffers sized as declared above.
+        let n = unsafe { libc::recvmsg(s.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
+        if n >= 0 {
+            break n as usize;
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    };
+    // SAFETY: walking the control messages recvmsg just filled in.
+    unsafe {
+        let mut c = libc::CMSG_FIRSTHDR(&msg);
+        while !c.is_null() {
+            if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+                let data = libc::CMSG_DATA(c).cast::<libc::c_int>();
+                let len = (*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
+                for i in 0..len / std::mem::size_of::<libc::c_int>() {
+                    let fd = std::ptr::read_unaligned(data.add(i));
+                    fds.push_back(std::os::fd::OwnedFd::from_raw_fd(fd));
+                }
+            }
+            c = libc::CMSG_NXTHDR(&msg, c);
+        }
+    }
+    Ok(n)
+}
+
+#[cfg(not(unix))]
+pub fn read_with_fds(
+    s: &mut Socket,
+    buf: &mut [u8],
+    _fds: &mut std::collections::VecDeque<Fd>,
+) -> std::io::Result<usize> {
+    s.read(buf)
+}
+
+/// Sends `bytes` with `fds` passed alongside (the server side of SPICE
+/// OpenGL, for the fake).
+#[cfg(unix)]
+pub fn send_with_fds(
+    s: &Socket,
+    bytes: &[u8],
+    fds: &[std::os::fd::BorrowedFd<'_>],
+) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut iov = libc::iovec {
+        iov_base: bytes.as_ptr() as *mut _,
+        iov_len: bytes.len(),
+    };
+    let mut space = [0u64; 16];
+    // SAFETY: as in read_with_fds; the control buffer holds up to 16 fds.
+    unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        let len = std::mem::size_of_val(fds) as u32;
+        msg.msg_control = space.as_mut_ptr().cast();
+        msg.msg_controllen = libc::CMSG_SPACE(len) as _;
+        let c = libc::CMSG_FIRSTHDR(&msg);
+        (*c).cmsg_level = libc::SOL_SOCKET;
+        (*c).cmsg_type = libc::SCM_RIGHTS;
+        (*c).cmsg_len = libc::CMSG_LEN(len) as _;
+        let data = libc::CMSG_DATA(c).cast::<libc::c_int>();
+        for (i, fd) in fds.iter().enumerate() {
+            std::ptr::write_unaligned(data.add(i), fd.as_raw_fd());
+        }
+        let n = libc::sendmsg(s.as_raw_fd(), &msg, 0);
+        if n < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // The rest, if the kernel took only part.
+        let mut w = s;
+        std::io::Write::write_all(&mut w, &bytes[n as usize..])?;
+    }
+    Ok(())
 }

@@ -7275,6 +7275,7 @@ name = "vo-spice"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "libc",
  "shakenfist-spice-compression",
  "shakenfist-spice-protocol",
  "thiserror 2.0.21",

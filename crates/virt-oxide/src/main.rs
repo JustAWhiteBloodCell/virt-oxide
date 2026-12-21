@@ -136,6 +136,50 @@ fn build(mode: Mode, cx: &mut gpui::Context<MainWindow>) -> MainWindow {
     }
 }
 
+/// `--probe-gl VM`: prints the probe's report; the exit code says
+/// whether it ran.
+fn probe_gl(args: &[String], at: usize) -> i32 {
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let Some(vm) = args.get(at + 1) else {
+        eprintln!("--probe-gl needs a VM name");
+        return 2;
+    };
+    let uri = value("--uri").unwrap_or_else(|| "qemu:///system".into());
+    let seconds = value("--seconds")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10);
+    let multi_plane = args.iter().any(|a| a == "--multi-plane");
+    let mut hv = match LibvirtHypervisor::open(&uri) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("can't connect to {uri}: {e}");
+            return 1;
+        }
+    };
+    println!(
+        "virt-oxide {} GL probe on {uri}, {seconds} s",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!("(use the VM in the meantime so it draws; nothing is changed)");
+    match vo_core::gl_probe::run(&mut hv, vm, seconds, multi_plane) {
+        Ok(lines) => {
+            for l in lines {
+                println!("{l}");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
 fn main() {
     // Outside a package, give the desktop our icon to show.
     #[cfg(target_os = "linux")]
@@ -147,11 +191,18 @@ fn main() {
         println!("virt-oxide {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "--probe-gl") {
+        std::process::exit(probe_gl(&args, i));
+    }
     if std::env::args().skip(1).any(|a| a == "--help" || a == "-h") {
         println!(
-            "Usage: virt-oxide [--uri URI ...] [--demo]\n\n\
+            "Usage: virt-oxide [--uri URI ...] [--demo]\n\
+             \x20      virt-oxide --probe-gl VM [--uri URI] [--seconds N] [--multi-plane]\n\n\
              Opens the hosts you've added, or just the given libvirt URIs.\n\
-             --demo shows example hosts without touching libvirt."
+             --demo shows example hosts without touching libvirt.\n\
+             --probe-gl reports what VM's SPICE OpenGL display hands over\n\
+             (default host qemu:///system, for 10 seconds)."
         );
         return;
     }

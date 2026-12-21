@@ -8,7 +8,7 @@ use vo_vnc::socket::Socket;
 
 use shakenfist_spice_protocol::constants::{
     SpiceError, audio_data_mode, audio_fmt, bitmap_fmt, capabilities, cursor_server, cursor_type,
-    display_server, inputs_client, main_client, main_server, playback_server,
+    display_client, display_server, inputs_client, main_client, main_server, playback_server,
 };
 use shakenfist_spice_protocol::link::{SpiceLinkReply, generate_ticket_keypair};
 use shakenfist_spice_protocol::messages::MainInit;
@@ -48,6 +48,8 @@ pub enum Input {
         buttons: u16,
     },
     MouseModeRequest(u32),
+    /// The client finished drawing an OpenGL frame (GL_DRAW_DONE).
+    GlDrawDone,
     /// The client started talking to the guest agent.
     AgentStart,
     /// It announced its agent capabilities.
@@ -81,6 +83,9 @@ pub struct FakeSpice {
     cursor: Option<((i16, i16), Moves)>,
     /// Stereo 48 kHz samples the guest plays once linked, at half volume.
     pub sound: Option<Vec<i16>>,
+    /// Hand the picture over as a GPU buffer too, as QEMU does with
+    /// SPICE OpenGL on: a memfd standing in for the dmabuf.
+    pub gl_scanout: bool,
 }
 
 impl FakeSpice {
@@ -96,6 +101,7 @@ impl FakeSpice {
             log: Arc::default(),
             cursor: None,
             sound: None,
+            gl_scanout: false,
         }
     }
 
@@ -128,8 +134,10 @@ impl FakeSpice {
             let _ = serve_main(main_s, modes, agent, late, &main_log);
         });
         let (w, h, bg) = (self.width, self.height, self.background);
+        let gl = self.gl_scanout;
+        let disp_log = log.clone();
         thread::spawn(move || {
-            let _ = serve_display(disp_s, w, h, bg);
+            let _ = serve_display(disp_s, w, h, bg, gl, &disp_log);
         });
         thread::spawn(move || {
             let _ = serve_inputs(in_s, &log);
@@ -419,7 +427,14 @@ fn base(x: i32, y: i32, w: i32, h: i32) -> DrawBase {
     }
 }
 
-fn serve_display(s: Socket, w: u32, h: u32, bg: u32) -> std::io::Result<()> {
+fn serve_display(
+    s: Socket,
+    w: u32,
+    h: u32,
+    bg: u32,
+    gl: bool,
+    log: &Mutex<Vec<Input>>,
+) -> std::io::Result<()> {
     accept(&s)?;
     let mut surface = Vec::new();
     SurfaceCreate {
@@ -480,10 +495,52 @@ fn serve_display(s: Socket, w: u32, h: u32, bg: u32) -> std::io::Result<()> {
     )
     .build();
     send(&s, display_server::DRAW_COPY, &copy)?;
+    if gl {
+        send_gl_scanout(&s, w, h)?;
+    }
     // Keep reading (init, preferences, acks) until the client hangs up.
     loop {
-        read_msg(&s)?;
+        let (kind, _) = read_msg(&s)?;
+        if kind == display_client::GL_DRAW_DONE {
+            log.lock().expect("input log").push(Input::GlDrawDone);
+        }
     }
+}
+
+/// GL_SCANOUT_UNIX with a buffer the size of the screen, then one GL_DRAW
+/// of all of it.
+#[cfg(unix)]
+fn send_gl_scanout(s: &Socket, w: u32, h: u32) -> std::io::Result<()> {
+    use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+    // SAFETY: a fresh memfd that this function owns.
+    let fd = unsafe {
+        let fd = libc::memfd_create(c"vo-fake-dmabuf".as_ptr(), libc::MFD_CLOEXEC);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        OwnedFd::from_raw_fd(fd)
+    };
+    std::fs::File::from(fd.try_clone()?).set_len(u64::from(w * h * 4))?;
+    let mut body = Vec::new();
+    // width, height, stride, DRM fourcc XR24, flags (Y0TOP).
+    for v in [w, h, w * 4, 0x3432_5258, 1] {
+        body.extend_from_slice(&v.to_le_bytes());
+    }
+    crate::wire::send_with_fds(
+        s,
+        &make_message(display_server::GL_SCANOUT_UNIX, &body),
+        &[fd.as_fd()],
+    )?;
+    let mut draw = Vec::new();
+    for v in [0, 0, w, h] {
+        draw.extend_from_slice(&v.to_le_bytes());
+    }
+    send(s, display_server::GL_DRAW, &draw)
+}
+
+#[cfg(not(unix))]
+fn send_gl_scanout(_: &Socket, _: u32, _: u32) -> std::io::Result<()> {
+    Ok(())
 }
 
 fn serve_inputs(s: Socket, log: &Mutex<Vec<Input>>) -> std::io::Result<()> {

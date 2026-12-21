@@ -290,3 +290,25 @@ fn a_spice_console_shares_the_clipboard_both_ways() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// `virt-oxide --probe-gl`: on a VM whose SPICE display has OpenGL on, the
+/// report shows the VM's settings, the scanout and its buffer.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_gl_probe_reports_a_spice_opengl_vms_scanout() {
+    let xml = "<domain type='kvm'><name>gl-vm</name><memory unit='MiB'>512</memory>\
+        <devices><graphics type='spice'><listen type='none'/><gl enable='yes'/></graphics>\
+        <video><model type='virtio'><acceleration accel3d='yes'/></model></video>\
+        </devices></domain>";
+    let mut h = vo_libvirt::FakeHypervisor::new("qemu:///system")
+        .with_domain(xml, vo_model::PowerState::Running);
+    let report = vo_core::gl_probe::run(&mut h, "gl-vm", 1, false).unwrap();
+    let text = report.join("\n");
+    assert!(text.contains("SPICE OpenGL on, 3D Virgl"), "{text}");
+    assert!(
+        text.contains("1024x768, stride 4096, format XR24"),
+        "{text}"
+    );
+    assert!(text.contains("GL_DRAW messages: 1"), "{text}");
+    assert!(text.to_lowercase().contains("vulkan"), "{text}");
+}

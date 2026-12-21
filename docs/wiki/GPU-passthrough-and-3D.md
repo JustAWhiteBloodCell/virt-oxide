@@ -42,6 +42,17 @@ parts that changed, so a busy 3D guest uses some CPU that true zero-copy
 scanout wouldn't. This is a known gap. Closing it needs dmabuf import in
 GPUI's Linux renderer.
 
+To see what your host's QEMU hands over (it changes nothing), start the VM
+with SPICE OpenGL on and run:
+
+```sh
+virt-oxide --probe-gl VM-NAME          # add --uri URI for another host
+```
+
+It prints each scanout's size, pixel format and layout, which driver made
+the buffer, and whether your Vulkan driver can import dmabufs (with
+`vulkaninfo` from vulkan-tools installed).
+
 Check from inside a Linux guest:
 
 ```sh

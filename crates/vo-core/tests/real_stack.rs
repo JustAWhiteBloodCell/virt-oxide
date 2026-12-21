@@ -282,6 +282,28 @@ fn a_new_vms_sound_reaches_the_console() {
     }
 }
 
+/// `--probe-gl` links to real QEMU with GL scanout offered and reports
+/// on it; without OpenGL on, it says no scanout came.
+#[test]
+fn the_gl_probe_runs_against_real_qemu() {
+    let mut hv = real_or_skip!();
+    let ty = domain_type(&hv);
+    let xml = format!(
+        "<domain type='{ty}'><name>vo-real-glprobe</name><memory unit='MiB'>128</memory>\
+         <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+         <graphics type='spice'><listen type='none'/></graphics>\
+         <video><model type='virtio'/></video></devices></domain>"
+    );
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(&xml).expect("defines");
+    c.0.start("vo-real-glprobe").expect("starts");
+    let report = vo_core::gl_probe::run(c.0, "vo-real-glprobe", 2, false).expect("probe runs");
+    let text = report.join("\n");
+    assert!(text.contains("display caps offered"), "{text}");
+    assert!(text.contains("no GL scanout arrived"), "{text}");
+    assert!(!text.contains("display channel ended"), "{text}");
+}
+
 /// Removes a pool the test made, however the test ends.
 struct PoolCleanup(String);
 
