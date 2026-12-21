@@ -1057,7 +1057,8 @@ impl SettingsDialog {
         let Some(disk) = self.disks().get(i).cloned() else {
             return div().into_any_element();
         };
-        let cd = disk.device == DiskDevice::Cdrom;
+        let floppy = disk.device == DiskDevice::Floppy;
+        let cd = disk.device == DiskDevice::Cdrom || floppy;
         let mut buses = if cd {
             vec![(DiskBus::Sata, "SATA"), (DiskBus::Scsi, "SCSI")]
         } else {
@@ -1076,9 +1077,15 @@ impl SettingsDialog {
             .flex()
             .flex_col()
             .gap(px(14.))
-            .child(page_title(if cd { "CD/DVD drive" } else { "Hard disk" }))
-            .child(self.info_row("Device", disk.target.clone()))
-            .child(self.chips(
+            .child(page_title(match (floppy, cd) {
+                (true, _) => "Floppy drive",
+                (_, true) => "CD/DVD drive",
+                _ => "Hard disk",
+            }))
+            .child(self.info_row("Device", disk.target.clone()));
+        // A floppy drive only goes on the floppy controller.
+        if !floppy {
+            page = page.child(self.chips(
                 "disk-bus",
                 "Bus",
                 buses.into_iter().map(|(b, l)| (b, l.to_owned())).collect(),
@@ -1086,11 +1093,16 @@ impl SettingsDialog {
                 |this, bus, cx| this.set_disk_bus(bus, cx),
                 cx,
             ));
+        }
         if cd {
             let input = self.text_field(
                 format!("media-{}", disk.target),
                 disk.source.as_deref().unwrap_or(""),
-                "/var/lib/libvirt/images/installer.iso",
+                if floppy {
+                    "/var/lib/libvirt/images/boot-disk.img"
+                } else {
+                    "/var/lib/libvirt/images/installer.iso"
+                },
                 |this, text, cx| this.set_media(Some(&text), cx),
                 window,
                 cx,
@@ -1098,32 +1110,38 @@ impl SettingsDialog {
             if let Some(p) = self.chosen_media.take() {
                 input.update(cx, |i, cx| i.set_value(p, window, cx));
             }
-            page = page.child(self.field("cd-iso", "ISO image", input)).child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        button(&self.theme, "Browse…")
-                            .id("cd-browse")
-                            .active(|s| s.opacity(0.75))
-                            .debug_selector(|| "cd-browse".into())
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                                cx.emit(SettingsEvent::BrowseIso)
-                            })),
-                    )
-                    .child(
-                        button(&self.theme, "Eject")
-                            .id("cd-eject")
-                            .active(|s| s.opacity(0.75))
-                            .debug_selector(|| "cd-eject".into())
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.set_media(None, cx);
-                                if let Some(f) = &this.text {
-                                    f.input.update(cx, |i, cx| i.set_value("", window, cx));
-                                }
-                            })),
-                    ),
-            );
+            page = page
+                .child(self.field(
+                    "cd-iso",
+                    if floppy { "Floppy image" } else { "ISO image" },
+                    input,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            button(&self.theme, "Browse…")
+                                .id("cd-browse")
+                                .active(|s| s.opacity(0.75))
+                                .debug_selector(|| "cd-browse".into())
+                                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                    cx.emit(SettingsEvent::BrowseIso)
+                                })),
+                        )
+                        .child(
+                            button(&self.theme, "Eject")
+                                .id("cd-eject")
+                                .active(|s| s.opacity(0.75))
+                                .debug_selector(|| "cd-eject".into())
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.set_media(None, cx);
+                                    if let Some(f) = &this.text {
+                                        f.input.update(cx, |i, cx| i.set_value("", window, cx));
+                                    }
+                                })),
+                        ),
+                );
         } else {
             page = page.child(self.info_row(
                 "Image",

@@ -65,6 +65,20 @@ pub fn parse_device_help(text: &str) -> Vec<NicModel> {
     sorted(out)
 }
 
+/// Every device name (and alias) in QEMU's `-device help` output,
+/// lowercased: what the host's QEMU was built with.
+pub fn parse_device_names(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = text
+        .lines()
+        .flat_map(|line| [quoted_after(line, "name "), quoted_after(line, "alias ")])
+        .flatten()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// In alphabetical order of the names shown, ignoring case.
 fn sorted(mut models: Vec<NicModel>) -> Vec<NicModel> {
     models.sort_by_cached_key(|m| m.label().to_lowercase());

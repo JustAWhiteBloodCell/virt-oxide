@@ -70,6 +70,96 @@ pub struct OsProfile {
     pub memory_mib: u64,
     pub vcpus: u32,
     pub disk_gib: u64,
+    /// DOS, Windows 3.x or 9x: a period PC, emulated.
+    pub retro: Option<RetroPc>,
+}
+
+/// The PCs DOS and Windows before 2000 were written for. They get one
+/// Pentium-class CPU under QEMU's emulator (TCG) rather than KVM: under
+/// KVM they see the host's real CPU, and its speed and features crash
+/// them (Windows 95's "Windows protection error" past ~2 GHz, VxD
+/// errors with `-cpu host`, Windows 98 hanging at its logo). Their
+/// devices are ones they have drivers for out of the box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetroPc {
+    /// MS-DOS, FreeDOS and other DOSes.
+    Dos,
+    /// Windows 1.0 to 3.11.
+    Win16,
+    Win95,
+    /// Windows 98 and Me.
+    Win98,
+}
+
+impl RetroPc {
+    pub fn of(family: &str, short_id: &str) -> Option<Self> {
+        match family {
+            "dos" => Some(Self::Dos),
+            "win16" => Some(Self::Win16),
+            "win9x" if short_id.starts_with("win95") => Some(Self::Win95),
+            "win9x" => Some(Self::Win98),
+            _ => None,
+        }
+    }
+
+    /// QEMU's CPU model: one the OS knew when it shipped.
+    pub fn cpu_model(self) -> &'static str {
+        match self {
+            Self::Dos | Self::Win16 => "pentium",
+            Self::Win95 => "pentium2",
+            Self::Win98 => "pentium3",
+        }
+    }
+
+    pub fn memory_mib(self) -> u64 {
+        match self {
+            Self::Dos | Self::Win16 => 64,
+            Self::Win95 => 128,
+            Self::Win98 => 256,
+        }
+    }
+
+    /// Windows 9x won't start with more memory than this unless patched.
+    pub fn memory_limit_mib(self) -> Option<u64> {
+        match self {
+            Self::Win95 => Some(480),
+            Self::Win98 => Some(512),
+            Self::Dos | Self::Win16 => None,
+        }
+    }
+
+    /// FAT16 tops out at 2 GiB a partition; Windows 95 is often the
+    /// original release, FAT16 too.
+    pub fn disk_gib(self) -> u64 {
+        match self {
+            Self::Dos | Self::Win16 | Self::Win95 => 2,
+            Self::Win98 => 8,
+        }
+    }
+
+    /// Windows 95 and later ship a Cirrus Logic GD5446 driver (more
+    /// colours and resolutions than plain VGA); DOS and 3.x get VGA.
+    pub fn video(self) -> &'static str {
+        match self {
+            Self::Dos | Self::Win16 => "vga",
+            Self::Win95 | Self::Win98 => "cirrus",
+        }
+    }
+
+    /// Windows 9x ships an AMD PCnet driver; DOS packet drivers and
+    /// Windows for Workgroups know the NE2000.
+    pub fn nic_model(self) -> &'static str {
+        match self {
+            Self::Dos | Self::Win16 => "ne2k_pci",
+            Self::Win95 | Self::Win98 => "pcnet",
+        }
+    }
+
+    /// Windows 98 was the first with ACPI; the rest power off over APM,
+    /// which SeaBIOS provides.
+    pub fn acpi(self) -> bool {
+        self == Self::Win98
+    }
 }
 
 impl OsProfile {
@@ -150,6 +240,7 @@ impl OsDb {
             memory_mib: 2048,
             vcpus: 2,
             disk_gib: 20,
+            retro: None,
         }
     }
 
@@ -482,6 +573,24 @@ impl OsDb {
             .unwrap_or(0)
             .max(if windows { 64 * GIB } else { 20 * GIB });
 
+        let retro = RetroPc::of(&family, &os.short_id);
+        if let Some(r) = retro {
+            return Some(OsProfile {
+                id: os.id.clone(),
+                short_id: os.short_id.clone(),
+                name: os.name.clone(),
+                family,
+                firmware: Firmware::Bios,
+                tpm: false,
+                disk_bus: DiskBus::Ide,
+                legacy_pc: true,
+                nic_model: r.nic_model().into(),
+                memory_mib: r.memory_mib(),
+                vcpus: 1,
+                disk_gib: r.disk_gib(),
+                retro,
+            });
+        }
         Some(OsProfile {
             id: os.id.clone(),
             short_id: os.short_id.clone(),
@@ -501,6 +610,7 @@ impl OsDb {
             memory_mib: ram / MIB,
             vcpus,
             disk_gib: storage.div_ceil(GIB),
+            retro: None,
         })
     }
 

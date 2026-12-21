@@ -136,6 +136,9 @@ pub struct NewVmWizard {
     customize: bool,
     /// The disk step's Advanced options are showing.
     advanced: bool,
+    /// The last step's Advanced options (engine, architecture, CPU) are
+    /// showing.
+    engine_advanced: bool,
     /// Help for the current step is showing.
     help: bool,
     /// What the user picked, kept when the VM is remade from an OS.
@@ -143,6 +146,9 @@ pub struct NewVmWizard {
     picked_format: Option<DiskFormat>,
     picked_network: Option<Option<NetSource>>,
     picked_nic: Option<String>,
+    picked_kvm: Option<bool>,
+    picked_arch: Option<String>,
+    picked_cpu: Option<Option<String>>,
     error: Option<String>,
     text: Option<TextField>,
 }
@@ -205,11 +211,15 @@ impl NewVmWizard {
             power_on: true,
             customize: false,
             advanced: false,
+            engine_advanced: false,
             help: false,
             picked_bus: None,
             picked_format: None,
             picked_network: None,
             picked_nic: None,
+            picked_kvm: None,
+            picked_arch: None,
+            picked_cpu: None,
             error: None,
             text: None,
         };
@@ -267,6 +277,14 @@ impl NewVmWizard {
             (self.source == src && !p.trim().is_empty()).then(|| p.trim().to_owned())
         };
         vm.iso = path(&self.iso, InstallSource::Iso);
+        // A DOS boot floppy goes in the floppy drive.
+        let retro = vm.retro().is_some();
+        if let Some(p) = vm
+            .iso
+            .take_if(|p| vo_core::new_vm::is_floppy_image(p, retro))
+        {
+            vm.floppy = Some(p);
+        }
         vm.existing_disk = path(&self.disk_image, InstallSource::DiskImage);
         let keep_pool = self.vm.storage.as_ref().map(|s| s.pool.clone());
         let pools = self.pools();
@@ -295,8 +313,18 @@ impl NewVmWizard {
         if let Some(n) = &self.picked_network {
             vm.network = n.clone();
         }
+        vm.fit_to_qemu(&host.resources.qemu_devices);
         if let Some(m) = &self.picked_nic {
             vm.nic_model = m.clone();
+        }
+        if let Some(kvm) = self.picked_kvm {
+            vm.set_kvm(kvm);
+        }
+        if let Some(a) = &self.picked_arch {
+            vm.arch = a.clone();
+        }
+        if let Some(c) = &self.picked_cpu {
+            vm.cpu_model = c.clone();
         }
         self.vm = vm;
     }
@@ -545,6 +573,33 @@ impl NewVmWizard {
     /// Unfolds the disk step's Advanced options (screenshots).
     pub fn show_advanced(&mut self, cx: &mut Context<Self>) {
         self.advanced = true;
+        cx.notify();
+    }
+
+    /// Unfolds the last step's Advanced options (screenshots).
+    pub fn show_engine_advanced(&mut self, cx: &mut Context<Self>) {
+        self.engine_advanced = true;
+        cx.notify();
+    }
+
+    /// Runs the VM under KVM or QEMU's emulator (TCG).
+    pub fn set_kvm(&mut self, kvm: bool, cx: &mut Context<Self>) {
+        self.picked_kvm = Some(kvm);
+        self.vm.set_kvm(kvm);
+        cx.notify();
+    }
+
+    /// `x86_64`, or `i686` for QEMU's 32-bit PC.
+    pub fn set_arch(&mut self, arch: &str, cx: &mut Context<Self>) {
+        self.picked_arch = Some(arch.to_owned());
+        self.vm.arch = arch.to_owned();
+        cx.notify();
+    }
+
+    /// A QEMU CPU model, or `None` for the best the engine offers.
+    pub fn set_cpu_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+        self.picked_cpu = Some(model.clone());
+        self.vm.cpu_model = model;
         cx.notify();
     }
 
@@ -1032,9 +1087,11 @@ impl NewVmWizard {
             InstallSource::Later => None,
             source => {
                 let (now, placeholder, id) = match source {
-                    InstallSource::Iso => {
-                        (self.iso.clone(), "Path to an .iso on the host", "iso-path")
-                    }
+                    InstallSource::Iso => (
+                        self.iso.clone(),
+                        "Path to an .iso or floppy image on the host",
+                        "iso-path",
+                    ),
                     InstallSource::Vmware => (
                         self.vmx_path.clone(),
                         "Path to the VM's .vmx, .ova or .ovf on this computer",
@@ -1415,6 +1472,96 @@ impl NewVmWizard {
             ))
     }
 
+    /// How the VM is run: KVM or QEMU's emulator, the PC it is, its CPU.
+    fn engine_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let vm = &self.vm;
+        let hint = |text: String| {
+            div()
+                .pl(px(LABEL_W + 6.))
+                .text_size(text_xs())
+                .text_color(t.text_muted)
+                .child(text)
+        };
+        let row = |label: &'static str| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .child(self.label(label))
+        };
+        let mut engines = row("Engine");
+        if vm.kvm_available {
+            engines = engines.child(
+                self.chip("engine-kvm".into(), "KVM".into(), vm.is_kvm())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_kvm(true, cx))),
+            );
+        }
+        engines = engines.child(
+            self.chip("engine-tcg".into(), "Emulated (TCG)".into(), !vm.is_kvm())
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_kvm(false, cx))),
+        );
+        let arches = [("x86_64", "x86-64"), ("i686", "i686 (32-bit PC)")];
+        let mut arch_row = row("Architecture");
+        for (arch, label) in arches {
+            arch_row = arch_row.child(
+                self.chip(format!("arch-{arch}"), label.into(), vm.arch == arch)
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.set_arch(arch, cx)),
+                    ),
+            );
+        }
+        let best = if vm.is_kvm() {
+            "Host CPU"
+        } else {
+            "Newest QEMU has"
+        };
+        let cpus: [(Option<&'static str>, String); 5] = [
+            (None, best.into()),
+            (Some("pentium3"), "Pentium III".into()),
+            (Some("pentium2"), "Pentium II".into()),
+            (Some("pentium"), "Pentium".into()),
+            (Some("486"), "486".into()),
+        ];
+        let mut cpu_row = row("CPU");
+        for (model, label) in cpus {
+            let on = vm.cpu_model.as_deref() == model;
+            cpu_row = cpu_row.child(
+                self.chip(format!("cpu-{}", model.unwrap_or("best")), label, on)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.set_cpu_model(model.map(str::to_owned), cx)
+                    })),
+            );
+        }
+        let engine_hint = if vm.retro().is_some() {
+            format!(
+                "{} runs best emulated: under KVM it sees the host's real CPU, which is too fast and too new for it.",
+                vm.os.name
+            )
+        } else if vm.kvm_available {
+            "KVM runs the guest on the host's CPU at near full speed. Emulated is far slower but can be any PC QEMU knows.".into()
+        } else {
+            "This host has no KVM, so QEMU emulates the CPU.".into()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .pl(px(14.))
+            .child(engines)
+            .child(hint(engine_hint))
+            .child(arch_row)
+            .child(hint(
+                "i686 runs the VM in qemu-system-i386, a 32-bit PC, as DOS and Windows 9x knew."
+                    .into(),
+            ))
+            .child(cpu_row)
+            .child(hint(
+                "An older CPU model hides features old systems choke on.".into(),
+            ))
+    }
+
     fn network_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let driver = self.hosts[self.host].caps.driver;
@@ -1617,7 +1764,7 @@ impl NewVmWizard {
             ("Host", host.label.clone()),
             ("Guest OS", vm.os.name.clone()),
             ("Memory", mib_label(vm.memory_mib)),
-            ("Processors", vm.vcpus.to_string()),
+            ("Processors", vm.processor_summary()),
             (
                 "Firmware",
                 match (vm.firmware, vm.tpm) {
@@ -1630,9 +1777,18 @@ impl NewVmWizard {
                 "CD/DVD",
                 vm.iso.clone().unwrap_or_else(|| "Empty drive".into()),
             ),
+        ];
+        let mut rows = rows;
+        if vm.retro().is_some() {
+            rows.push((
+                "Floppy",
+                vm.floppy.clone().unwrap_or_else(|| "Empty drive".into()),
+            ));
+        }
+        rows.extend([
             ("Network", vm.network_summary()),
             ("Console", "SPICE, opens in the VM's tab".into()),
-        ];
+        ]);
         let power_on = self.power_on;
         let customize = self.customize;
         div()
@@ -1664,6 +1820,26 @@ impl NewVmWizard {
                             .child(div().flex_1().min_w_0().overflow_hidden().child(v))
                     })),
             )
+            .when(vm.domain_type != "bhyve", |d| {
+                d.child(
+                    div()
+                        .id("engine-advanced")
+                        .debug_selector(|| "engine-advanced".into())
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(t.text))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_color(t.text_body)
+                        .child(if self.engine_advanced { "▾" } else { "▸" })
+                        .child("Advanced")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.engine_advanced = !this.engine_advanced;
+                            cx.notify();
+                        })),
+                )
+                .when(self.engine_advanced, |d| d.child(self.engine_options(cx)))
+            })
             .children(vm.warnings().into_iter().map(|w| {
                 div()
                     .px(px(16.))
@@ -1987,7 +2163,7 @@ fn step_help(step: WizardStep) -> (&'static str, &'static str) {
         ),
         WizardStep::Ready => (
             "Ready to create",
-            "Check the summary, then Finish. \"Power on\" starts the VM straight away and opens its console. \"Edit configuration before starting\" opens Settings first and starts the VM when you close them. Everything here can be changed later in Settings.",
+            "Check the summary, then Finish. Under Advanced, pick how the VM runs: under KVM, or emulated by QEMU (TCG) as DOS and Windows 9x need, as a 64-bit or 32-bit PC, and with which CPU.\n\n\"Power on\" starts the VM straight away and opens its console. \"Edit configuration before starting\" opens Settings first and starts the VM when you close them. Everything here can be changed later in Settings.",
         ),
     }
 }

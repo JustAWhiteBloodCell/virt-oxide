@@ -7,7 +7,7 @@ use vo_model::{DiskBus, Domain, Firmware, Interface, NetSource, NewDisk};
 use crate::connection::Driver;
 use crate::firmware::FirmwareCaps;
 use crate::host::NewVolume;
-use crate::osinfo::OsProfile;
+use crate::osinfo::{OsProfile, RetroPc};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -59,10 +59,48 @@ pub struct NewVm {
     pub extra_nics: Vec<String>,
     /// Machine type, from the host's capabilities.
     pub machine: String,
-    /// `<domain type>`: `kvm` normally, `bhyve` on FreeBSD.
+    /// `<domain type>`: `kvm` normally, `qemu` for QEMU's emulator
+    /// (TCG), `bhyve` on FreeBSD.
     pub domain_type: String,
+    /// The host can run it under KVM.
+    pub kvm_available: bool,
+    /// `<type arch>`: `x86_64`, or `i686` for QEMU's 32-bit PC
+    /// (`qemu-system-i386`).
+    pub arch: String,
+    /// A QEMU CPU model (`pentium3`); `None` for the host's own CPU under
+    /// KVM, or all QEMU can emulate under TCG.
+    pub cpu_model: Option<String>,
     /// A SPICE console; VNC where the host's QEMU has no SPICE.
     pub spice: bool,
+    /// `<video><model type>`.
+    pub video: String,
+    /// `<sound model>`s.
+    pub sounds: Vec<String>,
+    /// A floppy image for the drive period PCs get (DOS installers).
+    pub floppy: Option<String>,
+}
+
+/// Floppy images, by extension: `.img` only for an OS that had floppies.
+pub fn is_floppy_image(path: &str, retro: bool) -> bool {
+    let ext = path
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(ext.as_str(), "ima" | "vfd" | "flp") || (retro && ext == "img")
+}
+
+/// QEMU's names (`-device help`) for the devices a model needs.
+fn qemu_device(kind: &str, model: &str) -> Option<&'static str> {
+    Some(match (kind, model) {
+        ("video", "cirrus") => "cirrus-vga",
+        ("sound", "sb16") => "sb16",
+        ("sound", "es1370") => "es1370",
+        ("sound", "ac97") => "ac97",
+        ("nic", "pcnet") => "pcnet",
+        ("nic", "ne2k_pci") => "ne2k_pci",
+        ("nic", "rtl8139") => "rtl8139",
+        _ => return None,
+    })
 }
 
 /// bhyve emulates e1000 and virtio-net only.
@@ -84,6 +122,8 @@ impl NewVm {
             _ => Firmware::Bios,
         };
         let bhyve = caps.driver == Driver::Bhyve;
+        let retro = os.retro.filter(|_| !bhyve);
+        let linux = os.family == "linux";
         Self {
             name: unique_name(&os.short_id, existing),
             os: os.clone(),
@@ -112,18 +152,134 @@ impl NewVm {
             } else {
                 caps.q35_machine.clone()
             },
-            domain_type: caps.domain_type().into(),
+            // Period PCs run emulated even where KVM could take them.
+            domain_type: if retro.is_some() && caps.domain_type() == "kvm" {
+                "qemu".into()
+            } else {
+                caps.domain_type().into()
+            },
+            kvm_available: caps.domain_type() == "kvm",
+            arch: "x86_64".into(),
+            cpu_model: retro.map(|r| r.cpu_model().into()),
             spice: caps.spice,
+            video: match retro {
+                Some(r) => r.video().into(),
+                None if linux => "virtio".into(),
+                None => "vga".into(),
+            },
+            sounds: if retro.is_some() {
+                // The Sound Blaster DOS games and 9x know, and the PC
+                // speaker they beep through.
+                vec!["sb16".into(), "pcspk".into()]
+            } else {
+                vec!["ich9".into()]
+            },
+            floppy: None,
+        }
+    }
+
+    /// DOS, Windows 3.x or 9x, as QEMU runs them (not under bhyve).
+    pub fn retro(&self) -> Option<RetroPc> {
+        self.os.retro.filter(|_| !self.is_bhyve())
+    }
+
+    /// Runs under KVM, or emulated by QEMU (TCG). KVM only where the host
+    /// has it.
+    pub fn set_kvm(&mut self, kvm: bool) {
+        if self.is_bhyve() {
+            return;
+        }
+        self.domain_type = if kvm && self.kvm_available {
+            "kvm".into()
+        } else {
+            "qemu".into()
+        };
+    }
+
+    pub fn is_kvm(&self) -> bool {
+        self.domain_type == "kvm"
+    }
+
+    /// "1 · Pentium III · emulated", for the summary.
+    pub fn processor_summary(&self) -> String {
+        let mut parts = vec![self.vcpus.to_string()];
+        if let Some(m) = &self.cpu_model {
+            parts.push(cpu_model_label(m));
+        }
+        if self.arch == "i686" {
+            parts.push("32-bit PC".into());
+        }
+        match self.domain_type.as_str() {
+            "kvm" => parts.push("KVM".into()),
+            "qemu" => parts.push("emulated (TCG)".into()),
+            _ => {}
+        }
+        parts.join(" · ")
+    }
+
+    /// Swaps devices the host's QEMU wasn't built with (RHEL drops the
+    /// Sound Blaster, Cirrus and old adapters) for ones it has. `devices`
+    /// is its `-device help` names; empty when unknown, which changes
+    /// nothing.
+    pub fn fit_to_qemu(&mut self, devices: &[String]) {
+        if devices.is_empty() || self.is_bhyve() {
+            return;
+        }
+        let has = |kind: &str, model: &str| {
+            qemu_device(kind, model).is_none_or(|d| devices.iter().any(|x| x == d))
+        };
+        if !has("video", &self.video) {
+            self.video = "vga".into();
+        }
+        if !has("sound", "sb16") && self.sounds.iter().any(|s| s == "sb16") {
+            // A build without the ISA sound cards has no PC speaker either.
+            self.sounds = ["es1370", "ac97"]
+                .into_iter()
+                .find(|m| has("sound", m))
+                .map(|m| vec![m.to_owned()])
+                .unwrap_or_else(|| vec!["ich9".into()]);
+        }
+        if !has("nic", &self.nic_model) {
+            self.nic_model = ["pcnet", "rtl8139"]
+                .into_iter()
+                .find(|m| has("nic", m))
+                .unwrap_or("e1000")
+                .into();
         }
     }
 
     /// Things the user should know before creating the VM.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if self.domain_type == "qemu" {
-            out.push("This host has no KVM, so the VM runs emulated and will be very slow.".into());
+        let retro = self.retro();
+        if self.domain_type == "qemu" && retro.is_none() {
+            out.push(if self.kvm_available {
+                "Emulated without KVM, the VM will be very slow.".into()
+            } else {
+                "This host has no KVM, so the VM runs emulated and will be very slow.".into()
+            });
+        }
+        if let Some(r) = retro {
+            if self.is_kvm() && matches!(r, RetroPc::Win95 | RetroPc::Win98) {
+                out.push(format!(
+                    "Under KVM, {} sees the host's real CPU and can stop with a \"Windows protection error\" or hang at its logo. Emulated is the safe choice.",
+                    self.os.name
+                ));
+            }
+            if let Some(limit) = r.memory_limit_mib().filter(|&l| self.memory_mib > l) {
+                out.push(format!(
+                    "{} won't start with more than {limit} MiB of memory unless it's patched.",
+                    self.os.name
+                ));
+            }
         }
         if self.is_bhyve() {
+            if self.os.retro.is_some() {
+                out.push(format!(
+                    "bhyve boots UEFI only, and {} needs a PC BIOS: create it on a QEMU host.",
+                    self.os.name
+                ));
+            }
             if self.os.tpm {
                 out.push(format!(
                     "bhyve has no TPM or Secure Boot; {} setup needs its TPM and Secure Boot checks bypassed.",
@@ -324,6 +480,7 @@ impl NewVm {
         }
         let windows = self.os.is_windows();
         let linux = self.os.family == "linux";
+        let retro = self.retro();
         let mut xml = String::new();
         let esc = escape;
         xml += &format!("<domain type=\"{}\">\n", esc(&self.domain_type));
@@ -337,9 +494,16 @@ impl NewVm {
         xml += &format!("  <vcpu>{}</vcpu>\n", self.vcpus);
         xml += "  <os>\n";
         xml += &format!(
-            "    <type arch=\"x86_64\" machine=\"{}\">hvm</type>\n",
+            "    <type arch=\"{}\" machine=\"{}\">hvm</type>\n",
+            esc(&self.arch),
             esc(&self.machine)
         );
+        if retro.is_some() {
+            // A boot floppy first, as a PC of the time: DOS setup reboots
+            // from it after partitioning the disk. An empty drive is
+            // skipped.
+            xml += "    <boot dev=\"fd\"/>\n";
+        }
         // The disk first: while it's empty the firmware falls through to
         // the installer, and once installed it boots without going back
         // into setup.
@@ -348,17 +512,25 @@ impl NewVm {
             xml += "    <boot dev=\"cdrom\"/>\n";
         }
         xml += "  </os>\n";
-        xml += "  <features>\n    <acpi/>\n    <apic/>\n";
+        xml += "  <features>\n";
+        if retro.is_none_or(RetroPc::acpi) {
+            xml += "    <acpi/>\n    <apic/>\n";
+        }
         if windows {
             xml += "    <hyperv mode=\"custom\">\n      <relaxed state=\"on\"/>\n      <vapic state=\"on\"/>\n      <spinlocks state=\"on\" retries=\"8191\"/>\n    </hyperv>\n";
         }
         xml += "  </features>\n";
         // The host's own CPU with KVM; under emulation (TCG) every feature
         // QEMU can emulate, which modern guests (Windows 11) need.
-        xml += if self.domain_type == "kvm" {
-            "  <cpu mode=\"host-passthrough\" check=\"none\" migratable=\"on\"/>\n"
-        } else {
-            "  <cpu mode=\"maximum\" check=\"none\"/>\n"
+        xml += &match &self.cpu_model {
+            Some(model) => format!(
+                "  <cpu mode=\"custom\" match=\"exact\" check=\"none\">\n    <model fallback=\"forbid\">{}</model>\n  </cpu>\n",
+                esc(model)
+            ),
+            None if self.domain_type == "kvm" => {
+                "  <cpu mode=\"host-passthrough\" check=\"none\" migratable=\"on\"/>\n".into()
+            }
+            None => "  <cpu mode=\"maximum\" check=\"none\"/>\n".into(),
         };
         xml += &format!(
             "  <clock offset=\"{}\">\n    <timer name=\"rtc\" tickpolicy=\"catchup\"/>\n    <timer name=\"pit\" tickpolicy=\"delay\"/>\n    <timer name=\"hpet\" present=\"no\"/>\n",
@@ -377,8 +549,13 @@ impl NewVm {
         } else {
             xml += "    <controller type=\"usb\" model=\"qemu-xhci\" ports=\"15\"/>\n";
         }
-        xml += "    <input type=\"tablet\" bus=\"usb\"/>\n";
-        xml += "    <channel type=\"unix\">\n      <target type=\"virtio\" name=\"org.qemu.guest_agent.0\"/>\n    </channel>\n";
+        // Period OSes have no driver for the tablet, and QEMU would send
+        // the pointer to it instead of the PS/2 mouse. Nor do they have
+        // virtio-serial for the agents.
+        if retro.is_none() {
+            xml += "    <input type=\"tablet\" bus=\"usb\"/>\n";
+            xml += "    <channel type=\"unix\">\n      <target type=\"virtio\" name=\"org.qemu.guest_agent.0\"/>\n    </channel>\n";
+        }
         // A serial console on COM1, as virt-manager adds: VM > Serial
         // Console and `virsh console` open it.
         xml += "    <serial type=\"pty\">\n      <target type=\"isa-serial\" port=\"0\"/>\n    </serial>\n";
@@ -386,22 +563,29 @@ impl NewVm {
         if self.spice {
             // SPICE, as virt-manager does, with the agent's channel for
             // clipboard sharing and resizing.
-            xml += "    <channel type=\"spicevmc\">\n      <target type=\"virtio\" name=\"com.redhat.spice.0\"/>\n    </channel>\n";
+            if retro.is_none() {
+                xml += "    <channel type=\"spicevmc\">\n      <target type=\"virtio\" name=\"com.redhat.spice.0\"/>\n    </channel>\n";
+            }
             xml += "    <graphics type=\"spice\" port=\"-1\" autoport=\"yes\">\n      <listen type=\"address\" address=\"127.0.0.1\"/>\n      <image compression=\"off\"/>\n    </graphics>\n";
         } else {
             xml += "    <graphics type=\"vnc\" port=\"-1\" autoport=\"yes\">\n      <listen type=\"address\" address=\"127.0.0.1\"/>\n    </graphics>\n";
         }
         xml += &format!(
             "    <video>\n      <model type=\"{}\"/>\n    </video>\n",
-            if linux { "virtio" } else { "vga" }
+            esc(&self.video)
         );
-        xml += "    <sound model=\"ich9\"/>\n";
+        for model in &self.sounds {
+            xml += &format!("    <sound model=\"{}\"/>\n", esc(model));
+        }
         if self.tpm {
             xml += "    <tpm model=\"tpm-crb\">\n      <backend type=\"emulator\" version=\"2.0\"/>\n    </tpm>\n";
         }
         if linux {
             xml += "    <rng model=\"virtio\">\n      <backend model=\"random\">/dev/urandom</backend>\n    </rng>\n";
             xml += "    <memballoon model=\"virtio\"/>\n";
+        } else if retro.is_some() {
+            // libvirt adds a virtio balloon otherwise: an unknown device.
+            xml += "    <memballoon model=\"none\"/>\n";
         }
         xml += "  </devices>\n</domain>\n";
         self.finish_xml(xml)
@@ -475,6 +659,13 @@ impl NewVm {
                 dom.set_install_media(Some(&cd));
             }
         }
+        if self.retro().is_some() {
+            dom.add_disk(&NewDisk {
+                device: vo_model::DiskDevice::Floppy,
+                bus: DiskBus::Fdc,
+                source: self.floppy.clone(),
+            });
+        }
         if self.disk_bus == DiskBus::Scsi {
             // libvirt would pick an LSI controller, which few guests drive.
             dom.add_device_xml("<controller type='scsi' model='virtio-scsi'/>");
@@ -496,6 +687,17 @@ impl NewVm {
             });
         }
         dom.to_xml()
+    }
+}
+
+/// "Pentium III" for QEMU's `pentium3`.
+pub fn cpu_model_label(model: &str) -> String {
+    match model {
+        "486" => "486".into(),
+        "pentium" => "Pentium".into(),
+        "pentium2" => "Pentium II".into(),
+        "pentium3" => "Pentium III".into(),
+        other => other.into(),
     }
 }
 

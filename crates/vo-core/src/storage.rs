@@ -291,14 +291,16 @@ pub fn parse_size(text: &str) -> Option<u64> {
 /// What a Browse… button is looking for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowseKind {
-    /// An installer or CD image.
+    /// An installer or CD image, or a floppy image.
     Iso,
     /// A disk image (qcow2, raw…).
     Disk,
 }
 
 fn is_iso(v: &VolumeInfo) -> bool {
-    v.format == "iso" || v.name.to_ascii_lowercase().ends_with(".iso")
+    v.format == "iso"
+        || v.name.to_ascii_lowercase().ends_with(".iso")
+        || crate::new_vm::is_floppy_image(&v.name, false)
 }
 
 /// The volumes a Browse… button offers, by name.

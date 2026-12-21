@@ -443,8 +443,15 @@ fn old_windows_gets_the_pc_machine_with_ide() {
         let dom = Domain::parse(&xml).unwrap();
         assert_eq!(dom.machine(), Some("pc"), "{id}");
         assert_eq!(dom.firmware(), Firmware::Bios, "{id}");
+        // Hard disks and CD drives on IDE; DOS and 9x also get a floppy
+        // drive, which can only be on the floppy controller.
         assert!(
-            dom.disks().iter().all(|d| d.bus == DiskBus::Ide),
+            dom.disks().iter().all(|d| d.bus == DiskBus::Ide
+                || (d.device == vo_model::DiskDevice::Floppy && d.bus == DiskBus::Fdc)),
+            "{id}: {xml}"
+        );
+        assert!(
+            dom.disks().iter().any(|d| d.bus == DiskBus::Ide),
             "{id}: {xml}"
         );
         assert!(

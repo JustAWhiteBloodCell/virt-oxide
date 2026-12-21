@@ -1079,3 +1079,108 @@ fn wizard_network_adapter_dropdown() {
     });
     assert_snapshot!("wizard_network_adapter_dropdown", image);
 }
+
+/// Will: DOS and Windows 9x run best under QEMU's emulator, not KVM, and
+/// that's the wizard's choice for them; Advanced on the last step can
+/// still pick KVM, a 32-bit PC and another CPU.
+#[gpui::test]
+fn windows_98_is_emulated_and_advanced_picks_the_engine_arch_and_cpu(cx: &mut TestAppContext) {
+    let (view, cx, events) = wizard(cx);
+    type_into(cx, "iso-path", "/isos/Windows 98 SE.iso");
+    assert_eq!(
+        view.read_with(cx, |w, _| w.vm().os.short_id.clone()),
+        "win98"
+    );
+    let vm = view.read_with(cx, |w, _| w.vm().clone());
+    assert_eq!(vm.domain_type, "qemu");
+    assert_eq!(vm.cpu_model.as_deref(), Some("pentium3"));
+    for _ in 0..4 {
+        click(cx, "wizard-next");
+    }
+    assert_eq!(step(&view, cx), WizardStep::Ready);
+    assert!(cx.debug_bounds("engine-kvm").is_none(), "folded away");
+    click(cx, "engine-advanced");
+    click(cx, "engine-kvm");
+    assert!(view.read_with(cx, |w, _| w.vm().is_kvm()));
+    assert!(
+        view.read_with(cx, |w, _| w.vm().warnings())
+            .iter()
+            .any(|w| w.contains("Windows protection error")),
+        "KVM is cautioned for 9x"
+    );
+    click(cx, "engine-tcg");
+    click(cx, "arch-i686");
+    click(cx, "cpu-pentium2");
+    let vm = view.read_with(cx, |w, _| w.vm().clone());
+    assert!(!vm.is_kvm());
+    assert_eq!(vm.arch, "i686");
+    assert_eq!(vm.cpu_model.as_deref(), Some("pentium2"));
+    click(cx, "wizard-finish");
+    let events = events.borrow();
+    let [WizardEvent::Create { xml, .. }] = events.as_slice() else {
+        panic!("one Create event, got {events:?}");
+    };
+    assert!(xml.starts_with("<domain type=\"qemu\""), "{xml}");
+    assert!(xml.contains("arch=\"i686\""), "{xml}");
+    assert!(xml.contains(">pentium2</model>"), "{xml}");
+}
+
+/// A modern guest offers the same choices, KVM first.
+#[gpui::test]
+fn a_modern_guest_can_be_emulated_from_advanced(cx: &mut TestAppContext) {
+    let (view, cx, _) = wizard(cx);
+    click(cx, "install-later");
+    view.update(cx, |w, cx| w.go_to(WizardStep::Ready, cx));
+    click(cx, "engine-advanced");
+    assert!(view.read_with(cx, |w, _| w.vm().is_kvm()));
+    click(cx, "engine-tcg");
+    assert_eq!(
+        view.read_with(cx, |w, _| w.vm().domain_type.clone()),
+        "qemu"
+    );
+    click(cx, "cpu-best");
+    assert_eq!(view.read_with(cx, |w, _| w.vm().cpu_model.clone()), None);
+}
+
+/// DOS installs from floppies: an image given as the installer goes in
+/// the floppy drive, which the VM boots first.
+#[gpui::test]
+fn a_dos_boot_floppy_goes_in_the_floppy_drive(cx: &mut TestAppContext) {
+    let (view, cx, events) = wizard(cx);
+    type_into(cx, "iso-path", "/isos/dos622-disk1.img");
+    view.update(cx, |w, cx| w.pick_os(Some("msdos6.22".into()), cx));
+    let vm = view.read_with(cx, |w, _| w.vm().clone());
+    assert_eq!(vm.floppy.as_deref(), Some("/isos/dos622-disk1.img"));
+    assert_eq!(vm.iso, None);
+    view.update(cx, |w, cx| w.finish(cx));
+    let events = events.borrow();
+    let [WizardEvent::Create { xml, .. }] = events.as_slice() else {
+        panic!("one Create event, got {events:?}");
+    };
+    let d = Domain::parse(xml).unwrap();
+    let fd = d
+        .disks()
+        .into_iter()
+        .find(|d| d.device == vo_model::DiskDevice::Floppy)
+        .expect("a floppy drive");
+    assert_eq!(fd.source.as_deref(), Some("/isos/dos622-disk1.img"));
+}
+
+#[test]
+fn wizard_ready_windows_98_advanced() {
+    let mut s = snap();
+    let image = s.render_view(size(px(920.), px(1000.)), |window, cx| {
+        vo_ui::init_components(cx);
+        let mut w = NewVmWizard::new(
+            Arc::new(OsDb::builtin()),
+            vec![local_host(), remote_host()],
+            0,
+            cx,
+        );
+        w.set_iso("/home/will/isos/Windows 98 SE.iso", window, cx);
+        w.go_to(WizardStep::Ready, cx);
+        w.show_engine_advanced(cx);
+        w
+    });
+    assert_snapshot!("wizard_ready_windows_98_advanced", image);
+}

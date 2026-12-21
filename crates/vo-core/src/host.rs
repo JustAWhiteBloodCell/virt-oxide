@@ -203,6 +203,9 @@ pub struct HostResources {
     /// The network adapters the host's QEMU emulates (empty if it couldn't
     /// be asked; see [`crate::nic::models_for`]).
     pub nic_models: Vec<crate::nic::NicModel>,
+    /// Every device the host's QEMU has, by `-device help` name (empty if
+    /// it couldn't be asked).
+    pub qemu_devices: Vec<String>,
     /// Vulkan drivers on the host, if they can be read from here (a host
     /// on this computer).
     pub vulkan: Option<Vec<String>>,
@@ -501,8 +504,8 @@ struct Worker<C, E> {
     /// for domains it hasn't seen.
     gpu: HashMap<String, bool>,
     history_store: Option<XmlHistory>,
-    /// The host QEMU's network adapters, asked once per connection.
-    nic_models: std::cell::RefCell<Option<Vec<crate::nic::NicModel>>>,
+    /// The host QEMU's `-device help`, asked once per connection.
+    device_help: std::cell::RefCell<Option<String>>,
     /// This host's part of it, once connected.
     history: Option<HostXmlHistory>,
 }
@@ -522,7 +525,7 @@ where
             last: None,
             gpu: HashMap::new(),
             history_store: None,
-            nic_models: Default::default(),
+            device_help: Default::default(),
             history: None,
         }
     }
@@ -565,7 +568,7 @@ where
                 }));
                 self.history = self.history_store.as_ref().map(|h| h.host(hv.uri()));
                 self.hv = Some(hv);
-                *self.nic_models.borrow_mut() = None;
+                *self.device_help.borrow_mut() = None;
                 self.last = None;
                 (self.emit)(HostEvent::Connected);
                 self.refresh();
@@ -873,14 +876,14 @@ where
     }
 
     /// Emits the networks and storage pools VM Settings offers.
-    /// The network adapters the host's QEMU has: its `-device help`, run
-    /// here or over the connection's ssh. Asked once; empty if it can't be.
-    fn nic_models(&self) -> Vec<crate::nic::NicModel> {
-        if let Some(m) = self.nic_models.borrow().as_ref() {
+    /// The host's QEMU's `-device help`, run here or over the
+    /// connection's ssh. Asked once; empty if it can't be.
+    fn device_help(&self) -> String {
+        if let Some(m) = self.device_help.borrow().as_ref() {
             return m.clone();
         }
         let Some(hv) = self.hv.as_deref() else {
-            return Vec::new();
+            return String::new();
         };
         let uri = hv.uri();
         let path = (crate::connection::Driver::from_uri(uri)
@@ -904,14 +907,15 @@ where
                 std::process::Command::new("ssh").args(args).output().ok()
             }
         });
-        let models = output
-            .map(|o| crate::nic::parse_device_help(&String::from_utf8_lossy(&o.stdout)))
+        let text = output
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
-        *self.nic_models.borrow_mut() = Some(models.clone());
-        models
+        *self.device_help.borrow_mut() = Some(text.clone());
+        text
     }
 
     fn resources(&self) {
+        let help = self.device_help();
         let Some(hv) = self.hv.as_deref() else { return };
         (self.emit)(HostEvent::Resources(HostResources {
             networks: hv.networks().unwrap_or_default(),
@@ -919,7 +923,8 @@ where
             pci: hv.host_pci_devices().unwrap_or_default(),
             usb: hv.host_usb_devices().unwrap_or_default(),
             hypervisor_version: hv.hypervisor_version().ok(),
-            nic_models: self.nic_models(),
+            nic_models: crate::nic::parse_device_help(&help),
+            qemu_devices: crate::nic::parse_device_names(&help),
             vulkan: is_local(hv.uri()).then(crate::gpu::vulkan_drivers),
             memory_kib: hv.host_memory_kib().ok(),
         }));

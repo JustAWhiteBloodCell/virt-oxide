@@ -114,6 +114,7 @@ pub fn local_resources() -> vo_core::host::HostResources {
         usb: host_usb(),
         hypervisor_version: Some(10_001_000),
         nic_models: Vec::new(),
+        qemu_devices: Vec::new(),
         vulkan: Some(vec!["radeon".into()]),
         memory_kib: Some(32 << 20),
     }

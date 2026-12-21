@@ -105,6 +105,54 @@ fn libvirt_accepts_every_kind_of_new_vm() {
     }
 }
 
+/// DOS and Windows 9x as the wizard makes them (emulated, a Pentium-class
+/// CPU, Sound Blaster, PC speaker, Cirrus, PCnet or NE2000, a floppy
+/// drive, no ACPI before 98) start on the real QEMU: defining alone
+/// doesn't prove QEMU has the devices. So do the Advanced choices: a
+/// 32-bit PC (qemu-system-i386) and KVM, where the host has it.
+#[test]
+fn dos_and_windows_9x_start_as_period_pcs() {
+    let mut hv = real_or_skip!();
+    let caps = caps(&hv);
+    let db = OsDb::builtin();
+    let disk = std::env::temp_dir().join("vo-real-retro.img");
+    std::fs::write(&disk, vec![0u8; 1 << 20]).unwrap();
+    let mut c = Cleanup(&mut hv, Vec::new());
+    let mut cases: Vec<(&str, &str, Option<bool>)> = vec![
+        ("msdos6.22", "x86_64", None),
+        ("win3.1", "x86_64", None),
+        ("win95", "x86_64", None),
+        ("win98", "x86_64", None),
+        ("winme", "i686", None),
+        ("win95", "i686", None),
+    ];
+    if caps.kvm {
+        cases.push(("win98", "x86_64", Some(true)));
+    }
+    for (i, (id, arch, kvm)) in cases.into_iter().enumerate() {
+        let mut vm = NewVm::new(&db.profile(id).unwrap(), &caps, &[]);
+        vm.name = format!("vo-real-retro-{i}-{id}");
+        vm.existing_disk = Some(disk.to_string_lossy().into_owned());
+        vm.arch = arch.into();
+        if let Some(k) = kvm {
+            vm.set_kvm(k);
+        }
+        vm.network = Some(vo_model::NetSource::User);
+        let xml = vm.to_xml();
+        c.define(&xml)
+            .unwrap_or_else(|e| panic!("{id}: libvirt refused it: {e}\n{xml}"));
+        let kept = c.0.domain_xml(&vm.name).unwrap();
+        let cpu = vm.cpu_model.clone().unwrap();
+        assert!(kept.contains(&format!(">{cpu}</model>")), "{id}: {kept}");
+        assert!(kept.contains(&format!("arch='{arch}'")), "{id}: {kept}");
+        assert!(kept.contains("<sound model='sb16'"), "{id}");
+        c.0.start(&vm.name)
+            .unwrap_or_else(|e| panic!("{id} ({arch}): QEMU didn't start it: {e}\n{xml}"));
+        assert_eq!(c.0.state(&vm.name).unwrap(), PowerState::Running, "{id}");
+        let _ = c.0.destroy(&vm.name);
+    }
+}
+
 /// A VM made with SPICE OpenGL (as virt-manager does), switched to
 /// off-screen 3D for the console, is one libvirt takes.
 #[test]

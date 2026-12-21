@@ -654,3 +654,56 @@ fn settings_serial_page() {
     });
     assert_snapshot!("settings_serial_page", image);
 }
+
+/// A DOS VM's floppy drive takes a boot disk image and ejects it, like
+/// the CD drive, and stays on the floppy controller.
+fn dos_dialog(cx: &mut TestAppContext) -> (Entity<SettingsDialog>, &mut VisualTestContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) =
+        cx.add_window_view(|_, cx| SettingsDialog::new(dos_vm(), fixtures::modern_caps(), cx));
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn dos_vm() -> Domain {
+    let db = vo_core::osinfo::OsDb::builtin();
+    let mut vm = vo_core::new_vm::NewVm::new(
+        &db.profile("msdos6.22").unwrap(),
+        &fixtures::modern_caps(),
+        &[],
+    );
+    vm.existing_disk = Some("/var/lib/libvirt/images/dos.qcow2".into());
+    vm.floppy = Some("/isos/dos622-disk1.img".into());
+    Domain::parse(&vm.to_xml()).unwrap()
+}
+
+#[gpui::test]
+fn a_floppy_drive_takes_and_ejects_a_disk_image(cx: &mut TestAppContext) {
+    let (view, cx) = dos_dialog(cx);
+    // The hard disk, the CD drive, then the floppy drive.
+    click(cx, "hardware-disk-2");
+    assert!(cx.debug_bounds("disk-bus-sata").is_none(), "no bus to pick");
+    click(cx, "cd-eject");
+    assert_eq!(saved(&view, cx).disks()[2].source, None);
+    click(cx, "cd-iso");
+    cx.simulate_input("/isos/dos622-disk2.img");
+    cx.run_until_parked();
+    let d = saved(&view, cx);
+    assert_eq!(
+        d.disks()[2].source.as_deref(),
+        Some("/isos/dos622-disk2.img")
+    );
+    assert_eq!(d.disks()[2].bus, DiskBus::Fdc);
+}
+
+#[test]
+fn settings_floppy_page() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(dos_vm(), fixtures::modern_caps(), cx);
+        d.show(SettingsPage::Disk(2), cx);
+        d
+    });
+    assert_snapshot!("settings_floppy_page", image);
+}
