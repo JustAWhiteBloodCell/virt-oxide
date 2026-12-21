@@ -326,9 +326,12 @@ Done (the host read again). It sees to:
   and QEMU refuses Venus ("Property 'virtio-vga.venus' not found").
 - Venus in QEMU (9.2+), virglrenderer's render server and a Vulkan driver.
 - The GPU's render node for QEMU's user (it joins the `render` group).
-- libvirt's seccomp sandbox, which stops QEMU starting the render server:
-  `seccomp_sandbox = 0` in `qemu.conf`, for every VM on the host (the old
-  file is kept as `qemu.conf.virt-oxide.bak`).
+- libvirt's seccomp sandbox is left on. Its `spawn=deny` rule would stop
+  QEMU starting the render server, so a Venus VM drops libvirt's sandbox
+  (`<qemu:capabilities>`) and carries the same one without that rule
+  (`<qemu:commandline>`); the render server inherits it. Nothing changes on
+  the host, and only Venus VMs are affected (libvirt marks them tainted for
+  using `qemu:capabilities`).
 - SELinux: a module letting `svirt_t` give the render server its own process
   group (`setpgid`).
 - AppArmor: rules in libvirt's QEMU profile for the render server, Vulkan

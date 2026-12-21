@@ -5,9 +5,11 @@
 //!   are a separate package. Without them libvirt quietly gives a 3D VM a
 //!   2D `virtio-vga`, which then refuses `venus`.
 //! - Venus runs in virglrenderer's render server, a process QEMU starts.
-//!   libvirt's default seccomp sandbox (`spawn=deny`) forbids that, and
-//!   SELinux (`setpgid` for `svirt_t`) and AppArmor (the render server,
-//!   Vulkan drivers and `/dev/dri`) block it too.
+//!   libvirt's seccomp sandbox (`spawn=deny`) forbids that; Venus VMs carry
+//!   their own sandbox without that one rule (see `vo_model::display`), so
+//!   the host's stays as it is. SELinux (`setpgid` for `svirt_t`) and
+//!   AppArmor (the render server, Vulkan drivers and `/dev/dri`) block it
+//!   too.
 //! - The emulator's user needs the GPU's render node, which some
 //!   distributions give only to the `render` group.
 //!
@@ -549,29 +551,19 @@ pub fn steps(p: &Probe) -> Vec<Step> {
         .fix(Some(Fix::Shell(format!("usermod -a -G {group} {user}"))))
     });
 
-    let seccomp_fix = Some(Fix::Shell(SECCOMP_FIX.into()));
-    out.push(match p.seccomp {
-        Some(false) => Step::new(
-            StepId::Seccomp,
-            "QEMU sandbox lets Venus start",
-            State::Ready,
-            "libvirt's seccomp sandbox is off, so QEMU can start the render server.",
-        ),
-        Some(true) => Step::new(
-            StepId::Seccomp,
-            "QEMU sandbox lets Venus start",
-            State::Needed,
-            "libvirt's seccomp sandbox stops QEMU starting processes, and Venus's render server is one. Turning it off (seccomp_sandbox = 0) applies to every VM on this host; SELinux or AppArmor still confine them.",
-        )
-        .fix(seccomp_fix),
-        None => Step::new(
-            StepId::Seccomp,
-            "QEMU sandbox lets Venus start",
-            State::Unknown,
-            "Only root can read /etc/libvirt/qemu.conf. Its seccomp sandbox, on unless turned off, stops QEMU starting Venus's render server; setup turns it off (for every VM on this host).",
-        )
-        .fix(seccomp_fix),
-    });
+    // libvirt's seccomp sandbox (`spawn=deny`) would stop QEMU starting the
+    // render server. The host's setting is left alone: each Venus VM drops
+    // libvirt's sandbox and gets the same one back without `spawn=deny`
+    // (`vo_model::VENUS_SANDBOX`), which the render server inherits.
+    out.push(Step::new(
+        StepId::Seccomp,
+        "QEMU sandbox lets Venus start",
+        State::Ready,
+        match p.seccomp {
+            Some(false) => "libvirt's seccomp sandbox is off on this host. virt-oxide leaves that as it is; Venus VMs bring their own sandbox, which forbids everything libvirt's does except starting the render server.",
+            _ => "libvirt's seccomp sandbox stays on for this host. Venus VMs get the same sandbox with one rule left out (spawn=deny), so QEMU can start the render server, which inherits the rest. Set per VM: nothing changes on the host.",
+        },
+    ));
 
     if let Some(enforcing) = p.selinux {
         let fix = Some(Fix::Shell(selinux_fix()));
@@ -639,15 +631,6 @@ pub fn anything_to_fix(steps: &[Step]) -> bool {
         .iter()
         .any(|s| s.fix.is_some() && matches!(s.state, State::Needed | State::Unknown))
 }
-
-const SECCOMP_FIX: &str = r#"conf="${ROOT:-}/etc/libvirt/qemu.conf"
-[ -e "$conf.virt-oxide.bak" ] || cp -p "$conf" "$conf.virt-oxide.bak"
-if grep -Eq '^[[:space:]]*#?[[:space:]]*seccomp_sandbox[[:space:]]*=' "$conf"; then
-  sed -i -E 's/^[[:space:]]*#?[[:space:]]*seccomp_sandbox[[:space:]]*=.*/seccomp_sandbox = 0/' "$conf"
-else
-  echo 'seccomp_sandbox = 0' >> "$conf"
-fi
-restart=1"#;
 
 fn selinux_fix() -> String {
     format!(

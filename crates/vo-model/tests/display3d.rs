@@ -263,3 +263,70 @@ fn switching_3d_lets_libvirt_pick_the_3d_display_device_again() {
         assert!(!xml.contains("device="), "{accel:?}: {xml}");
     }
 }
+
+/// Venus runs in a render server QEMU starts, which libvirt's seccomp
+/// sandbox (`spawn=deny`) forbids. Only a Venus VM is let off that one
+/// rule: libvirt's `-sandbox` is dropped for it and the same sandbox is
+/// put back without `spawn=deny`. Nothing changes on the host.
+#[test]
+fn venus_keeps_qemus_sandbox_except_starting_the_render_server() {
+    let mut d = vnc();
+    d.set_display3d(&Display3d {
+        accel: Accel::Venus,
+        render_node: None,
+    });
+    let xml = d.to_xml();
+    assert!(
+        xml.contains("<qemu:del capability=\"seccomp-sandbox\""),
+        "libvirt's own -sandbox is dropped: {xml}"
+    );
+    assert!(xml.contains("<qemu:arg value=\"-sandbox\""), "{xml}");
+    assert!(
+        xml.contains(
+            "<qemu:arg value=\"on,obsolete=deny,elevateprivileges=deny,resourcecontrol=deny\""
+        ),
+        "every other rule stays: {xml}"
+    );
+    assert!(!xml.contains("spawn"), "{xml}");
+    let again = reparse(&d);
+    assert_eq!(again.display3d().accel, Accel::Venus);
+
+    // Setting it twice adds nothing more; virgl needs none of it.
+    let mut twice = again.clone();
+    twice.set_display3d(&again.display3d());
+    assert_eq!(twice.to_xml().matches("value=\"-sandbox\"").count(), 1);
+    assert_eq!(twice.to_xml().matches("seccomp-sandbox").count(), 1);
+    for accel in [Accel::Virgl, Accel::Basic] {
+        let mut d = again.clone();
+        d.set_display3d(&Display3d {
+            accel,
+            render_node: None,
+        });
+        let xml = d.to_xml();
+        assert!(!xml.contains("sandbox"), "{accel:?}: {xml}");
+        assert!(!xml.contains("qemu:capabilities"), "{accel:?}: {xml}");
+    }
+}
+
+/// QEMU arguments and capability changes made by hand stay when Venus
+/// comes and goes.
+#[test]
+fn venus_leaves_hand_made_qemu_arguments_alone() {
+    let own = "<domain type='kvm' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>
+  <name>tuned</name>
+  <memory unit='KiB'>4194304</memory>
+  <devices><graphics type='vnc' port='-1' autoport='yes'/></devices>
+  <qemu:commandline><qemu:arg value='-overcommit'/><qemu:arg value='cpu-pm=on'/></qemu:commandline>
+  <qemu:capabilities><qemu:add capability='blockdev'/></qemu:capabilities>
+</domain>";
+    let mut d = Domain::parse(own).unwrap();
+    d.set_display3d(&Display3d {
+        accel: Accel::Venus,
+        render_node: None,
+    });
+    d.set_display3d(&Display3d::default());
+    let xml = d.to_xml();
+    assert!(xml.contains("cpu-pm=on"), "{xml}");
+    assert!(xml.contains("capability=\"blockdev\""), "{xml}");
+    assert!(!xml.contains("sandbox"), "{xml}");
+}

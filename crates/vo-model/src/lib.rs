@@ -11,7 +11,8 @@ pub use boot::BootDevice;
 mod display;
 pub mod network;
 pub use display::{
-    Accel, Display3d, Extra, FolderDriver, MAX_VIRTIOFS_TAG, SharedFolder, folder_tag,
+    Accel, Display3d, Extra, FolderDriver, MAX_VIRTIOFS_TAG, SharedFolder, VENUS_SANDBOX,
+    folder_tag,
 };
 mod serial;
 pub use serial::SerialPort;

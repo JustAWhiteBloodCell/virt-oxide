@@ -1,7 +1,8 @@
 //! Set Up 3D Acceleration: a wizard that gets a host ready for virgl and
 //! Venus. Check lists what the host has and lacks (QEMU's GL display
 //! package, virglrenderer's render server, a Vulkan driver, the GPU's
-//! permissions, libvirt's seccomp sandbox, SELinux or AppArmor); Review
+//! permissions, SELinux or AppArmor; libvirt's seccomp sandbox is handled
+//! per VM and never changed on the host); Review
 //! shows the commands that fix it, which run as root; Done reads the host
 //! again and says what's left.
 
@@ -289,10 +290,6 @@ impl Host3dDialog {
     fn review_page(&self, cx: &mut Context<Self>) -> (gpui::AnyElement, Vec<gpui::AnyElement>) {
         let t = self.theme;
         let script = self.script().unwrap_or_default();
-        let seccomp = self
-            .steps()
-            .iter()
-            .any(|s| s.id == StepId::Seccomp && s.state != State::Ready);
         let how = if self.local {
             "These commands run as root on this computer: you'll be asked for your password."
         } else {
@@ -306,14 +303,6 @@ impl Host3dDialog {
             .gap(px(10.))
             .child(div().text_color(t.text_body).child(how))
             .child(self.mono_box("host3d-script", script.clone()))
-            .when(seccomp, |d| {
-                d.child(
-                    div()
-                        .text_size(text_xs())
-                        .text_color(t.text_muted)
-                        .child("Turning off libvirt's seccomp sandbox applies to every VM on this host. SELinux or AppArmor still confine each one. The old qemu.conf is kept as qemu.conf.virt-oxide.bak."),
-                )
-            })
             .when(self.applying, |d| {
                 d.child(
                     div()

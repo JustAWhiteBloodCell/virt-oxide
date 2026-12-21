@@ -13,6 +13,10 @@ const QEMU_NS: &str = "http://libvirt.org/schemas/domain/qemu/1.0";
 /// The alias virt-oxide gives the video device so the override can find it.
 /// libvirt requires user aliases to start with `ua-`.
 const VIDEO_ALIAS: &str = "ua-video0";
+/// libvirt's own sandbox (`qemu_command.c`) without `spawn=deny`, which
+/// would stop QEMU starting virglrenderer's render server. The render
+/// server inherits it.
+pub const VENUS_SANDBOX: &str = "on,obsolete=deny,elevateprivileges=deny,resourcecontrol=deny";
 /// Host memory window for Venus blob resources (4 GiB).
 const VENUS_HOSTMEM: &str = "4294967296";
 
@@ -149,6 +153,7 @@ impl Domain {
             mb.children.push(XMLNode::Element(source));
             mb.children.push(XMLNode::Element(access));
             self.add_venus_override();
+            self.add_venus_sandbox();
         }
     }
 
@@ -581,6 +586,7 @@ impl Domain {
             self.drop_our_shared_memory();
         }
         self.remove_venus_override();
+        self.remove_venus_sandbox();
     }
 
     /// The `venus` property in our `qemu:override`, if present.
@@ -593,7 +599,8 @@ impl Domain {
             .find(|p| attr(p, "name") == Some("venus") && attr(p, "value") == Some("true"))
     }
 
-    fn add_venus_override(&mut self) {
+    /// A new element in the qemu namespace, declaring it on the domain.
+    fn qemu_element(&mut self, name: &str) -> Element {
         let ns = self
             .root
             .namespaces
@@ -606,41 +613,129 @@ impl Domain {
                 .find(|(_, u)| *u == QEMU_NS)
                 .map(|(p, _)| p.clone())
                 .expect("just ensured");
-        let ns = ns.clone();
-        let q = |name: &str| {
-            let mut e = Element::new(name);
-            e.prefix = Some(prefix.clone());
-            e.namespace = Some(QEMU_NS.to_owned());
-            e.namespaces = Some(ns.clone());
-            e
+        let mut e = Element::new(name);
+        e.prefix = Some(prefix);
+        e.namespace = Some(QEMU_NS.to_owned());
+        e.namespaces = Some(ns.clone());
+        e
+    }
+
+    /// The domain's `<qemu:NAME>`, made if it has none.
+    fn qemu_section(&mut self, name: &str) -> &mut Element {
+        let at = self.root.children.iter().position(|n| {
+            n.as_element()
+                .is_some_and(|e| e.name == name && e.namespace.as_deref() == Some(QEMU_NS))
+        });
+        let at = match at {
+            Some(i) => i,
+            None => {
+                let e = self.qemu_element(name);
+                self.root.children.push(XMLNode::Element(e));
+                self.root.children.len() - 1
+            }
         };
-        let mut frontend = q("frontend");
+        self.root.children[at].as_mut_element().expect("an element")
+    }
+
+    /// Venus's sandbox on its own (Venus sets it): libvirt's seccomp
+    /// sandbox dropped for this VM and [`VENUS_SANDBOX`] in its place, or
+    /// not.
+    pub fn set_venus_sandbox(&mut self, on: bool) {
+        self.remove_venus_sandbox();
+        if on {
+            self.add_venus_sandbox();
+        }
+    }
+
+    /// Venus's render server is a process QEMU starts: libvirt's sandbox
+    /// is dropped for this VM only and put back without `spawn=deny`.
+    fn add_venus_sandbox(&mut self) {
+        let mut del = self.qemu_element("del");
+        del.attributes
+            .insert("capability".into(), "seccomp-sandbox".into());
+        self.qemu_section("capabilities")
+            .children
+            .push(XMLNode::Element(del));
+        let args: Vec<Element> = ["-sandbox", VENUS_SANDBOX]
+            .into_iter()
+            .map(|v| {
+                let mut a = self.qemu_element("arg");
+                a.attributes.insert("value".into(), v.into());
+                a
+            })
+            .collect();
+        self.qemu_section("commandline")
+            .children
+            .extend(args.into_iter().map(XMLNode::Element));
+    }
+
+    fn remove_venus_sandbox(&mut self) {
+        let in_qemu =
+            |e: &Element, name: &str| e.name == name && e.namespace.as_deref() == Some(QEMU_NS);
+        for e in self
+            .root
+            .children
+            .iter_mut()
+            .filter_map(XMLNode::as_mut_element)
+        {
+            if in_qemu(e, "capabilities") {
+                e.children.retain(|n| {
+                    n.as_element().is_none_or(|d| {
+                        !(d.name == "del" && attr(d, "capability") == Some("seccomp-sandbox"))
+                    })
+                });
+            } else if in_qemu(e, "commandline") {
+                let value = |n: &XMLNode| {
+                    n.as_element()
+                        .and_then(|a| attr(a, "value"))
+                        .map(str::to_owned)
+                };
+                let mut kept: Vec<XMLNode> = Vec::new();
+                // Whitespace between the arguments would part the pair.
+                let mut it = std::mem::take(&mut e.children)
+                    .into_iter()
+                    .filter(|n| !matches!(n, XMLNode::Text(t) if t.trim().is_empty()))
+                    .peekable();
+                while let Some(n) = it.next() {
+                    if value(&n).as_deref() == Some("-sandbox")
+                        && it.peek().and_then(value).as_deref() == Some(VENUS_SANDBOX)
+                    {
+                        it.next();
+                        continue;
+                    }
+                    kept.push(n);
+                }
+                e.children = kept;
+            }
+        }
+        self.root.children.retain(|n| {
+            n.as_element().is_none_or(|e| {
+                !(in_qemu(e, "capabilities") || in_qemu(e, "commandline"))
+                    || e.children.iter().any(|c| c.as_element().is_some())
+            })
+        });
+    }
+
+    fn add_venus_override(&mut self) {
+        let q = |this: &mut Self, name: &str| this.qemu_element(name);
+        let mut frontend = q(self, "frontend");
         for (name, ty, value) in [
             ("venus", "bool", "true"),
             ("hostmem", "unsigned", VENUS_HOSTMEM),
         ] {
-            let mut p = q("property");
+            let mut p = q(self, "property");
             p.attributes.insert("name".into(), name.into());
             p.attributes.insert("type".into(), ty.into());
             p.attributes.insert("value".into(), value.into());
             frontend.children.push(XMLNode::Element(p));
         }
-        let mut device = q("device");
+        let mut device = q(self, "device");
         device.attributes.insert("alias".into(), VIDEO_ALIAS.into());
         device.children.push(XMLNode::Element(frontend));
 
-        let existing = self.root.children.iter_mut().find_map(|n| {
-            n.as_mut_element()
-                .filter(|e| e.name == "override" && e.namespace.as_deref() == Some(QEMU_NS))
-        });
-        match existing {
-            Some(o) => o.children.push(XMLNode::Element(device)),
-            None => {
-                let mut o = q("override");
-                o.children.push(XMLNode::Element(device));
-                self.root.children.push(XMLNode::Element(o));
-            }
-        }
+        self.qemu_section("override")
+            .children
+            .push(XMLNode::Element(device));
     }
 
     fn remove_venus_override(&mut self) {

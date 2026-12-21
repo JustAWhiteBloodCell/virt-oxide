@@ -231,7 +231,13 @@ fn a_fresh_fedora_lacks_the_gl_package_the_sandbox_and_selinux_room() {
         Some(Fix::Packages(vec!["mesa-vulkan-drivers".into()]))
     );
     assert_eq!(step(&s, StepId::RenderAccess).state, State::Needed);
-    assert_eq!(step(&s, StepId::Seccomp).state, State::Needed);
+    // The host's sandbox stays on: Venus VMs get theirs without spawn=deny.
+    let sandbox = step(&s, StepId::Seccomp);
+    assert_eq!(sandbox.state, State::Ready);
+    assert!(
+        sandbox.fix.is_none(),
+        "the host's qemu.conf is never touched"
+    );
     assert_eq!(
         step(&s, StepId::SeLinux).state,
         State::Unknown,
@@ -337,16 +343,13 @@ fn setup_fixes_fedora_and_reads_the_host_back() {
         "{log}"
     );
     let conf = std::fs::read_to_string(root.join("etc/libvirt/qemu.conf")).unwrap();
-    assert!(conf.contains("\nseccomp_sandbox = 0\n"), "{conf}");
-    assert!(
-        conf.contains("#user = \"qemu\""),
-        "the rest is left alone: {conf}"
-    );
-    assert!(root.join("etc/libvirt/qemu.conf.virt-oxide.bak").exists());
+    assert!(!conf.contains("seccomp_sandbox = 0"), "{conf}");
+    assert!(!root.join("etc/libvirt/qemu.conf.virt-oxide.bak").exists());
+    assert!(!script.contains("seccomp_sandbox = 0"), "{script}");
     // The script's own probe is what the wizard shows after.
     let after = Probe::parse(&out);
-    assert_eq!(after.seccomp, Some(false), "{out}");
-    assert_eq!(step(&steps(&after), StepId::Seccomp).state, State::Ready);
+    assert_eq!(after.vulkan, ["lvp"], "{out}");
+    assert_eq!(after.seccomp, Some(true), "still on");
 }
 
 #[test]

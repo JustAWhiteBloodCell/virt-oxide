@@ -719,3 +719,38 @@ fn setting_up_3d_on_the_real_host_leaves_it_ready_and_vms_starting() {
         PowerState::Running
     );
 }
+
+/// A Venus VM's own seccomp sandbox: libvirt takes the definition, drops
+/// its `-sandbox` for this VM only, and QEMU starts with every rule of
+/// libvirt's but `spawn=deny` (so it can start Venus's render server).
+/// The host's qemu.conf is untouched.
+#[test]
+fn a_venus_vm_runs_with_libvirts_sandbox_except_spawn() {
+    let mut hv = real_or_skip!();
+    let ty = domain_type(&hv);
+    let xml = format!(
+        "<domain type='{ty}'><name>vo-real-venus-sandbox</name><memory unit='MiB'>128</memory>\
+         <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+         <graphics type='vnc' autoport='yes'><listen type='address' address='127.0.0.1'/></graphics>\
+         <video><model type='vga'/></video></devices></domain>"
+    );
+    let mut d = Domain::parse(&xml).unwrap();
+    d.set_venus_sandbox(true);
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(&d.to_xml())
+        .expect("libvirt takes the per-VM sandbox");
+    c.0.start("vo-real-venus-sandbox")
+        .expect("QEMU starts under it");
+    let cmdline = std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|e| std::fs::read(e.ok()?.path().join("cmdline")).ok())
+        .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
+        .find(|c| c.contains("guest=vo-real-venus-sandbox"))
+        .expect("QEMU is running");
+    assert!(
+        cmdline.contains(&format!("-sandbox {}", vo_model::VENUS_SANDBOX)),
+        "{cmdline}"
+    );
+    assert!(!cmdline.contains("spawn=deny"), "{cmdline}");
+    assert_eq!(cmdline.matches("-sandbox").count(), 1, "{cmdline}");
+}
