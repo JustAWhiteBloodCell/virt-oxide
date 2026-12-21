@@ -165,7 +165,8 @@ in the guide.
 - Console keys are sent for a US keyboard layout.
 - SSH hosts need key or agent authentication.
 - bhyve hosts have no TPM, pause or snapshots (libvirt's bhyve driver doesn't
-  support them).
+  support them), and FreeBSD has no macvtap. NAT on bhyve needs pf set up
+  ([how](docs/guide.md#networking-on-bhyve)).
 
 ## Getting help
 

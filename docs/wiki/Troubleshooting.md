@@ -69,6 +69,16 @@ make sure **VM Settings > Guest integration** has the SPICE agent channel on.
 **Some keys type the wrong character.** Keys are sent as a US layout. Set
 the guest's keyboard layout to US for now.
 
+## Networking
+
+**A VM on a bhyve host's NAT network has an address but no internet.** pf
+is off, or `/etc/pf.conf` doesn't include libvirt's anchors. The Virtual
+Network Editor says which; the fix is in
+[Networking on bhyve](https://github.com/justawhitebloodcell/virt-oxide/blob/main/docs/guide.md#networking-on-bhyve).
+
+**A VM on a bridged network won't start.** Check the bridge exists on the
+host. The Virtual Network Editor warns when it doesn't.
+
 ## Snapshots
 
 **Going to an external snapshot fails with an error about an ISO.** On

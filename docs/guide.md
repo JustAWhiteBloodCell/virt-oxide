@@ -277,6 +277,38 @@ sysrc libvirtd_enable=YES kld_list+="vmm nmdm if_bridge pf"
 service libvirtd start
 ```
 
+### Networking on bhyve
+
+libvirt's NAT on FreeBSD is pf rules, which do nothing until pf is on and
+`/etc/pf.conf` includes libvirt's anchors. Without them NAT guests get an
+address and reach the host, but not the internet. As root:
+
+```sh
+cat >> /etc/pf.conf <<'PF'
+nat-anchor "libvirt/*"
+anchor "libvirt/*"
+pass all
+PF
+sysrc pf_enable=YES
+service pf start
+```
+
+Put the anchors before your own rules, and leave out `pass all` if you
+have a ruleset. (libvirt's docs write `libvirt\*`, which pf takes as a
+literal anchor name; use `libvirt/*`.) The Virtual Network Editor checks
+this and says what's missing.
+
+For bridged networking, make a bridge with your wired card in it:
+
+```sh
+sysrc cloned_interfaces+="bridge0" ifconfig_bridge0="addm em0 up"
+```
+
+The editor and VM Settings list the host's cards and bridges (read with
+`ifconfig` over the same ssh connection, as bhyve has no libvirt API for
+them). FreeBSD has no macvtap, so that mode and the Direct adapter aren't
+offered. NAT, routed, host-only, bridged and user-mode adapters all work.
+
 ## Files virt-oxide keeps
 
 All of these are plain text or plain files you can edit or delete.
