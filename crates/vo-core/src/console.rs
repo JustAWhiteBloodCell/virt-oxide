@@ -317,10 +317,12 @@ fn run(
 ) -> Result<(), VncError> {
     // A display that isn't VNC (SPICE waits for the client to speak
     // first) would otherwise leave us waiting forever.
-    stream.set_read_timeout(Some(handshake))?;
+    // Best effort: macOS refuses socket options (EINVAL) once the other
+    // end has closed, and then the read below ends at once anyway.
+    let _ = stream.set_read_timeout(Some(handshake));
     let timer = stream.try_clone()?;
     let mut client = Client::connect(stream)?;
-    timer.set_read_timeout(None)?;
+    let _ = timer.set_read_timeout(None);
     let (width, height) = (client.width(), client.height());
     *shared.fb.lock().expect("console framebuffer") = Some(Framebuffer::new(width, height));
     *shared.input.lock().expect("console input") = Some(client.input());
