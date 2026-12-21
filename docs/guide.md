@@ -280,7 +280,9 @@ Pages:
 - **Guest integration**: the USB tablet (it fixes a drifting pointer), the
   QEMU and SPICE agent channels, a virtio RNG and a sound card.
 - **Shared folders**: share host folders with the guest over virtiofs or
-  9p (pick which before Add). virtiofs is faster; virt-oxide turns on the
+  9p (pick which before Add). A folder is mounted by its name, which is the
+  folder's own unless you type one beside the path; Rename on its row
+  changes it later. virtiofs is faster; virt-oxide turns on the
   shared memory it needs, and the host needs `virtiofsd`. 9p needs nothing
   on the host, is the only kind bhyve has, and suits older or non-Linux
   guests. Each folder shows its mount command, such as

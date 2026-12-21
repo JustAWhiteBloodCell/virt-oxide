@@ -360,6 +360,70 @@ fn nine_p_folders_made_elsewhere_are_listed() {
 }
 
 #[test]
+fn a_shared_folder_can_be_renamed() {
+    let mut d = arch();
+    d.add_shared_folder("/home/will/projects", "projects", FolderDriver::Virtiofs);
+    d.add_shared_folder("/srv/media", "media", FolderDriver::NineP);
+    assert!(d.rename_shared_folder("projects", "work"));
+    let folders = d.shared_folders();
+    assert_eq!(folders[0].tag, "work");
+    assert_eq!(folders[0].source, "/home/will/projects");
+    assert_eq!(folders[0].driver, FolderDriver::Virtiofs);
+    assert!(
+        d.to_xml().contains("<target dir=\"work\" />"),
+        "{}",
+        d.to_xml()
+    );
+    // A name another folder has, or one the guest can't mount by, is refused.
+    assert!(!d.rename_shared_folder("work", "media"));
+    assert!(!d.rename_shared_folder("work", "my work"));
+    assert!(!d.rename_shared_folder("work", ""));
+    assert_eq!(d.shared_folders()[0].tag, "work");
+    // Keeping its own name is fine.
+    assert!(d.rename_shared_folder("work", "work"));
+    assert_eq!(Domain::parse(&d.to_xml()).unwrap(), d);
+}
+
+#[test]
+fn a_folder_name_the_guest_cant_use_is_explained() {
+    let mut d = arch();
+    d.add_shared_folder("/srv/media", "media", FolderDriver::Virtiofs);
+    let problem = |tag: &str, driver| d.folder_tag_problem(tag, driver, None);
+    assert_eq!(problem("photos", FolderDriver::Virtiofs), None);
+    assert!(problem("", FolderDriver::Virtiofs).is_some());
+    assert!(
+        problem("my photos", FolderDriver::NineP)
+            .unwrap()
+            .contains("space")
+    );
+    assert!(
+        problem("media", FolderDriver::NineP)
+            .unwrap()
+            .contains("media")
+    );
+    // QEMU's vhost-user-fs takes tags of at most 36 bytes.
+    let long = "a".repeat(37);
+    assert!(
+        problem(&long, FolderDriver::Virtiofs)
+            .unwrap()
+            .contains("36")
+    );
+    assert_eq!(problem(&long, FolderDriver::NineP), None);
+    // Renaming "media" to itself isn't a clash.
+    assert_eq!(
+        d.folder_tag_problem("media", FolderDriver::Virtiofs, Some("media")),
+        None
+    );
+}
+
+#[test]
+fn a_long_folder_name_is_cut_to_a_tag_virtiofs_takes() {
+    let tag = vo_model::folder_tag("/home/will/an extremely long folder name that goes on and on");
+    assert!(tag.len() <= 36, "{tag}");
+    assert!(tag.starts_with("an_extremely_long"));
+}
+
+#[test]
 fn a_folder_tag_comes_from_its_name() {
     assert_eq!(
         vo_model::folder_tag("/home/will/My Projects/"),

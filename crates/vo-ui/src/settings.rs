@@ -96,13 +96,20 @@ pub struct SettingsDialog {
     domain: Domain,
     /// `domain` with the disk and network edits made so far.
     edited: Domain,
-    text: Option<TextField>,
+    /// The page's text fields, newest last.
+    text: Vec<TextField>,
     /// The adapter model list is open.
     nic_menu: bool,
     /// The host folder typed on the Shared folders page.
     new_folder: String,
     /// How the next folder added there is shared.
     new_folder_driver: vo_model::FolderDriver,
+    /// The name typed for it there; blank names it after the folder.
+    new_folder_name: String,
+    /// The folder being renamed there (its tag) and the name typed so far.
+    renaming_folder: Option<(String, String)>,
+    /// Why the name typed there can't be used.
+    folder_problem: Option<String>,
     /// An ISO picked with Browse…, put in the field at the next draw.
     chosen_media: Option<String>,
     resources: HostResources,
@@ -153,11 +160,14 @@ impl SettingsDialog {
             selected: domain.firmware(),
             d3: domain.display3d(),
             edited: domain.clone(),
-            text: None,
+            text: Vec::new(),
             nic_menu: false,
             chosen_media: None,
             new_folder: String::new(),
             new_folder_driver: folder_drivers(&caps)[0],
+            new_folder_name: String::new(),
+            renaming_folder: None,
+            folder_problem: None,
             resources: HostResources::default(),
             new_volumes: Vec::new(),
             domain,
@@ -273,6 +283,12 @@ impl SettingsDialog {
     }
 
     pub fn show(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        if self.page != page {
+            // Fields are made afresh, from what they edit, on each page.
+            self.text.clear();
+            self.renaming_folder = None;
+            self.folder_problem = None;
+        }
         self.page = page;
         cx.notify();
     }
@@ -947,9 +963,7 @@ impl SettingsDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
-        if let Some(f) = &self.text
-            && f.key == key
-        {
+        if let Some(f) = self.text.iter().find(|f| f.key == key) {
             return f.input.clone();
         }
         let input = cx.new(|cx| {
@@ -963,12 +977,22 @@ impl SettingsDialog {
                 on_change(this, text, cx);
             }
         });
-        self.text = Some(TextField {
+        // A page has a few fields at most: older ones belong to pages
+        // since left.
+        if self.text.len() >= 4 {
+            self.text.remove(0);
+        }
+        self.text.push(TextField {
             key,
             input: input.clone(),
             _sub: sub,
         });
         input
+    }
+
+    /// Remakes the field `key` at the next draw, with the value it's given then.
+    fn forget_field(&mut self, key: &str) {
+        self.text.retain(|f| f.key != key);
     }
 
     /// A labelled row holding `control`.
@@ -1136,7 +1160,9 @@ impl SettingsDialog {
                                 .debug_selector(|| "cd-eject".into())
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.set_media(None, cx);
-                                    if let Some(f) = &this.text {
+                                    if let Some(f) =
+                                        this.text.iter().find(|f| f.key.starts_with("media-"))
+                                    {
                                         f.input.update(cx, |i, cx| i.set_value("", window, cx));
                                     }
                                 })),
@@ -1945,7 +1971,63 @@ impl SettingsDialog {
     /// What the Shared folders page's path field holds.
     pub fn set_new_folder(&mut self, path: &str, cx: &mut Context<Self>) {
         self.new_folder = path.to_owned();
-        self.text = None;
+        self.forget_field("folder-new");
+        cx.notify();
+    }
+
+    /// What the Shared folders page's name field holds: the name the guest
+    /// mounts the next folder by, or blank for the folder's own name.
+    pub fn set_new_folder_name(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.new_folder_name = name.to_owned();
+        self.folder_problem = None;
+        self.forget_field("folder-new-name");
+        cx.notify();
+    }
+
+    /// Starts renaming the folder mounted as `tag`, on its row.
+    pub fn start_renaming_folder(&mut self, tag: &str, cx: &mut Context<Self>) {
+        self.renaming_folder = Some((tag.to_owned(), tag.to_owned()));
+        self.folder_problem = None;
+        self.forget_field(&format!("folder-rename-{tag}"));
+        cx.notify();
+    }
+
+    /// What the name field of the folder being renamed holds.
+    pub fn set_folder_rename(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some((old, text)) = &mut self.renaming_folder {
+            *text = name.to_owned();
+            let key = format!("folder-rename-{old}");
+            self.forget_field(&key);
+        }
+        self.folder_problem = None;
+        cx.notify();
+    }
+
+    /// Gives the folder being renamed its new name, or says why it can't.
+    pub fn finish_renaming_folder(&mut self, cx: &mut Context<Self>) {
+        let Some((old, text)) = self.renaming_folder.clone() else {
+            return;
+        };
+        let new = text.trim();
+        let driver = self
+            .edited
+            .shared_folders()
+            .into_iter()
+            .find(|f| f.tag == old)
+            .map(|f| f.driver);
+        let Some(driver) = driver else {
+            self.renaming_folder = None;
+            cx.notify();
+            return;
+        };
+        match self.edited.folder_tag_problem(new, driver, Some(&old)) {
+            Some(problem) => self.folder_problem = Some(problem),
+            None => {
+                self.edited.rename_shared_folder(&old, new);
+                self.renaming_folder = None;
+                self.folder_problem = None;
+            }
+        }
         cx.notify();
     }
 
@@ -1967,6 +2049,26 @@ impl SettingsDialog {
         if !path.starts_with('/') {
             return;
         }
+        let name = self.new_folder_name.trim().to_owned();
+        if !name.is_empty() {
+            if let Some(problem) =
+                self.edited
+                    .folder_tag_problem(&name, self.new_folder_driver, None)
+            {
+                self.folder_problem = Some(problem);
+                cx.notify();
+                return;
+            }
+            self.edited
+                .add_shared_folder(&path, &name, self.new_folder_driver);
+            self.new_folder.clear();
+            self.new_folder_name.clear();
+            self.folder_problem = None;
+            self.forget_field("folder-new");
+            self.forget_field("folder-new-name");
+            cx.notify();
+            return;
+        }
         let base = vo_model::folder_tag(&path);
         let taken: Vec<String> = self
             .edited
@@ -1981,8 +2083,9 @@ impl SettingsDialog {
         self.edited
             .add_shared_folder(&path, &tag, self.new_folder_driver);
         self.new_folder.clear();
+        self.folder_problem = None;
         // The field empties: remake it.
-        self.text = None;
+        self.forget_field("folder-new");
         cx.notify();
     }
 
@@ -2001,6 +2104,37 @@ impl SettingsDialog {
             window,
             cx,
         );
+        let initial = self.new_folder_name.clone();
+        let name_input = self.text_field(
+            "folder-new-name".into(),
+            &initial,
+            "name in the guest",
+            |this, text, cx| {
+                this.new_folder_name = text;
+                this.folder_problem = None;
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+        let rename_input = self.renaming_folder.clone().map(|(old, text)| {
+            let input = self.text_field(
+                format!("folder-rename-{old}"),
+                &text,
+                "",
+                |this, text, cx| {
+                    if let Some((_, t)) = &mut this.renaming_folder {
+                        *t = text;
+                    }
+                    this.folder_problem = None;
+                    cx.notify();
+                },
+                window,
+                cx,
+            );
+            (old, input)
+        });
+        let problem = self.folder_problem.clone();
         let can_add = self.new_folder.trim().starts_with('/');
         let drivers = folder_drivers(&self.caps);
         let bhyve = !drivers.contains(&vo_model::FolderDriver::Virtiofs);
@@ -2041,7 +2175,52 @@ impl SettingsDialog {
             .children(folders.into_iter().map(|f| {
                 let id = format!("folder-remove-{}", f.tag);
                 let sel = id.clone();
+                let rename_id = format!("folder-rename-{}", f.tag);
+                let rename_sel = rename_id.clone();
                 let tag = f.tag.clone();
+                let renaming = rename_input
+                    .as_ref()
+                    .filter(|(old, _)| *old == f.tag)
+                    .map(|(_, input)| input.clone());
+                let editing = renaming.is_some();
+                let row_problem = editing.then(|| problem.clone()).flatten();
+                let name = match renaming {
+                    Some(input) => div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().child(input_box(
+                            &t,
+                            "folder-rename-field",
+                            input,
+                        )))
+                        .child(
+                            button(&t, "Done")
+                                .id("folder-rename-done")
+                                .active(|s| s.opacity(0.75))
+                                .debug_selector(|| "folder-rename-done".into())
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.finish_renaming_folder(cx)
+                                })),
+                        ),
+                    None => div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(f.tag.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(text_xs())
+                                .text_color(t.text_muted)
+                                .child(f.driver.to_string()),
+                        ),
+                };
                 div()
                     .flex()
                     .items_center()
@@ -2055,25 +2234,8 @@ impl SettingsDialog {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_baseline()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(f.tag.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_size(text_xs())
-                                            .text_color(t.text_muted)
-                                            .child(f.driver.to_string()),
-                                    ),
-                            )
+                            .child(name)
+                            .when_some(row_problem, |d, p| d.child(folder_problem(&t, p)))
                             .child(mono(f.source.clone()).text_color(t.text_muted))
                             .child(
                                 mono(f.driver.mount_command(&f.tag))
@@ -2081,12 +2243,34 @@ impl SettingsDialog {
                                     .text_color(t.text_muted),
                             ),
                     )
+                    .when(!editing, |d| {
+                        d.child(
+                            button(&t, "Rename")
+                                .id(SharedString::from(rename_id))
+                                .active(|s| s.opacity(0.75))
+                                .debug_selector(move || rename_sel.clone())
+                                .on_click({
+                                    let tag = tag.clone();
+                                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.start_renaming_folder(&tag, cx)
+                                    })
+                                }),
+                        )
+                    })
                     .child(
                         button(&t, "Remove")
                             .id(SharedString::from(id))
                             .active(|s| s.opacity(0.75))
                             .debug_selector(move || sel.clone())
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if this
+                                    .renaming_folder
+                                    .as_ref()
+                                    .is_some_and(|(old, _)| *old == tag)
+                                {
+                                    this.renaming_folder = None;
+                                    this.folder_problem = None;
+                                }
                                 this.edited.remove_shared_folder(&tag);
                                 cx.notify();
                             })),
@@ -2098,6 +2282,11 @@ impl SettingsDialog {
                     .items_center()
                     .gap(px(8.))
                     .child(div().flex_1().child(input_box(&t, "folder-path", input)))
+                    .child(div().w(px(190.)).flex_none().child(input_box(
+                        &t,
+                        "folder-name",
+                        name_input,
+                    )))
                     .child(
                         button(&t, "Add")
                             .when(!can_add, |d| d.opacity(0.5))
@@ -2108,6 +2297,9 @@ impl SettingsDialog {
                             ),
                     ),
             )
+            .when_some(problem.filter(|_| rename_input.is_none()), |d, p| {
+                d.child(folder_problem(&t, p))
+            })
     }
 
     /// Passes host USB device `vendor:product` through, or stops.
@@ -3005,7 +3197,7 @@ fn page_help(page: SettingsPage) -> (&'static str, &'static str) {
         ),
         SettingsPage::Folders => (
             "Shared folders",
-            "Host folders the guest can mount. virtiofs is fast but needs virtiofsd on the host and virtiofs in the guest (Linux has it built in; Windows needs the virtio-win drivers and WinFsp). 9p needs nothing on the host, works on bhyve and in older or non-Linux guests (FreeBSD, Plan 9), and is slower. Each folder's row shows the command that mounts it in a Linux guest.",
+            "Host folders the guest can mount. virtiofs is fast but needs virtiofsd on the host and virtiofs in the guest (Linux has it built in; Windows needs the virtio-win drivers and WinFsp). 9p needs nothing on the host, works on bhyve and in older or non-Linux guests (FreeBSD, Plan 9), and is slower. A folder is mounted by its name: its own unless you type one beside the path, and Rename changes it. Each folder's row shows the command that mounts it in a Linux guest.",
         ),
         SettingsPage::Integration => (
             "Integration",
@@ -3030,4 +3222,15 @@ fn folder_drivers(caps: &FirmwareCaps) -> Vec<vo_model::FolderDriver> {
         vo_core::connection::Driver::Bhyve => vec![FolderDriver::NineP],
         vo_core::connection::Driver::Qemu => FolderDriver::ALL.to_vec(),
     }
+}
+
+/// Why a shared folder's name can't be used, under the field it was typed in.
+fn folder_problem(t: &Theme, problem: String) -> impl IntoElement {
+    div()
+        .id("folder-name-problem")
+        .debug_selector(|| "folder-name-problem".into())
+        .min_w_0()
+        .text_size(text_xs())
+        .text_color(t.fail)
+        .child(problem)
 }

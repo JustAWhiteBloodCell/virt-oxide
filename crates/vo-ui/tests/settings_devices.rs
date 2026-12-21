@@ -424,6 +424,56 @@ fn a_folder_can_be_shared_over_9p(cx: &mut TestAppContext) {
     );
 }
 
+/// A folder can be given the name the guest mounts it by when it's added;
+/// left blank, it's named after the folder.
+#[gpui::test]
+fn a_folder_is_named_when_it_is_added(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-folders");
+    assert!(cx.debug_bounds("folder-name").is_some());
+    view.update(cx, |d, cx| {
+        d.set_new_folder("/home/will/projects", cx);
+        d.set_new_folder_name("work", cx);
+    });
+    click(cx, "folder-add");
+    assert_eq!(saved(&view, cx).shared_folders()[0].tag, "work");
+    // A name the guest can't use is explained and nothing is added.
+    view.update(cx, |d, cx| {
+        d.set_new_folder("/srv/media", cx);
+        d.set_new_folder_name("my media", cx);
+    });
+    click(cx, "folder-add");
+    assert!(cx.debug_bounds("folder-name-problem").is_some());
+    assert_eq!(saved(&view, cx).shared_folders().len(), 1);
+    view.update(cx, |d, cx| d.set_new_folder_name("", cx));
+    click(cx, "folder-add");
+    assert!(cx.debug_bounds("folder-name-problem").is_none());
+    assert_eq!(saved(&view, cx).shared_folders()[1].tag, "media");
+}
+
+/// A shared folder's name can be changed afterwards, from its row.
+#[gpui::test]
+fn a_shared_folder_is_renamed_from_its_row(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-folders");
+    view.update(cx, |d, cx| d.set_new_folder("/home/will/projects", cx));
+    click(cx, "folder-add");
+    click(cx, "folder-rename-projects");
+    assert!(cx.debug_bounds("folder-rename-field").is_some());
+    view.update(cx, |d, cx| d.set_folder_rename("my work", cx));
+    click(cx, "folder-rename-done");
+    // Refused, explained, and still being renamed.
+    assert!(cx.debug_bounds("folder-name-problem").is_some());
+    assert_eq!(saved(&view, cx).shared_folders()[0].tag, "projects");
+    view.update(cx, |d, cx| d.set_folder_rename("work", cx));
+    click(cx, "folder-rename-done");
+    assert!(cx.debug_bounds("folder-rename-field").is_none());
+    let folders = saved(&view, cx).shared_folders();
+    assert_eq!(folders[0].tag, "work");
+    assert_eq!(folders[0].source, "/home/will/projects");
+    assert!(cx.debug_bounds("folder-remove-work").is_some());
+}
+
 /// bhyve has no virtiofs: its folders are 9p, and virtiofs isn't offered.
 #[gpui::test]
 fn bhyve_shares_folders_over_9p(cx: &mut TestAppContext) {
@@ -460,6 +510,26 @@ fn settings_folders_page() {
         d
     });
     assert_snapshot!("settings_folders_page", image);
+}
+
+#[test]
+fn settings_folders_renaming() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx);
+        d.set_new_folder("/home/will/projects", cx);
+        d.add_new_folder(cx);
+        d.set_new_folder("/srv/media", cx);
+        d.set_new_folder_name("films", cx);
+        d.add_new_folder(cx);
+        d.show(SettingsPage::Folders, cx);
+        d.start_renaming_folder("projects", cx);
+        d.set_folder_rename("films", cx);
+        d.finish_renaming_folder(cx);
+        d
+    });
+    assert_snapshot!("settings_folders_renaming", image);
 }
 
 #[gpui::test]

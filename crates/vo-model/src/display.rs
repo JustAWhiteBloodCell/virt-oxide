@@ -290,6 +290,63 @@ impl Domain {
         insert_device(&mut self.root, "filesystem", fs);
     }
 
+    /// Why the guest couldn't mount a folder shared over `driver` by
+    /// `tag`, if it couldn't. `renaming` is the folder's own tag when it's
+    /// being renamed, which it may keep.
+    pub fn folder_tag_problem(
+        &self,
+        tag: &str,
+        driver: FolderDriver,
+        renaming: Option<&str>,
+    ) -> Option<String> {
+        if tag.is_empty() {
+            return Some("Give the folder a name the guest mounts it by.".into());
+        }
+        if tag.chars().any(char::is_whitespace) {
+            return Some(
+                "A name can't have spaces: the guest's mount command takes it as one word.".into(),
+            );
+        }
+        if driver == FolderDriver::Virtiofs && tag.len() > MAX_VIRTIOFS_TAG {
+            return Some(format!(
+                "virtiofs names can be at most {MAX_VIRTIOFS_TAG} bytes; this one is {}.",
+                tag.len()
+            ));
+        }
+        if Some(tag) != renaming && self.shared_folders().iter().any(|f| f.tag == tag) {
+            return Some(format!("Another folder is already called “{tag}”."));
+        }
+        None
+    }
+
+    /// Gives the folder mounted as `old` the name `new`, unless the guest
+    /// couldn't mount it by that ([`Self::folder_tag_problem`]).
+    pub fn rename_shared_folder(&mut self, old: &str, new: &str) -> bool {
+        let Some(f) = self.shared_folders().into_iter().find(|f| f.tag == old) else {
+            return false;
+        };
+        if self.folder_tag_problem(new, f.driver, Some(old)).is_some() {
+            return false;
+        }
+        let Some(devices) = self.root.get_mut_child("devices") else {
+            return false;
+        };
+        let target = devices
+            .children
+            .iter_mut()
+            .filter_map(XMLNode::as_mut_element)
+            .filter(|e| e.name == "filesystem" && folder_driver(e).is_some())
+            .filter_map(|e| e.get_mut_child("target"))
+            .find(|t| attr(t, "dir") == Some(old));
+        match target {
+            Some(t) => {
+                t.attributes.insert("dir".into(), new.into());
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Stops sharing the folder mounted as `tag`. Shared memory goes too
     /// when nothing else (a virtiofs folder, Venus) needs it.
     pub fn remove_shared_folder(&mut self, tag: &str) {
@@ -624,19 +681,26 @@ fn folder_driver(e: &Element) -> Option<FolderDriver> {
     }
 }
 
-/// A mount tag for host folder `path`: its name, spaces made underscores.
+/// The longest mount tag QEMU's vhost-user-fs (virtiofs) takes, in bytes.
+pub const MAX_VIRTIOFS_TAG: usize = 36;
+
+/// A mount tag for host folder `path`: its name, spaces made underscores,
+/// cut short enough for virtiofs.
 pub fn folder_tag(path: &str) -> String {
     let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    let tag: String = name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let mut tag = String::new();
+    for c in name.chars().map(|c| {
+        if c.is_alphanumeric() || c == '-' || c == '_' {
+            c
+        } else {
+            '_'
+        }
+    }) {
+        if tag.len() + c.len_utf8() > MAX_VIRTIOFS_TAG {
+            break;
+        }
+        tag.push(c);
+    }
     if tag.is_empty() { "share".into() } else { tag }
 }
 
