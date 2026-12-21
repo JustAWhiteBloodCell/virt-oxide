@@ -124,6 +124,16 @@ impl ConsoleView {
         self
     }
 
+    /// Allows or stops copy and paste between the host and the guest (the
+    /// VM's setting), from now on.
+    pub fn set_clipboard_shared(&mut self, on: bool) {
+        self.console.set_clipboard_shared(on);
+    }
+
+    pub fn clipboard_shared(&self) -> bool {
+        self.console.clipboard_shared()
+    }
+
     /// Holds the desktop's shortcuts while the guest has the keyboard, the
     /// preference is on and the window is in front; gives them back
     /// otherwise.

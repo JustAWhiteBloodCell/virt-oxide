@@ -997,3 +997,69 @@ fn system_keys_can_be_left_with_the_desktop_and_that_is_remembered(cx: &mut Test
     assert!(!view.read_with(cx, |w, _| w.system_keys()));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[gpui::test]
+fn a_vm_with_clipboard_sharing_off_keeps_its_clipboard_to_itself(cx: &mut TestAppContext) {
+    let xml = fixtures::ARCH_GPU_XML.replace(
+        "<graphics type='spice' autoport='yes'/>",
+        "<graphics type='spice' autoport='yes'><clipboard copypaste='no'/></graphics>",
+    );
+    assert_ne!(xml, fixtures::ARCH_GPU_XML);
+    let h = fixtures::local_system()
+        .with_domain(&xml, PowerState::Running)
+        .with_guest_clipboard("copied in arch");
+    let (view, cx) = window(h, cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("on the host".into()));
+    wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    wait_until(&view, cx, "the console", |w, _| {
+        w.active_console().is_some()
+    });
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    wait_until(&view, cx, "the guest's screen", |_, cx| {
+        console.read(cx).guest_size().is_some()
+    });
+    assert!(!console.read_with(cx, |c, _| c.clipboard_shared()));
+    let end = Instant::now() + Duration::from_millis(1000);
+    while Instant::now() < end {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("on the host"),
+        "the guest's clipboard stayed in the guest"
+    );
+}
+
+#[gpui::test]
+fn switching_clipboard_sharing_off_in_settings_stops_it_at_once(cx: &mut TestAppContext) {
+    let h = fixtures::local_system()
+        .with_domain(fixtures::ARCH_GPU_XML, PowerState::Running)
+        .with_guest_clipboard("copied in arch");
+    let (view, cx) = window(h, cx);
+    wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    wait_until(&view, cx, "the guest's clipboard", |_, cx| {
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref() == Some("copied in arch")
+    });
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    assert!(console.read_with(cx, |c, _| c.clipboard_shared()));
+
+    view.update(cx, |w, cx| w.open_settings(cx));
+    let dialog = view.read_with(cx, |w, _| w.settings_dialog()).unwrap();
+    dialog.update(cx, |d, cx| {
+        d.show(vo_ui::settings::SettingsPage::Integration, cx)
+    });
+    cx.run_until_parked();
+    let b = cx
+        .debug_bounds("settings-clipboard")
+        .expect("the clipboard row");
+    cx.simulate_click(b.center(), Modifiers::none());
+    dialog.update(cx, |d, cx| d.ok(cx));
+    wait_until(&view, cx, "sharing to stop", |_, cx| {
+        !console.read(cx).clipboard_shared()
+    });
+    // It is what the host now has for the VM, not only the console's say.
+    assert!(view.read_with(cx, |w, _| !w.active_config().unwrap().clipboard_shared()));
+}

@@ -548,6 +548,38 @@ fn guest_integration_devices_are_ticked_on_and_off(cx: &mut TestAppContext) {
     assert!(saved(&view, cx).has_extra(Extra::SpiceAgent));
 }
 
+#[gpui::test]
+fn clipboard_sharing_is_switched_off_for_this_vm(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-integration");
+    assert!(fixtures::arch_gpu().clipboard_shared());
+    click(cx, "settings-clipboard");
+    let d = saved(&view, cx);
+    assert!(!d.clipboard_shared());
+    assert!(d.to_xml().contains("copypaste=\"no\""), "{}", d.to_xml());
+    click(cx, "settings-clipboard");
+    assert_eq!(
+        view.read_with(cx, |d, _| d.pending_xml()),
+        None,
+        "back on is as it was"
+    );
+}
+
+#[gpui::test]
+fn a_vm_without_spice_cannot_switch_clipboard_sharing(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let vnc = fixtures::ARCH_GPU_XML.replace(
+        "<graphics type='spice' autoport='yes'/>",
+        "<graphics type='vnc' port='-1'/>",
+    );
+    let domain = Domain::parse(&vnc).unwrap();
+    let (view, cx) =
+        cx.add_window_view(move |_, cx| SettingsDialog::new(domain, fixtures::modern_caps(), cx));
+    view.update(cx, |d, cx| d.show(SettingsPage::Integration, cx));
+    click(cx, "settings-clipboard");
+    assert_eq!(view.read_with(cx, |d, _| d.pending_xml()), None);
+}
+
 #[test]
 fn settings_integration_page() {
     let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);

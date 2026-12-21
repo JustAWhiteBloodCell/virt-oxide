@@ -232,6 +232,45 @@ impl Domain {
         }
     }
 
+    /// Whether the VM has a SPICE display, the only kind that shares the
+    /// clipboard (through spice-vdagent in the guest).
+    pub fn can_share_clipboard(&self) -> bool {
+        self.displays().iter().any(|k| k == "spice")
+    }
+
+    /// Whether copy and paste between host and guest is allowed: false
+    /// once a SPICE display says `<clipboard copypaste='no'/>`.
+    pub fn clipboard_shared(&self) -> bool {
+        !self.root.get_child("devices").is_some_and(|d| {
+            children(d, "graphics")
+                .filter(|g| attr(g, "type") == Some("spice"))
+                .filter_map(|g| g.get_child("clipboard"))
+                .any(|c| attr(c, "copypaste") == Some("no"))
+        })
+    }
+
+    /// Allows or stops copy and paste between host and guest on every
+    /// SPICE display. QEMU's SPICE server enforces it from the next power
+    /// on, for any viewer; virt-oxide's console honours it at once.
+    pub fn set_clipboard_shared(&mut self, on: bool) {
+        let Some(devices) = self.root.get_mut_child("devices") else {
+            return;
+        };
+        for g in devices
+            .children
+            .iter_mut()
+            .filter_map(XMLNode::as_mut_element)
+            .filter(|g| g.name == "graphics" && attr(g, "type") == Some("spice"))
+        {
+            remove_children(g, "clipboard");
+            if !on {
+                let mut c = Element::new("clipboard");
+                c.attributes.insert("copypaste".into(), "no".into());
+                g.children.push(XMLNode::Element(c));
+            }
+        }
+    }
+
     /// Host folders shared with the guest, over virtiofs or 9p.
     pub fn shared_folders(&self) -> Vec<SharedFolder> {
         let Some(devices) = self.root.get_child("devices") else {

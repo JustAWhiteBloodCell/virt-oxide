@@ -1823,6 +1823,58 @@ impl SettingsDialog {
                         cx.notify();
                     }))
             }))
+            .child(self.clipboard_row(cx))
+    }
+
+    /// VMware's "Enable copy and paste" (Options > Guest Isolation): on a
+    /// SPICE display, `<clipboard copypaste='no'/>` when it's off.
+    fn clipboard_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let can = self.edited.can_share_clipboard();
+        let on = can && self.edited.clipboard_shared();
+        let detail = if can {
+            "Copy and paste between this computer and the guest (with the SPICE agent channel and spice-vdagent in the guest). Off, nothing crosses either way: at once in this console, and from the next power on in any other SPICE viewer."
+        } else {
+            "Only a SPICE display shares the clipboard, and this VM has none."
+        };
+        div()
+            .id("settings-clipboard")
+            .group(crate::widgets::CHOICE)
+            .debug_selector(|| "settings-clipboard".into())
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(12.))
+            .py(px(9.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(t.border_strong)
+            .when(can, |d| d.cursor_pointer())
+            .when(!can, |d| d.opacity(0.5))
+            .child(checkbox(&t, on))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Share the clipboard"),
+                    )
+                    .child(
+                        div()
+                            .text_size(text_xs())
+                            .text_color(t.text_muted)
+                            .child(detail),
+                    ),
+            )
+            .when(can, |d| {
+                d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let on = this.edited.clipboard_shared();
+                    this.edited.set_clipboard_shared(!on);
+                    cx.notify();
+                }))
+            })
     }
 
     /// Ticks `id` in or out of the boot order, or moves it by `step`
@@ -3201,7 +3253,7 @@ fn page_help(page: SettingsPage) -> (&'static str, &'static str) {
         ),
         SettingsPage::Integration => (
             "Integration",
-            "Devices that make the VM fit in with the host: a tablet so the pointer follows yours, the guest agent for clean shutdowns and file system freezes, the SPICE agent for clipboard sharing and resizing, entropy for the guest's random numbers, and sound.",
+            "Devices that make the VM fit in with the host: a tablet so the pointer follows yours, the guest agent for clean shutdowns and file system freezes, the SPICE agent for clipboard sharing and resizing, entropy for the guest's random numbers, and sound. Untick Share the clipboard to keep copy and paste from crossing between the host and this VM.",
         ),
         SettingsPage::Boot => (
             "Boot order",

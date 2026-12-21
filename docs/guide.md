@@ -146,7 +146,8 @@ the same user, port and key as the host connection.
 
 With **spice-vdagent** running in the guest, the guest resizes to fit the
 console and text on the clipboard is shared both ways (host text is offered to
-the guest when you click into the console).
+the guest when you click into the console). To keep a VM's clipboard to
+itself, untick **Share the clipboard** under Guest integration in VM Settings.
 
 Keys are sent as PC scancodes for a US layout.
 
@@ -278,7 +279,10 @@ Pages:
   running VM right away (and keep it in its definition), use the USB button
   in the toolbar.
 - **Guest integration**: the USB tablet (it fixes a drifting pointer), the
-  QEMU and SPICE agent channels, a virtio RNG and a sound card.
+  QEMU and SPICE agent channels, a virtio RNG and a sound card. **Share the
+  clipboard** (VMware's *Enable copy and paste*) stops copy and paste between
+  host and guest when unticked: at once in virt-oxide's console, and from the
+  next power on in any other SPICE viewer.
 - **Shared folders**: share host folders with the guest over virtiofs or
   9p (pick which before Add). A folder is mounted by its name, which is the
   folder's own unless you type one beside the path; Rename on its row

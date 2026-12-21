@@ -458,3 +458,36 @@ fn guest_integration_devices_switch_on_and_off() {
     }
     assert_eq!(Domain::parse(&xml).unwrap(), d);
 }
+
+#[test]
+fn clipboard_sharing_is_turned_off_on_the_spice_display() {
+    let mut d = arch();
+    assert!(d.can_share_clipboard(), "arch-gpu has a SPICE display");
+    assert!(d.clipboard_shared(), "shared unless switched off");
+    d.set_clipboard_shared(false);
+    assert!(!d.clipboard_shared());
+    let xml = d.to_xml();
+    assert!(xml.contains("<clipboard copypaste=\"no\""), "{xml}");
+    let back = Domain::parse(&xml).unwrap();
+    assert!(!back.clipboard_shared(), "read back from the XML");
+    d.set_clipboard_shared(false); // once is enough
+    assert_eq!(d.to_xml().matches("<clipboard").count(), 1);
+    d.set_clipboard_shared(true);
+    assert!(d.clipboard_shared());
+    assert!(!d.to_xml().contains("<clipboard"), "{}", d.to_xml());
+}
+
+#[test]
+fn a_vm_without_spice_has_no_clipboard_to_share() {
+    let mut d = Domain::parse(
+        "<domain type='kvm'><name>v</name><memory unit='MiB'>512</memory>\
+         <devices><graphics type='vnc' port='-1'/></devices></domain>",
+    )
+    .unwrap();
+    assert!(!d.can_share_clipboard());
+    d.set_clipboard_shared(false);
+    assert!(
+        !d.to_xml().contains("<clipboard"),
+        "VNC has no such setting"
+    );
+}

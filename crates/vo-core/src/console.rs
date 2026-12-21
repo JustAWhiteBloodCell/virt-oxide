@@ -131,6 +131,8 @@ pub struct Console {
     shared: Arc<Shared>,
     socket: Option<Socket>,
     spice: Option<vo_spice::Session>,
+    /// Whether copy and paste reaches across (the VM's setting).
+    clipboard: Arc<AtomicBool>,
 }
 
 /// Plays a guest's sound on the host's default output device.
@@ -191,8 +193,11 @@ impl Console {
             local: s.local,
             sound,
         };
+        let clipboard = Arc::new(AtomicBool::new(true));
+        let shared = clipboard.clone();
         let session = vo_spice::Session::start(sockets, options, move |ev| {
             emit(match ev {
+                vo_spice::Event::GuestClipboard(_) if !shared.load(Ordering::SeqCst) => return,
                 vo_spice::Event::Connected { width, height } => ConsoleEvent::Connected {
                     name: String::new(),
                     width: width.min(u16::MAX as u32) as u16,
@@ -207,6 +212,7 @@ impl Console {
             shared: Arc::default(),
             socket: None,
             spice: Some(session),
+            clipboard,
         }
     }
 
@@ -246,6 +252,7 @@ impl Console {
             shared,
             socket,
             spice: None,
+            clipboard: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -350,10 +357,23 @@ impl Console {
 
     /// Offers text copied on the host to the guest. Only SPICE guests
     /// running spice-vdagent take it; it's ignored otherwise.
+    /// Nothing crosses while sharing is off.
     pub fn set_clipboard(&self, text: &str) {
+        if !self.clipboard_shared() {
+            return;
+        }
         if let Some(s) = &self.spice {
             s.set_clipboard(text);
         }
+    }
+
+    /// Allows or stops copy and paste between host and guest, at once.
+    pub fn set_clipboard_shared(&self, on: bool) {
+        self.clipboard.store(on, Ordering::SeqCst);
+    }
+
+    pub fn clipboard_shared(&self) -> bool {
+        self.clipboard.load(Ordering::SeqCst)
     }
 
     fn input(&self) -> Option<InputSender> {

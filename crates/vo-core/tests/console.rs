@@ -312,3 +312,45 @@ fn the_gl_probe_reports_a_spice_opengl_vms_scanout() {
     assert!(text.contains("GL_DRAW messages: 1"), "{text}");
     assert!(text.to_lowercase().contains("vulkan"), "{text}");
 }
+
+#[test]
+fn with_clipboard_sharing_off_nothing_crosses_either_way() {
+    let mut fake = vo_spice::fake::FakeSpice::new(64, 48);
+    fake.agent = true;
+    fake.guest_clipboard = Some("secret in the guest".into());
+    let log = fake.input_log();
+    let s = fake.serve();
+    let sockets = vo_libvirt::SpiceSockets {
+        main: s.main,
+        display: s.display,
+        inputs: s.inputs,
+        cursor: s.cursor.expect("cursor channel"),
+        playback: s.playback,
+        local: true,
+    };
+    let (tx, rx) = mpsc::channel();
+    let console = Console::start_spice(sockets, WAIT, move |ev| {
+        let _ = tx.send(ev);
+    });
+    console.set_clipboard_shared(false);
+    assert!(!console.clipboard_shared());
+    // Until the display is up and a moment after, nothing from the guest.
+    let end = std::time::Instant::now() + Duration::from_millis(1500);
+    while std::time::Instant::now() < end {
+        if let Ok(ev) = rx.recv_timeout(Duration::from_millis(50)) {
+            assert!(
+                !matches!(ev, ConsoleEvent::Clipboard(_)),
+                "the guest's clipboard reached the host: {ev:?}"
+            );
+        }
+    }
+    console.set_clipboard("secret on the host");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !log.lock()
+            .unwrap()
+            .iter()
+            .any(|i| matches!(i, vo_spice::fake::Input::AgentClipboard(_))),
+        "the host's clipboard reached the guest"
+    );
+}

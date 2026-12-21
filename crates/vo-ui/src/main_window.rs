@@ -2158,6 +2158,18 @@ impl MainWindow {
         }
     }
 
+    /// Whether VM `key` lets copy and paste cross between host and guest
+    /// (shared until its configuration says otherwise).
+    fn clipboard_shared(&self, key: &VmKey) -> bool {
+        self.tabs
+            .iter()
+            .find(|t| (t.host, &t.name) == (key.0, &key.1))
+            .is_none_or(|t| match &t.config {
+                TabConfig::Loaded(d) => d.clipboard_shared(),
+                _ => true,
+            })
+    }
+
     /// The open VM's configuration, once it has loaded.
     pub fn active_config(&self) -> Option<&Domain> {
         match &self.tabs[self.active?].config {
@@ -2423,6 +2435,8 @@ impl MainWindow {
         }
         let keys = self.system_keys.clone();
         let view = cx.new(|cx| ConsoleView::new(&key.1, stream, cx).with_system_keys(keys));
+        let shared = self.clipboard_shared(&key);
+        view.update(cx, |v, _| v.set_clipboard_shared(shared));
         let k = key.clone();
         let sub = cx.subscribe(&view, move |this, _, ev: &ConsoleViewEvent, cx| {
             match ev {
@@ -2760,6 +2774,11 @@ impl MainWindow {
                     };
                 }
                 let key = (host, name.clone());
+                // Clipboard sharing switched in Settings applies at once.
+                if let Some((console, _)) = self.consoles.get(&key) {
+                    let shared = self.clipboard_shared(&key);
+                    console.update(cx, |c, _| c.set_clipboard_shared(shared));
+                }
                 if self
                     .customize_pending
                     .as_ref()

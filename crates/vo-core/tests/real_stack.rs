@@ -600,3 +600,29 @@ fn a_vm_exported_to_ova_comes_back_in() {
     drop(c);
     std::fs::remove_dir_all(&out).ok();
 }
+
+/// Settings > Integration > Share the clipboard, off: libvirt keeps
+/// `<clipboard copypaste='no'/>` on the SPICE display and QEMU starts with it.
+#[test]
+fn libvirt_keeps_clipboard_sharing_off_and_the_vm_starts() {
+    let mut hv = real_or_skip!();
+    let ty = domain_type(&hv);
+    let base = format!(
+        "<domain type='{ty}'><name>vo-real-clipboard</name><memory unit='MiB'>64</memory>\
+         <os><type arch='x86_64' machine='q35'>hvm</type></os>\
+         <devices><graphics type='spice' autoport='yes'><listen type='none'/></graphics>\
+         <video><model type='virtio'/></video></devices></domain>"
+    );
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(&base).expect("the starting point is valid");
+    let mut d = Domain::parse(&c.0.domain_xml("vo-real-clipboard").unwrap()).unwrap();
+    assert!(d.clipboard_shared());
+    d.set_clipboard_shared(false);
+    c.define(&d.to_xml())
+        .unwrap_or_else(|e| panic!("libvirt refused copypaste='no': {e}"));
+    let kept = Domain::parse(&c.0.domain_xml("vo-real-clipboard").unwrap()).unwrap();
+    assert!(!kept.clipboard_shared(), "libvirt dropped it");
+    c.0.start("vo-real-clipboard")
+        .expect("a VM with clipboard sharing off starts");
+    c.0.destroy("vo-real-clipboard").unwrap();
+}
