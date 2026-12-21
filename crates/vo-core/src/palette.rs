@@ -51,6 +51,8 @@ pub enum Command {
     SendCtrlAltDel,
     /// Presses a key combination in the open VM's console.
     SendKey(SendKey),
+    /// Types text (pasted, or edited first) into the open VM's console.
+    TypeText,
     /// Home (`None`) or the n-th VM tab.
     SelectTab(Option<usize>),
     CloseTab,
@@ -146,7 +148,7 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
     if let (Some((_, name)), Some(state)) = (active, state) {
         use PowerState::*;
         let on = matches!(state, Running | Paused);
-        let vm_commands: [(&str, Option<&'static str>, Command, bool); 10] = [
+        let vm_commands: [(&str, Option<&'static str>, Command, bool); 11] = [
             (
                 "Power on",
                 Some("Ctrl+B"),
@@ -173,6 +175,7 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
                 Command::PowerOff,
                 matches!(state, Running | Paused | Crashed),
             ),
+            ("Type text into", None, Command::TypeText, state == Running),
             ("Settings of", Some("Ctrl+D"), Command::Settings, true),
             (
                 "Snapshot Manager of",

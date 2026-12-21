@@ -47,6 +47,45 @@ pub fn for_key(key: &str, shift: bool) -> Option<u32> {
     Some(if cp < 0x100 { cp } else { 0x0100_0000 + cp })
 }
 
+/// One key to press for typed text: the keysym, and whether Shift is
+/// held for it on a US keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TypedKey {
+    pub keysym: u32,
+    pub shift: bool,
+}
+
+/// The keys that type `text` on a US keyboard, in order. A line break
+/// (`\n`, `\r\n` or `\r`) is Enter, a tab is Tab.
+pub fn text_keys(text: &str) -> Vec<TypedKey> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let (keysym, shift) = match c {
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                (RETURN, false)
+            }
+            '\n' => (RETURN, false),
+            '\t' => (0xff09, false),
+            c if c.is_control() => continue,
+            c => {
+                let shift = c.is_ascii_uppercase() || SHIFTED_SYMBOLS.contains(&c);
+                let cp = c as u32;
+                (if cp < 0x100 { cp } else { 0x0100_0000 + cp }, shift)
+            }
+        };
+        out.push(TypedKey { keysym, shift });
+    }
+    out
+}
+
+/// The symbols that take Shift on a US keyboard.
+const SHIFTED_SYMBOLS: &[char] = &[
+    '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '{', '}', '|', ':', '"', '<', '>',
+    '?', '~',
+];
+
 /// US layout shift map; the guest maps keysyms back to keys itself.
 fn shifted(c: char) -> char {
     match c {

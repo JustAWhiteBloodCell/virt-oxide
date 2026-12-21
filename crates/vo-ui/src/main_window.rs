@@ -30,7 +30,9 @@ use crate::settings::{SettingsDialog, SettingsEvent};
 use crate::snapshots::{SnapshotEvent, SnapshotManager};
 use crate::storage::{StorageEvent, StorageManager};
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
-use crate::vm_dialogs::{DeleteVmDialog, DeleteVmEvent, RenameVmDialog, RenameVmEvent};
+use crate::vm_dialogs::{
+    DeleteVmDialog, DeleteVmEvent, RenameVmDialog, RenameVmEvent, TypeTextDialog, TypeTextEvent,
+};
 use crate::volume_browser::{VolumeBrowser, VolumeBrowserEvent};
 use crate::widgets::{button, caps_heading, dot, kv_row, mono};
 use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
@@ -220,6 +222,8 @@ pub struct MainWindow {
     full_screen: bool,
     delete_vm: Option<(VmKey, Entity<DeleteVmDialog>, Subscription)>,
     rename_vm: Option<(VmKey, Entity<RenameVmDialog>, Subscription)>,
+    /// VM > Type Text…, for the VM it types into.
+    type_text: Option<(VmKey, Entity<TypeTextDialog>, Subscription)>,
     /// Clones asked for, opened in a tab once their host lists them.
     cloning: Vec<VmKey>,
     /// Renames sent, as (host, old, new): the tab takes the new name once
@@ -324,6 +328,7 @@ impl MainWindow {
             full_screen: false,
             delete_vm: None,
             rename_vm: None,
+            type_text: None,
             cloning: Vec::new(),
             renaming: Vec::new(),
             context_menu: None,
@@ -671,6 +676,7 @@ impl MainWindow {
                 Command::Delete => self.open_delete(cx),
                 Command::SendCtrlAltDel => self.send_ctrl_alt_del(cx),
                 Command::SendKey(k) => self.send_key(k, cx),
+                Command::TypeText => self.open_type_text(window, cx),
                 Command::SelectTab(i) => self.select_tab(i, cx),
                 Command::CloseTab => {
                     if let Some(i) = self.active {
@@ -827,6 +833,46 @@ impl MainWindow {
             self.cloning.retain(|(h, n)| !(*h == host && *n == name));
             self.request_open(host, &name, cx);
         }
+    }
+
+    /// VM > Type Text…: asks for text, starting with the clipboard's, and
+    /// types it into the open running VM's console.
+    pub fn open_type_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.active else {
+            return;
+        };
+        if self.active_state() != Some(PowerState::Running) {
+            return;
+        }
+        let key: VmKey = (self.tabs[i].host, self.tabs[i].name.clone());
+        let clip = cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .unwrap_or_default();
+        let dialog = cx.new(|cx| TypeTextDialog::new(&key.1, &clip, window, cx));
+        dialog.update(cx, |d, cx| d.focus(window, cx));
+        let k = key.clone();
+        let sub = cx.subscribe_in(
+            &dialog,
+            window,
+            move |this, _, ev: &TypeTextEvent, window, cx| {
+                this.type_text = None;
+                if let TypeTextEvent::Type(text) = ev
+                    && let Some((console, _)) = this.consoles.get(&k)
+                {
+                    console.update(cx, |c, cx| c.type_text(text, cx));
+                }
+                let focus = this.focus.clone();
+                window.focus(&focus, cx);
+                cx.notify();
+            },
+        );
+        self.type_text = Some((key, dialog, sub));
+        cx.notify();
+    }
+
+    pub fn type_text_dialog(&self) -> Option<Entity<TypeTextDialog>> {
+        self.type_text.as_ref().map(|(_, d, _)| d.clone())
     }
 
     pub fn rename_dialog(&self) -> Option<Entity<RenameVmDialog>> {
@@ -3355,7 +3401,14 @@ impl MainWindow {
             Power::Off,
             None,
         );
-        let sep = || div().w(px(1.)).h(px(22.)).mx(px(6.)).bg(t.border_strong);
+        let sep = || {
+            div()
+                .flex_none()
+                .w(px(1.))
+                .h(px(22.))
+                .mx(px(6.))
+                .bg(t.border_strong)
+        };
         let has_vm = self.active.is_some() && driver.has_snapshots();
         let snapshot = self
             .tool_button(
@@ -3477,23 +3530,37 @@ impl MainWindow {
             .bg(t.surface)
             .border_b_1()
             .border_color(t.border)
-            .child(power_on)
-            .child(pause)
-            .child(shut_down)
-            .child(power_off)
-            .child(sep())
-            .child(snapshot)
-            .child(manager)
-            .child(usb)
-            .when(view_toggle.is_some(), |d| d.child(sep()))
-            .children(view_toggle)
-            .children(serial)
-            .children(console_tools.into_iter().flatten())
-            .children(pop)
-            .child(div().flex_1())
+            .child(
+                // In a narrow window the buttons wrap onto a second row
+                // and the search box shrinks; nothing runs off the side.
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(power_on)
+                    .child(pause)
+                    .child(shut_down)
+                    .child(power_off)
+                    .child(sep())
+                    .child(snapshot)
+                    .child(manager)
+                    .child(usb)
+                    .when(view_toggle.is_some(), |d| d.child(sep()))
+                    .children(view_toggle)
+                    .children(serial)
+                    .children(console_tools.into_iter().flatten())
+                    .children(pop),
+            )
             .child(
                 div()
                     .w(px(320.))
+                    .min_w(px(150.))
+                    .flex_shrink(1.)
+                    .overflow_hidden()
+                    .gap(px(8.))
                     .h(px(32.))
                     .px(px(10.))
                     .flex()
@@ -3518,11 +3585,20 @@ impl MainWindow {
                             .flex()
                             .items_center()
                             .gap(px(8.))
+                            .min_w_0()
                             .child(icons::icon(Icon::Search, 15., t.text_muted, cx))
-                            .child("Search VMs, hosts, commands"),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child("Search VMs, hosts, commands"),
+                            ),
                     )
                     .child(
                         mono("Ctrl K")
+                            .flex_none()
                             .text_size(px(11.))
                             .px(px(6.))
                             .rounded(px(4.))
@@ -4537,6 +4613,8 @@ impl MainWindow {
             (d.clone().into_any_element(), 560., 400.)
         } else if let Some((_, d, _)) = &self.rename_vm {
             (d.clone().into_any_element(), 460., 210.)
+        } else if let Some((_, d, _)) = &self.type_text {
+            (d.clone().into_any_element(), 560., 360.)
         } else if let Some((d, _)) = &self.connect {
             (d.clone().into_any_element(), 720., 560.)
         } else if let Some((d, _)) = &self.connections {
@@ -4831,18 +4909,28 @@ pub(crate) fn tool_button(
         .id(id)
         .debug_selector(move || id.to_owned())
         .h(px(32.))
-        .px(px(if labels { 10. } else { 8. }))
+        .px(px(8.))
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(if labels { 5. } else { 6. }))
         .rounded(px(6.))
         .text_color(fg)
         .when(color.is_some() && enabled, |d| {
             d.font_weight(FontWeight::MEDIUM)
         })
         .when(enabled, |d| d.hover(|d| d.bg(t.border)))
-        .child(icons::icon(icon, 18., fg, cx))
-        .when(labels, |d| d.child(label))
+        .flex_none()
+        .child(icons::icon(icon, if labels { 16. } else { 18. }, fg, cx))
+        .when(labels, |d| {
+            let label_id = format!("{id}-label");
+            d.child(
+                div()
+                    .debug_selector(move || label_id.clone())
+                    .text_size(px(11.))
+                    .whitespace_nowrap()
+                    .child(label),
+            )
+        })
         .tooltip(move |_, cx| {
             let tip = tip.clone();
             cx.new(|_| ToolTip {

@@ -1,10 +1,10 @@
-//! Delete and Rename, for a powered-off VM.
+//! Delete and Rename, for a powered-off VM; Type Text, for a running one.
 
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
     Styled, Subscription, Window, div, prelude::*, px,
 };
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use vo_core::vm_ops::{DiskChoice, delete_choices, rename_problem};
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
@@ -342,6 +342,153 @@ impl Render for RenameVmDialog {
                             .when(!ok, |d| d.opacity(0.5))
                             .id("rename-confirm")
                             .debug_selector(|| "rename-confirm".into())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm(cx))),
+                    ),
+            )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeTextEvent {
+    Type(String),
+    Cancel,
+}
+
+/// VM > Type Text…: text to type into the guest key by key, starting with
+/// what's on the clipboard.
+pub struct TypeTextDialog {
+    theme: Theme,
+    vm: String,
+    input: Entity<TextareaState>,
+    text: String,
+    _sub: Subscription,
+}
+
+impl EventEmitter<TypeTextEvent> for TypeTextDialog {}
+
+impl TypeTextDialog {
+    pub fn new(vm: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .soft_wrap(true)
+                .default_value(text.to_owned())
+        });
+        let sub = cx.subscribe(&input, |this, input, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.text = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+        Self {
+            theme: Theme::dark(),
+            vm: vm.to_owned(),
+            input,
+            text: text.to_owned(),
+            _sub: sub,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.focus(window, cx));
+    }
+
+    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
+        self.text = text.to_owned();
+        cx.notify();
+    }
+
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        if !self.text.is_empty() {
+            cx.emit(TypeTextEvent::Type(self.text.clone()));
+        }
+    }
+}
+
+impl Render for TypeTextDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::theme::active(cx);
+        let t = self.theme;
+        let n = self.text.chars().filter(|c| *c != '\r').count();
+        div()
+            .id("type-text-dialog")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(22.))
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(12.))
+            .text_color(t.text)
+            .font_family(UI_FONT)
+            .text_size(text_sm())
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("Type Text into {}", self.vm)),
+            )
+            .child(
+                div()
+                    .text_size(text_xs())
+                    .text_color(t.text_muted)
+                    .child("Typed into the guest key by key, as on a US keyboard."),
+            )
+            .child(
+                div()
+                    .id("type-text-input")
+                    .debug_selector(|| "type-text-input".into())
+                    .flex_1()
+                    .min_h(px(80.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .bg(t.bg_sunken)
+                    .overflow_hidden()
+                    .font_family(crate::theme::MONO_FONT)
+                    .child(
+                        Textarea::new(&self.input)
+                            .appearance(false)
+                            .h(gpui::relative(1.))
+                            .text_color(t.text),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(text_xs())
+                            .text_color(t.text_muted)
+                            .child(match n {
+                                1 => "1 character".to_owned(),
+                                n => format!("{n} characters"),
+                            }),
+                    )
+                    .child(
+                        button(&t, "Cancel")
+                            .id("type-text-cancel")
+                            .active(|s| s.opacity(0.75))
+                            .debug_selector(|| "type-text-cancel".into())
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                cx.emit(TypeTextEvent::Cancel)
+                            })),
+                    )
+                    .child(
+                        primary_button(&t, "Type")
+                            .when(n == 0, |d| d.opacity(0.5))
+                            .id("type-text-confirm")
+                            .debug_selector(|| "type-text-confirm".into())
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm(cx))),
                     ),
             )

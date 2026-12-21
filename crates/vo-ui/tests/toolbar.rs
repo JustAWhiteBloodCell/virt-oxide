@@ -71,3 +71,66 @@ fn main_window_toolbar_icons() {
     });
     vo_snap::assert_snapshot!("main_window_toolbar_icons", image);
 }
+
+const TOOLS: &[&str] = &[
+    "tool-power-on",
+    "tool-pause",
+    "tool-resume",
+    "tool-shut-down",
+    "tool-power-off",
+    "tool-snapshot",
+    "tool-snapshot-manager",
+    "tool-usb",
+    "tool-summary",
+    "tool-console",
+    "tool-serial",
+    "tool-ctrl-alt-del",
+    "tool-fullscreen",
+    "tool-pop-out",
+    "tool-search",
+];
+
+#[gpui::test]
+fn toolbar_labels_stay_inside_a_small_window(cx: &mut TestAppContext) {
+    // Will: "text for show toolbar labels should be smaller because
+    // otherwise on my ... screen it goes off the side".
+    let (view, cx) = window(cx, None);
+    view.update(cx, |w, cx| {
+        if !w.toolbar_labels() {
+            w.toggle_toolbar_labels(cx)
+        }
+    });
+    for width in [1366., 1024., 800.] {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(700.)));
+        cx.run_until_parked();
+        let mut drawn = 0;
+        for id in TOOLS {
+            let Some(b) = cx.debug_bounds(id) else {
+                continue;
+            };
+            drawn += 1;
+            assert!(
+                b.right() <= gpui::px(width),
+                "{id} ends at {:?} in a {width}px window",
+                b.right()
+            );
+        }
+        assert!(drawn >= 9, "the toolbar is drawn");
+    }
+    // Labels are small 11px type (18px lines), not 13px body text (19.5px).
+    let label = cx.debug_bounds("tool-power-on-label").expect("labelled");
+    assert!(label.size.height <= gpui::px(18.), "{label:?}");
+}
+
+#[test]
+fn main_window_toolbar_labels() {
+    let mut s = vo_snap::SnapContext::new(vo_ui::assets::fonts(), vo_ui::theme::UI_FONT);
+    let image = s.render_view(gpui::size(gpui::px(1024.), gpui::px(640.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("win11-dev", fixtures::WIN11_XML, cx);
+        w.toggle_toolbar_labels(cx);
+        w
+    });
+    vo_snap::assert_snapshot!("main_window_toolbar_labels", image);
+}

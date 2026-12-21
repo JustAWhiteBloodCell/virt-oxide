@@ -17,6 +17,7 @@ fn window(
     cx: &mut TestAppContext,
 ) -> (Entity<MainWindow>, &mut VisualTestContext) {
     cx.executor().allow_parking();
+    cx.update(vo_ui::init_components);
     cx.update(vo_ui::bind_keys);
     let (view, cx) = cx.add_window_view(move |_, cx| {
         let mut w = MainWindow::new(
@@ -705,4 +706,122 @@ fn shifted_symbols_keep_shift_held_in_the_guest(cx: &mut TestAppContext) {
         ],
         "Shift stays down through every symbol"
     );
+}
+
+/// Keeps the clock moving (typing is paced) until the guest has `want`.
+fn wait_for_typing(cx: &mut VisualTestContext, h: &FakeHypervisor, want: &[(bool, u32)]) {
+    let start = Instant::now();
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        let got: Vec<(bool, u32)> = h
+            .console_input("win11-dev")
+            .into_iter()
+            .filter_map(|i| match i {
+                Input::Key { down, keysym } => Some((down, keysym)),
+                _ => None,
+            })
+            .collect();
+        if got == want {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "guest got {got:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn pasted_text_is_typed_into_the_guest(cx: &mut TestAppContext) {
+    // Will: "i should be able to paste misc text (some menu item to send
+    // text, allow me to paste, and type it all in 4 me)".
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("Hi |x\n".into()));
+    let click = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.run_until_parked();
+        let b = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id} not drawn"));
+        cx.simulate_click(b.center(), Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(cx, "menu-vm");
+    click(cx, "menu-item-type-text");
+    // What's on the clipboard is already in the box.
+    let dialog = view
+        .read_with(cx, |w, _| w.type_text_dialog())
+        .expect("Type Text dialog open");
+    assert_eq!(dialog.read_with(cx, |d, _| d.text().to_owned()), "Hi |x\n");
+    // Cancel types nothing.
+    click(cx, "type-text-cancel");
+    assert!(view.read_with(cx, |w, _| w.type_text_dialog().is_none()));
+    // It can be edited before it's typed.
+    click(cx, "menu-vm");
+    click(cx, "menu-item-type-text");
+    click(cx, "type-text-input");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.simulate_input("A!");
+    cx.run_until_parked();
+    click(cx, "type-text-confirm");
+    assert!(view.read_with(cx, |w, _| w.type_text_dialog().is_none()));
+    const SHIFT: u32 = 0xffe1;
+    wait_for_typing(
+        cx,
+        &h,
+        &[
+            (true, SHIFT),
+            (true, 'A' as u32),
+            (false, 'A' as u32),
+            (false, SHIFT),
+            (true, SHIFT),
+            (true, '!' as u32),
+            (false, '!' as u32),
+            (false, SHIFT),
+        ],
+    );
+}
+
+#[gpui::test]
+fn a_long_paste_is_typed_in_full_and_in_order(cx: &mut TestAppContext) {
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    let text = "sudo dnf install -y spice-vdagent && echo \"done: $((6*7))\"\n".repeat(4);
+    view.update_in(cx, |w, window, cx| w.open_type_text(window, cx));
+    let dialog = view.read_with(cx, |w, _| w.type_text_dialog()).unwrap();
+    dialog.update_in(cx, |d, window, cx| d.set_text(&text, window, cx));
+    cx.run_until_parked();
+    let b = cx.debug_bounds("type-text-confirm").unwrap();
+    cx.simulate_click(b.center(), Modifiers::none());
+    let mut want = Vec::new();
+    for key in vo_vnc::keysym::text_keys(&text) {
+        if key.shift {
+            want.push((true, 0xffe1));
+        }
+        want.extend([(true, key.keysym), (false, key.keysym)]);
+        if key.shift {
+            want.push((false, 0xffe1));
+        }
+    }
+    wait_for_typing(cx, &h, &want);
+}
+
+#[test]
+fn type_text_dialog() {
+    let mut s = snap();
+    let image = s.render_view(size(px(520.), px(340.)), |window, cx| {
+        vo_ui::init_components(cx);
+        let mut d = vo_ui::vm_dialogs::TypeTextDialog::new("win11-dev", "", window, cx);
+        d.set_text(
+            "sudo dnf install -y spice-vdagent\nsudo systemctl enable --now spice-vdagentd\n",
+            window,
+            cx,
+        );
+        d
+    });
+    assert_snapshot!("type_text_dialog", image);
 }

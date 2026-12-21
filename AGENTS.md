@@ -109,6 +109,8 @@ each new one.
 | Shifted symbols (`!@#`, `_+`, `\|`, `~`) typed unshifted | `shifted_symbols_keep_shift_held_in_the_guest`, `shift_typed_on_a_real_keyboard_reaches_the_guest` |
 | Wanted every network adapter the host's QEMU has | `every_pci_adapter_the_host_qemu_has_is_offered`, `every_adapter_the_hosts_qemu_has_can_be_picked`, `an_adapter_can_be_any_model_the_hosts_qemu_has`, `wizard_network_all_adapters`, real stack `every_adapter_the_host_qemu_offers_is_one_libvirt_takes` |
 | Adapter model should be an alphabetical dropdown | `the_adapter_is_picked_from_an_alphabetical_dropdown`, `the_adapter_model_is_an_alphabetical_dropdown`, `adapters_are_listed_in_alphabetical_order`, `wizard_network_adapter_dropdown` |
+| Wanted to paste text and have it typed into the guest | `pasted_text_is_typed_into_the_guest`, `a_long_paste_is_typed_in_full_and_in_order`, `pasted_text_is_typed_from_the_vm_menu`, `vo-vnc/tests/typing.rs`, `type_text_dialog` |
+| Toolbar labels ran off the side of the window | `toolbar_labels_stay_inside_a_small_window`, `main_window_toolbar_labels` |
 
 ## Checks
 

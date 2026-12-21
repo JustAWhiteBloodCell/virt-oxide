@@ -168,6 +168,7 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                         .collect();
                     send
                 },
+                MenuItem::new("Type Text…", None, Command::TypeText).when(is(|s| s == Running)),
                 MenuItem::new("Settings…", Some("Ctrl+D"), Command::Settings)
                     .when(vm)
                     .after_separator(),

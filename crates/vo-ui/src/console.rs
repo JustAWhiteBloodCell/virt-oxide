@@ -59,6 +59,8 @@ pub struct ConsoleView {
     /// The guest size last asked for, and the wait before asking again.
     asked: Option<(u32, u32)>,
     resize: Option<gpui::Task<()>>,
+    /// Text being typed into the guest (VM > Type Text…).
+    typing: Option<gpui::Task<()>>,
 }
 
 impl EventEmitter<ConsoleViewEvent> for ConsoleView {}
@@ -94,6 +96,7 @@ impl ConsoleView {
             area: Rc::new(Cell::new((0, 0))),
             asked: None,
             resize: None,
+            typing: None,
         }
     }
 
@@ -212,6 +215,35 @@ impl ConsoleView {
         for s in syms.iter().rev() {
             self.console.key(false, *s);
         }
+    }
+
+    /// Types `text` into the guest key by key, holding Shift where a US
+    /// keyboard needs it. Keys are spaced out: a guest's keyboard buffer
+    /// (QEMU's PS/2 queue) drops what arrives faster than it reads.
+    /// Replaces any typing still going.
+    pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        const SHIFT: u32 = 0xffe1;
+        const PER_KEY: std::time::Duration = std::time::Duration::from_millis(12);
+        let keys = vo_vnc::keysym::text_keys(text);
+        self.typing = Some(cx.spawn(async move |this, cx| {
+            for key in keys {
+                let alive = this.update(cx, |v, _| {
+                    if key.shift {
+                        v.console.key(true, SHIFT);
+                    }
+                    v.console.key(true, key.keysym);
+                    v.console.key(false, key.keysym);
+                    if key.shift {
+                        v.console.key(false, SHIFT);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(PER_KEY).await;
+            }
+            let _ = this.update(cx, |v, _| v.typing = None);
+        }));
     }
 
     fn key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {

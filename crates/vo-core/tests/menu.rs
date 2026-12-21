@@ -97,6 +97,7 @@ fn the_vm_menu_follows_the_power_state() {
             "Reset",
             "Send Ctrl+Alt+Del",
             "Send Key",
+            "Type Text…",
             "Settings…",
             "Start with Host",
             "Snapshot Manager…",
@@ -287,4 +288,20 @@ fn file_offers_minimize_to_tray_when_there_is_a_tray() {
         ..ctx(None)
     };
     assert_eq!(label(&with_tray), Some(("Minimize to Tray".into(), true)));
+}
+
+#[test]
+fn pasted_text_is_typed_from_the_vm_menu() {
+    // Will: "i should be able to paste misc text (some menu item to send
+    // text, allow me to paste, and type it all in 4 me)".
+    let all = menus(&ctx(Some(PowerState::Running)));
+    let item = menu(&all, "VM")
+        .items
+        .iter()
+        .find(|i| i.label == "Type Text…")
+        .expect("VM > Type Text…");
+    assert_eq!(item.command, Command::TypeText);
+    assert!(item.enabled);
+    let off = menus(&ctx(Some(PowerState::ShutOff)));
+    assert!(!enabled(menu(&off, "VM")).contains(&"Type Text…"));
 }
