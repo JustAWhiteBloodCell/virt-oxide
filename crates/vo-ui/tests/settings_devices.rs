@@ -24,6 +24,38 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
     cx.run_until_parked();
 }
 
+/// Opens the dropdown `menu` (unless it is open), scrolls its list until
+/// `item` shows and clicks it.
+fn pick(cx: &mut VisualTestContext, menu: &'static str, item: &str) {
+    let list: &'static str = Box::leak(format!("{menu}-list").into_boxed_str());
+    let item: &'static str = Box::leak(item.to_owned().into_boxed_str());
+    cx.run_until_parked();
+    if cx.debug_bounds(list).is_none() {
+        click(cx, menu);
+    }
+    for _ in 0..60 {
+        let l = cx.debug_bounds(list).expect("the list is open");
+        let i = cx
+            .debug_bounds(item)
+            .unwrap_or_else(|| panic!("{item} listed"));
+        if i.center().y < l.bottom() && i.center().y > l.top() {
+            break;
+        }
+        let dy = if i.center().y >= l.bottom() {
+            -40.
+        } else {
+            40.
+        };
+        cx.simulate_event(gpui::ScrollEvent {
+            position: l.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    click(cx, item);
+}
+
 fn saved(view: &Entity<SettingsDialog>, cx: &mut VisualTestContext) -> Domain {
     let xml = view
         .read_with(cx, |d, _| d.pending_xml())
@@ -115,7 +147,7 @@ fn bridging_an_adapter_and_naming_the_bridge(cx: &mut TestAppContext) {
         saved(&view, cx).interfaces()[0].source,
         NetSource::Bridge("virbr-lan".into())
     );
-    click(cx, "nic-model-e1000e");
+    pick(cx, "nic-model", "nic-model-e1000e");
     click(cx, "nic-connected");
     let nic = saved(&view, cx).interfaces()[0].clone();
     assert_eq!(nic.model.as_deref(), Some("e1000e"));
@@ -465,9 +497,10 @@ fn bhyve_adapters_offer_what_bhyve_has(cx: &mut TestAppContext) {
     cx.run_until_parked();
     click(cx, "add-network");
     assert!(cx.debug_bounds("net-direct").is_none());
+    click(cx, "nic-model");
     assert!(cx.debug_bounds("nic-model-e1000e").is_none());
     assert!(cx.debug_bounds("nic-model-rtl8139").is_none());
-    click(cx, "nic-model-e1000");
+    pick(cx, "nic-model", "nic-model-e1000");
     click(cx, "net-bridge");
     let nic = saved(&view, cx).interfaces()[0].clone();
     assert_eq!(nic.source, NetSource::Bridge("bridge0".into()));
@@ -486,10 +519,42 @@ fn an_adapter_can_be_any_model_the_hosts_qemu_has(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     click(cx, "hardware-network-0");
+    click(cx, "nic-model");
     assert!(cx.debug_bounds("nic-model-igb").is_some());
-    click(cx, "nic-model-vmxnet3");
+    pick(cx, "nic-model", "nic-model-vmxnet3");
     assert_eq!(
         saved(&view, cx).interfaces()[0].model.as_deref(),
         Some("vmxnet3")
     );
+}
+
+#[gpui::test]
+fn the_adapter_model_is_an_alphabetical_dropdown(cx: &mut TestAppContext) {
+    // Will: "i want a drop down, lexicographical".
+    let mut res = resources();
+    res.nic_models = vo_core::nic::parse_device_help(include_str!(
+        "../../vo-core/tests/fixtures/qemu/device-help-8.2.txt"
+    ));
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx).with_resources(res)
+    });
+    cx.run_until_parked();
+    click(cx, "hardware-network-0");
+    assert!(cx.debug_bounds("nic-model-list").is_none());
+    assert!(cx.debug_bounds("nic-model-igb").is_none());
+    click(cx, "nic-model");
+    let y = |cx: &mut VisualTestContext, id: &'static str| cx.debug_bounds(id).unwrap().top();
+    assert!(y(cx, "nic-model-e1000") < y(cx, "nic-model-igb"));
+    assert!(y(cx, "nic-model-igb") < y(cx, "nic-model-pcnet"));
+    assert!(y(cx, "nic-model-pcnet") < y(cx, "nic-model-rtl8139"));
+    assert!(y(cx, "nic-model-rtl8139") < y(cx, "nic-model-virtio"));
+    click(cx, "nic-model");
+    assert!(cx.debug_bounds("nic-model-list").is_none());
+    pick(cx, "nic-model", "nic-model-pcnet");
+    assert_eq!(
+        saved(&view, cx).interfaces()[0].model.as_deref(),
+        Some("pcnet")
+    );
+    assert!(cx.debug_bounds("nic-model-list").is_none());
 }

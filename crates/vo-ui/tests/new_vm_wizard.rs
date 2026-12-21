@@ -83,6 +83,38 @@ fn type_into(cx: &mut VisualTestContext, id: &'static str, text: &str) {
     cx.run_until_parked();
 }
 
+/// Opens the dropdown `menu` (unless it is open), scrolls its list until
+/// `item` shows and clicks it.
+fn pick(cx: &mut VisualTestContext, menu: &'static str, item: &str) {
+    let list: &'static str = Box::leak(format!("{menu}-list").into_boxed_str());
+    let item: &'static str = Box::leak(item.to_owned().into_boxed_str());
+    cx.run_until_parked();
+    if cx.debug_bounds(list).is_none() {
+        click(cx, menu);
+    }
+    for _ in 0..60 {
+        let l = cx.debug_bounds(list).expect("the list is open");
+        let i = cx
+            .debug_bounds(item)
+            .unwrap_or_else(|| panic!("{item} listed"));
+        if i.center().y < l.bottom() && i.center().y > l.top() {
+            break;
+        }
+        let dy = if i.center().y >= l.bottom() {
+            -40.
+        } else {
+            40.
+        };
+        cx.simulate_event(gpui::ScrollEvent {
+            position: l.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    click(cx, item);
+}
+
 fn step(view: &Entity<NewVmWizard>, cx: &mut VisualTestContext) -> WizardStep {
     view.read_with(cx, |w, _| w.step())
 }
@@ -319,7 +351,7 @@ fn the_network_step_picks_what_the_adapter_joins(cx: &mut TestAppContext) {
         net(&view, cx),
         Some(vo_model::NetSource::Direct("enp5s0".into()))
     );
-    click(cx, "wizard-nic-e1000e");
+    pick(cx, "wizard-nic", "wizard-nic-e1000e");
     assert_eq!(
         view.read_with(cx, |w, _| w.vm().nic_model.clone()),
         "e1000e"
@@ -327,7 +359,7 @@ fn the_network_step_picks_what_the_adapter_joins(cx: &mut TestAppContext) {
     click(cx, "wizard-net-none");
     assert_eq!(net(&view, cx), None);
     assert!(
-        cx.debug_bounds("wizard-nic-e1000e").is_none(),
+        cx.debug_bounds("wizard-nic").is_none(),
         "no adapter, no model"
     );
     // Going back to change the OS keeps the choice.
@@ -830,6 +862,7 @@ fn the_network_step_on_bhyve(cx: &mut TestAppContext) {
     click(cx, "wizard-next");
     click(cx, "wizard-next");
     assert!(cx.debug_bounds("wizard-net-direct").is_none());
+    click(cx, "wizard-nic");
     assert!(cx.debug_bounds("wizard-nic-e1000e").is_none());
     assert!(cx.debug_bounds("wizard-nic-e1000").is_some());
     click(cx, "wizard-net-bridge");
@@ -953,6 +986,7 @@ fn every_adapter_the_hosts_qemu_has_can_be_picked(cx: &mut TestAppContext) {
     click(cx, "wizard-next");
     click(cx, "wizard-next");
     assert_eq!(step(&view, cx), WizardStep::Network);
+    click(cx, "wizard-nic");
     for m in ["virtio", "e1000e", "igb", "pcnet", "ne2k_pci", "tulip"] {
         let id = format!("wizard-nic-{m}");
         assert!(
@@ -960,7 +994,7 @@ fn every_adapter_the_hosts_qemu_has_can_be_picked(cx: &mut TestAppContext) {
             "{m} offered"
         );
     }
-    click(cx, "wizard-nic-vmxnet3");
+    pick(cx, "wizard-nic", "wizard-nic-vmxnet3");
     assert_eq!(
         view.read_with(cx, |w, _| w.vm().nic_model.clone()),
         "vmxnet3"
@@ -986,4 +1020,62 @@ fn wizard_network_all_adapters() {
         w
     });
     assert_snapshot!("wizard_network_all_adapters", image);
+}
+
+#[gpui::test]
+fn the_adapter_is_picked_from_an_alphabetical_dropdown(cx: &mut TestAppContext) {
+    // Will: "i want a drop down, lexicographical".
+    let mut host = local_host();
+    host.resources.nic_models = vo_core::nic::parse_device_help(QEMU_DEVICE_HELP);
+    let (view, cx, _) = wizard_with(cx, vec![host]);
+    type_into(cx, "iso-path", "/isos/Win11_24H2_English_x64.iso");
+    for _ in 0..3 {
+        click(cx, "wizard-next");
+    }
+    assert_eq!(step(&view, cx), WizardStep::Network);
+    // One closed box, not a wall of buttons.
+    assert!(cx.debug_bounds("wizard-nic").is_some());
+    assert!(cx.debug_bounds("wizard-nic-list").is_none());
+    assert!(cx.debug_bounds("wizard-nic-igb").is_none());
+    click(cx, "wizard-nic");
+    assert!(cx.debug_bounds("wizard-nic-list").is_some());
+    let mut last = None;
+    for m in [
+        "e1000", "e1000e", "igb", "ne2k_pci", "pcnet", "rtl8139", "tulip", "virtio", "vmxnet3",
+    ] {
+        let id: &'static str = Box::leak(format!("wizard-nic-{m}").into_boxed_str());
+        let y = cx.debug_bounds(id).unwrap_or_else(|| panic!("{m}")).top();
+        assert!(last.is_none_or(|l| l < y), "{m} comes after the one before");
+        last = Some(y);
+    }
+    // Clicking the box again shuts it, so does clicking elsewhere.
+    click(cx, "wizard-nic");
+    assert!(cx.debug_bounds("wizard-nic-list").is_none());
+    click(cx, "wizard-nic");
+    click(cx, "wizard-net-bridge");
+    assert!(cx.debug_bounds("wizard-nic-list").is_none());
+    // Picking one chooses it and shuts the list.
+    pick(cx, "wizard-nic", "wizard-nic-igb");
+    assert_eq!(view.read_with(cx, |w, _| w.vm().nic_model.clone()), "igb");
+    assert!(cx.debug_bounds("wizard-nic-list").is_none());
+}
+
+#[test]
+fn wizard_network_adapter_dropdown() {
+    let mut s = snap();
+    let image = s.render_view(size(px(920.), px(620.)), |window, cx| {
+        vo_ui::init_components(cx);
+        let mut host = local_host();
+        host.resources.nic_models = vo_core::nic::parse_device_help(QEMU_DEVICE_HELP);
+        let mut w = NewVmWizard::new(Arc::new(OsDb::builtin()), vec![host], 0, cx);
+        w.set_iso(
+            "/home/will/Downloads/Fedora-Workstation-Live-x86_64-41-1.4.iso",
+            window,
+            cx,
+        );
+        w.go_to(WizardStep::Network, cx);
+        w.set_nic_menu(true, cx);
+        w
+    });
+    assert_snapshot!("wizard_network_adapter_dropdown", image);
 }

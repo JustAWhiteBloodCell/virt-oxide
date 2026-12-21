@@ -109,6 +109,8 @@ pub struct NewVmWizard {
     /// Hosts (by library index) whose networks and storage haven't been
     /// listed yet.
     loading: std::collections::HashSet<usize>,
+    /// The adapter model list is open.
+    nic_menu: bool,
     host: usize,
     step: WizardStep,
     source: InstallSource,
@@ -184,6 +186,7 @@ impl NewVmWizard {
             db,
             hosts,
             loading: Default::default(),
+            nic_menu: false,
             host,
             step: WizardStep::Install,
             source: InstallSource::Iso,
@@ -567,7 +570,14 @@ impl NewVmWizard {
         cx.notify();
     }
 
+    /// Opens or shuts the adapter model list.
+    pub fn set_nic_menu(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.nic_menu = open;
+        cx.notify();
+    }
+
     pub fn set_nic_model(&mut self, model: &str, cx: &mut Context<Self>) {
+        self.nic_menu = false;
         self.picked_nic = Some(model.to_owned());
         self.vm.nic_model = model.to_owned();
         cx.notify();
@@ -587,6 +597,7 @@ impl NewVmWizard {
     /// Jumps to a step without checking the ones before (screenshots).
     pub fn go_to(&mut self, step: WizardStep, cx: &mut Context<Self>) {
         self.step = step;
+        self.nic_menu = false;
         self.error = None;
         cx.notify();
     }
@@ -1517,6 +1528,34 @@ impl NewVmWizard {
             _ => None,
         };
         let models = vo_core::nic::models_for(driver, &self.hosts[self.host].resources.nic_models);
+        let current = models
+            .iter()
+            .find(|m| m.model == self.vm.nic_model)
+            .map_or_else(|| self.vm.nic_model.clone(), |m| m.label());
+        let choices = models
+            .iter()
+            .map(|m| crate::widgets::Choice {
+                id: format!("wizard-nic-{}", m.model),
+                label: m.label(),
+                detail: m.description.clone(),
+                on: self.vm.nic_model == m.model,
+            })
+            .collect();
+        let open = self.nic_menu;
+        let adapter = crate::widgets::dropdown(
+            &self.theme,
+            "wizard-nic",
+            current,
+            open,
+            choices,
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.set_nic_menu(!open, cx)),
+            cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| this.set_nic_menu(false, cx)),
+            cx.listener(move |this, i: &usize, _, cx| {
+                if let Some(m) = models.get(*i) {
+                    this.set_nic_model(&m.model, cx)
+                }
+            }),
+        );
         div()
             .flex()
             .flex_col()
@@ -1528,28 +1567,10 @@ impl NewVmWizard {
                 d.child(
                     div()
                         .flex()
-                        .items_start()
+                        .items_center()
                         .gap(px(6.))
                         .child(self.label("Adapter"))
-                        .child(
-                            // Every model the host's QEMU has: they wrap.
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(6.))
-                                .children(models.into_iter().map(|m| {
-                                    let on = self.vm.nic_model == m.model;
-                                    let model = m.model.clone();
-                                    self.chip(format!("wizard-nic-{}", m.model), m.label(), on)
-                                        .on_click(cx.listener(
-                                            move |this, _: &ClickEvent, _, cx| {
-                                                this.set_nic_model(&model, cx)
-                                            },
-                                        ))
-                                })),
-                        ),
+                        .child(adapter),
                 )
             })
     }

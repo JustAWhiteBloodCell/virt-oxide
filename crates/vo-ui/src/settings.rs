@@ -93,6 +93,8 @@ pub struct SettingsDialog {
     /// `domain` with the disk and network edits made so far.
     edited: Domain,
     text: Option<TextField>,
+    /// The adapter model list is open.
+    nic_menu: bool,
     /// The host folder typed on the Shared folders page.
     new_folder: String,
     /// An ISO picked with Browse…, put in the field at the next draw.
@@ -136,6 +138,7 @@ impl SettingsDialog {
             d3: domain.display3d(),
             edited: domain.clone(),
             text: None,
+            nic_menu: false,
             chosen_media: None,
             new_folder: String::new(),
             resources: HostResources::default(),
@@ -896,6 +899,22 @@ impl SettingsDialog {
         input
     }
 
+    /// A labelled row holding `control`.
+    fn field_row(&self, label: &'static str, control: impl IntoElement) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .w(px(170.))
+                    .flex_none()
+                    .text_color(self.theme.text_muted)
+                    .child(label),
+            )
+            .child(control)
+    }
+
     fn field(
         &self,
         id: &'static str,
@@ -1244,10 +1263,47 @@ impl SettingsDialog {
             );
             self.field("nic-name", label, input)
         });
-        let models: Vec<_> = vo_core::nic::models_for(driver, &self.resources.nic_models)
-            .into_iter()
-            .map(|m| (Some(m.model.clone()), m.label()))
+        let models = vo_core::nic::models_for(driver, &self.resources.nic_models);
+        let current = match &nic.model {
+            Some(model) => models
+                .iter()
+                .find(|m| &m.model == model)
+                .map_or_else(|| model.clone(), |m| m.label()),
+            None => "Default".into(),
+        };
+        let choices = models
+            .iter()
+            .map(|m| crate::widgets::Choice {
+                id: format!("nic-model-{}", m.model),
+                label: m.label(),
+                detail: m.description.clone(),
+                on: nic.model.as_deref() == Some(m.model.as_str()),
+            })
             .collect();
+        let open = self.nic_menu;
+        let model_menu = crate::widgets::dropdown(
+            &t,
+            "nic-model",
+            current,
+            open,
+            choices,
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.nic_menu = !open;
+                cx.notify();
+            }),
+            cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                this.nic_menu = false;
+                cx.notify();
+            }),
+            cx.listener(move |this, i: &usize, _, cx| {
+                this.nic_menu = false;
+                if let (Some(m), Some(nic)) = (models.get(*i), this.current_nic()) {
+                    let model = Some(m.model.clone());
+                    this.set_interface(Interface { model, ..nic }, cx)
+                }
+                cx.notify();
+            }),
+        );
         let connected = nic.link_up;
         let nic3 = nic.clone();
         let changed = self.edited.interfaces() != self.domain.interfaces();
@@ -1282,18 +1338,7 @@ impl SettingsDialog {
             .child(radios)
             .children(picker)
             .children(name_field)
-            .child(self.chips(
-                "nic-model",
-                "Adapter model",
-                models,
-                &nic.model,
-                |this, model, cx| {
-                    if let Some(nic) = this.current_nic() {
-                        this.set_interface(Interface { model, ..nic }, cx)
-                    }
-                },
-                cx,
-            ))
+            .child(self.field_row("Adapter model", model_menu))
             .child(
                 self.info_row(
                     "MAC address",

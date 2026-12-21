@@ -176,3 +176,129 @@ pub fn help_panel(t: &Theme, id: &'static str, title: &str, text: &'static str) 
         )
         .children(text.split("\n\n").map(|para| div().child(para)))
 }
+
+/// One entry in a [`dropdown`]: its element id, the name shown, and
+/// optional detail shown dimmer beside it.
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+    pub detail: Option<String>,
+    pub on: bool,
+}
+
+/// A box showing `current` that, while `open`, has `choices` in a list
+/// over it (the list's top row covers the box, so clicking the box again
+/// shuts it). `toggle` runs for a click on the box, `close` for a press
+/// anywhere outside the list, `pick` with the index of the chosen entry.
+/// The box is `id`, the scrolling list `{id}-list`.
+#[allow(clippy::too_many_arguments)]
+pub fn dropdown(
+    t: &Theme,
+    id: &str,
+    current: String,
+    open: bool,
+    choices: Vec<Choice>,
+    toggle: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    close: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    pick: impl Fn(&usize, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
+    let t = *t;
+    let face = |id: String, border: Hsla| {
+        let sel = id.clone();
+        div()
+            .id(SharedString::from(id))
+            .debug_selector(move || sel.clone())
+            .h(px(28.))
+            .w(px(280.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(border)
+            .bg(t.bg_sunken)
+            .text_color(t.text)
+            .cursor_pointer()
+            .hover(|d| d.bg(t.border))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(current.clone()),
+            )
+            .child(div().flex_none().text_color(t.text_muted).child("▾"))
+    };
+    let toggle = std::rc::Rc::new(toggle);
+    let shut = toggle.clone();
+    let root = div()
+        .relative()
+        .child(face(id.to_owned(), t.border_strong).on_click(move |e, w, cx| toggle(e, w, cx)));
+    if !open {
+        return root;
+    }
+    let pick = std::rc::Rc::new(pick);
+    let list_id = format!("{id}-list");
+    let sel = list_id.clone();
+    let list = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .p(px(4.))
+        .m(px(-5.))
+        .bg(t.panel)
+        .border_1()
+        .border_color(t.border_strong)
+        .rounded(px(8.))
+        .shadow_lg()
+        .occlude()
+        .on_mouse_down_out(close)
+        .child(face(format!("{id}-open"), t.accent).on_click(move |e, w, cx| shut(e, w, cx)))
+        .child(
+            div()
+                .id(SharedString::from(list_id))
+                .debug_selector(move || sel.clone())
+                .w(px(360.))
+                .max_h(px(300.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .children(choices.into_iter().enumerate().map(|(i, c)| {
+                    let sel = c.id.clone();
+                    let pick = pick.clone();
+                    let detail = if c.on { gpui::white() } else { t.text_muted };
+                    div()
+                        .id(SharedString::from(c.id))
+                        .debug_selector(move || sel.clone())
+                        .flex_none()
+                        .h(px(28.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .when(c.on, |d| d.bg(t.selection).text_color(gpui::white()))
+                        .when(!c.on, |d| d.text_color(t.text).hover(|d| d.bg(t.border)))
+                        .child(div().flex_none().child(c.label))
+                        .children(c.detail.map(|d| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(12.))
+                                .text_color(detail)
+                                .child(d)
+                        }))
+                        .on_click(move |_, w, cx| pick(&i, w, cx))
+                })),
+        );
+    root.child(div().absolute().top_0().left_0().child(gpui::deferred(
+        gpui::anchored().snap_to_window().child(list),
+    )))
+}

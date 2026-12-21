@@ -15,8 +15,9 @@ fn ids(models: &[NicModel]) -> Vec<&str> {
 fn every_pci_adapter_the_host_qemu_has_is_offered() {
     let models = parse_device_help(QEMU_8_2);
     let ids = ids(&models);
-    // The usual ones first, in the order people pick them.
-    assert_eq!(&ids[..4], ["virtio", "e1000e", "e1000", "rtl8139"]);
+    for m in ["virtio", "e1000e", "e1000", "rtl8139"] {
+        assert!(ids.contains(&m), "{m} in {ids:?}");
+    }
     for m in [
         "igb",
         "vmxnet3",
@@ -52,15 +53,15 @@ fn every_pci_adapter_the_host_qemu_has_is_offered() {
 fn without_the_hosts_list_the_driver_defaults_are_offered() {
     assert_eq!(
         ids(&models_for(Driver::Qemu, &[])),
-        ["virtio", "e1000e", "rtl8139"]
+        ["e1000e", "rtl8139", "virtio"]
     );
-    assert_eq!(ids(&models_for(Driver::Bhyve, &[])), ["virtio", "e1000"]);
+    assert_eq!(ids(&models_for(Driver::Bhyve, &[])), ["e1000", "virtio"]);
     let probed = parse_device_help(QEMU_8_2);
     assert_eq!(models_for(Driver::Qemu, &probed), probed);
     // bhyve has its own few, whatever QEMU says.
     assert_eq!(
         ids(&models_for(Driver::Bhyve, &probed)),
-        ["virtio", "e1000"]
+        ["e1000", "virtio"]
     );
 }
 
@@ -68,4 +69,28 @@ fn without_the_hosts_list_the_driver_defaults_are_offered() {
 fn output_without_network_devices_gives_nothing() {
     assert!(parse_device_help("").is_empty());
     assert!(parse_device_help("Storage devices:\nname \"ide-hd\", bus IDE\n").is_empty());
+}
+
+#[test]
+fn adapters_are_listed_in_alphabetical_order() {
+    // Will: "i want a drop down, lexicographical". By the name shown,
+    // ignoring case (RTL8139 between pcnet and tulip).
+    for models in [
+        parse_device_help(QEMU_8_2),
+        models_for(Driver::Qemu, &[]),
+        models_for(Driver::Bhyve, &[]),
+    ] {
+        let labels: Vec<String> = models.iter().map(|m| m.label().to_lowercase()).collect();
+        let mut sorted = labels.clone();
+        sorted.sort();
+        assert_eq!(labels, sorted);
+    }
+    let probed = ids(&parse_device_help(QEMU_8_2))
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let at = |m: &str| probed.iter().position(|p| p == m).unwrap();
+    assert!(at("e1000") < at("e1000e"));
+    assert!(at("pcnet") < at("rtl8139") && at("rtl8139") < at("tulip"));
+    assert!(at("virtio") < at("vmxnet3"));
 }

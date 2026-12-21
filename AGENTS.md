@@ -108,6 +108,7 @@ each new one.
 | Wizard said "no storage pool, use virsh" though `default` existed | `storage_that_arrives_after_the_wizard_opens_is_offered`, `an_inactive_default_pool_is_started_for_the_disk`, `a_host_without_pools_gets_a_default_one`, real stack `libvirt_starts_and_makes_the_pool_a_new_disk_goes_in` |
 | Shifted symbols (`!@#`, `_+`, `\|`, `~`) typed unshifted | `shifted_symbols_keep_shift_held_in_the_guest`, `shift_typed_on_a_real_keyboard_reaches_the_guest` |
 | Wanted every network adapter the host's QEMU has | `every_pci_adapter_the_host_qemu_has_is_offered`, `every_adapter_the_hosts_qemu_has_can_be_picked`, `an_adapter_can_be_any_model_the_hosts_qemu_has`, `wizard_network_all_adapters`, real stack `every_adapter_the_host_qemu_offers_is_one_libvirt_takes` |
+| Adapter model should be an alphabetical dropdown | `the_adapter_is_picked_from_an_alphabetical_dropdown`, `the_adapter_model_is_an_alphabetical_dropdown`, `adapters_are_listed_in_alphabetical_order`, `wizard_network_adapter_dropdown` |
 
 ## Checks
 

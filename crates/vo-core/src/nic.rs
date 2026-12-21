@@ -35,9 +35,6 @@ impl NicModel {
     }
 }
 
-/// The usual adapters, first and in this order.
-const COMMON: &[&str] = &["virtio", "e1000e", "e1000", "rtl8139"];
-
 /// Network devices that aren't adapters a VM's `<interface>` can be.
 const NOT_ADAPTERS: &[&str] = &["rocker"];
 
@@ -63,17 +60,15 @@ pub fn parse_device_help(text: &str) -> Vec<NicModel> {
             Some(NicModel::new(model, quoted_after(line, "desc ")))
         })
         .collect();
-    out.sort_by_key(|m| {
-        (
-            COMMON
-                .iter()
-                .position(|c| *c == m.model)
-                .unwrap_or(COMMON.len()),
-            m.model.clone(),
-        )
-    });
+    out.sort_by(|a, b| a.model.cmp(&b.model));
     out.dedup_by(|a, b| a.model == b.model);
-    out
+    sorted(out)
+}
+
+/// In alphabetical order of the names shown, ignoring case.
+fn sorted(mut models: Vec<NicModel>) -> Vec<NicModel> {
+    models.sort_by_cached_key(|m| m.label().to_lowercase());
+    models
 }
 
 /// The text in quotes after `key` in `line`.
@@ -98,11 +93,13 @@ pub fn emulator_path(domcaps: &str) -> Option<String> {
 /// driver's usual few. bhyve emulates its own and ignores QEMU's.
 pub fn models_for(driver: Driver, probed: &[NicModel]) -> Vec<NicModel> {
     if driver == Driver::Qemu && !probed.is_empty() {
-        return probed.to_vec();
+        return sorted(probed.to_vec());
     }
-    driver
-        .nic_models()
-        .iter()
-        .map(|(m, _)| NicModel::new(m, None))
-        .collect()
+    sorted(
+        driver
+            .nic_models()
+            .iter()
+            .map(|(m, _)| NicModel::new(m, None))
+            .collect(),
+    )
 }
