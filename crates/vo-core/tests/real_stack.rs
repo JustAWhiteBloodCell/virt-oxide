@@ -487,3 +487,68 @@ fn libvirt_accepts_shared_folders_over_9p_and_virtiofs() {
         .expect("a VM with a 9p folder starts");
     c.0.destroy("vo-real-folders").unwrap();
 }
+
+/// File > Export to OVF against real libvirt and qemu-img: the disk comes
+/// through libvirt, becomes a stream-optimized .vmdk, the .ova checks out
+/// against its manifest, and its disk goes back into a pool.
+#[test]
+fn a_vm_exported_to_ova_comes_back_in() {
+    use vo_core::ova;
+    use vo_core::ovf;
+    let mut hv = real_or_skip!();
+    let pool = format!("vo-test-ovf-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&pool);
+    let _pool = PoolCleanup(pool.clone());
+    hv.ensure_dir_pool(&pool, dir.to_str().unwrap())
+        .expect("pool");
+    let disk = hv
+        .create_volume(&pool, "vo-real-export.qcow2", 64 << 20, "qcow2")
+        .expect("disk");
+    let xml = format!(
+        "<domain type='qemu'><name>vo-real-export</name><memory unit='MiB'>128</memory>\
+         <vcpu>2</vcpu><os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+         <disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+         <source file='{disk}'/><target dev='vda' bus='virtio'/></disk>\
+         <interface type='network'><source network='default'/><model type='virtio'/></interface>\
+         </devices></domain>"
+    );
+    let out = std::env::temp_dir().join(format!("vo-real-export-{}", std::process::id()));
+    std::fs::create_dir_all(&out).unwrap();
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(&xml).expect("defined");
+    // As a remote host's would be: downloaded through libvirt.
+    for (local, file) in [(false, "remote.ova"), (true, "local.ova")] {
+        let dest = out.join(file);
+        ovf::export(c.0, local, "vo-real-export", &dest, &ovf::QemuImg, &|_| {})
+            .unwrap_or_else(|e| panic!("export ({file}): {e}"));
+        let pkg = ova::read(&dest).expect("reads back");
+        let cfg = vo_core::vmx::VmxConfig::from_ovf(&pkg.ovf, "/x").unwrap();
+        assert_eq!((cfg.vcpus, cfg.memory_mib), (2, 128));
+        let unpacked = out.join(format!("{file}.d"));
+        ova::unpack(&dest, &pkg.files, &unpacked).expect("manifest checks out");
+        let vmdk = unpacked.join(&pkg.files[0]);
+        let info = std::process::Command::new("qemu-img")
+            .args(["info", "--output=json"])
+            .arg(&vmdk)
+            .output()
+            .unwrap();
+        let info = String::from_utf8_lossy(&info.stdout);
+        assert!(info.contains("streamOptimized"), "{info}");
+        assert_eq!(ovf::virtual_size(&info), Some(64 << 20));
+        // And in again, as an import puts it in the pool.
+        let back = format!("vo-real-reimport-{file}.qcow2");
+        c.0.import_volume(&pool, &back, vmdk.to_str().unwrap(), "qcow2")
+            .expect("libvirt takes the .vmdk");
+        let size =
+            c.0.volumes(&pool)
+                .unwrap()
+                .into_iter()
+                .find(|v| v.name == back)
+                .map(|v| v.capacity);
+        assert_eq!(size, Some(64 << 20));
+        let _ = c.0.delete_volume(&pool, &back);
+    }
+    let _ = c.0.delete_volume(&pool, "vo-real-export.qcow2");
+    drop(c);
+    std::fs::remove_dir_all(&out).ok();
+}

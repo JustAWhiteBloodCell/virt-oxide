@@ -47,9 +47,32 @@ pub struct VmxConfig {
 const GUEST_OS: &[(&str, &[&str], &str)] = &[
     ("windows11", &["win11"], "windows 11"),
     ("windows9srv", &["win2k16"], ""),
+    // vSphere's ids, as an OVF's vmw:osType gives them.
+    ("windows9server", &["win2k16"], ""),
+    ("windows8server", &["win2k12r2"], ""),
+    ("windows7server", &["win2k8r2"], ""),
+    ("winnetstandard", &["win2k3r2", "win2k3"], ""),
+    ("winnetenterprise", &["win2k3r2", "win2k3"], ""),
+    ("win2000", &["win2k"], ""),
+    ("win98", &["win98"], ""),
+    ("win95", &["win95"], ""),
     ("windows2019srvnext", &["win2k22"], ""),
     ("windows2022srvnext", &["win2k25"], ""),
     ("windows2019srv", &["win2k19"], ""),
+    // VirtualBox's names (its OVFs say "Windows2019_64").
+    ("windows2025", &["win2k25"], ""),
+    ("windows2022", &["win2k22"], ""),
+    ("windows2019", &["win2k19"], ""),
+    ("windows2016", &["win2k16"], ""),
+    ("windows2012", &["win2k12r2", "win2k12"], ""),
+    ("windows2008", &["win2k8r2", "win2k8"], ""),
+    ("windows2003", &["win2k3r2", "win2k3"], ""),
+    ("windows2000", &["win2k"], ""),
+    ("windows98", &["win98"], ""),
+    ("windows95", &["win95"], ""),
+    ("windowsxp", &["winxp"], ""),
+    ("windowsvista", &["winvista"], ""),
+    ("windows81", &["win8.1"], ""),
     ("windows10", &["win10"], "windows 10"),
     ("windows9", &["win10"], "windows 10"),
     ("windows8srv", &["win2k12r2"], ""),
@@ -74,7 +97,37 @@ const GUEST_OS: &[(&str, &[&str], &str)] = &[
     ("opensuse", &[], "opensuse"),
     ("sles", &[], "suse linux enterprise server"),
     ("archlinux", &["archlinux"], ""),
+    ("redhat", &[], "red hat enterprise linux"),
     ("freebsd", &[], "freebsd"),
+];
+
+/// CIM operating system ids (an OVF's `OperatingSystemSection ovf:id`),
+/// for descriptors that give no VMware or VirtualBox name, as the guest OS
+/// ids above.
+const CIM_OS: &[(&str, &str)] = &[
+    ("36", "otherlinux"),
+    ("42", "freebsd"),
+    ("58", "windows2000"),
+    ("67", "winxp"),
+    ("69", "windows2003"),
+    ("73", "winvista"),
+    ("76", "windows2008"),
+    ("78", "freebsd-64"),
+    ("79", "rhel"),
+    ("80", "rhel-64"),
+    ("82", "sles"),
+    ("83", "sles-64"),
+    ("93", "ubuntu"),
+    ("94", "ubuntu-64"),
+    ("95", "debian"),
+    ("96", "debian-64"),
+    ("99", "otherlinux"),
+    ("100", "otherlinux"),
+    ("101", "otherlinux-64"),
+    ("102", "otherlinux-64"),
+    ("105", "windows7"),
+    ("106", "centos"),
+    ("107", "centos-64"),
 ];
 
 /// Generic Linux, newest first.
@@ -224,10 +277,32 @@ impl VmxConfig {
             .and_then(|o| attr(o, "osType"))
             .or_else(|| os.and_then(|o| text(o, "OSType")))
             .or_else(|| os.and_then(|o| text(o, "Description")))
+            .or_else(|| {
+                let id = os.and_then(|o| attr(o, "id"))?;
+                CIM_OS
+                    .iter()
+                    .find(|(n, _)| *n == id)
+                    .map(|(_, g)| (*g).to_owned())
+            })
             .unwrap_or_else(|| "other".into())
             .to_ascii_lowercase()
             .trim_end_matches("guest")
             .replace('_', "-");
+        // VirtualBox says EFI in its own section: <vbox:Machine> …
+        // <Firmware type="EFI64"/>.
+        fn find<'a>(e: &'a Element, name: &str) -> Option<&'a Element> {
+            kids(e).find_map(|c| {
+                if c.name == name {
+                    Some(c)
+                } else {
+                    find(c, name)
+                }
+            })
+        }
+        let vbox_efi = kid(system, "Machine")
+            .and_then(|m| find(m, "Firmware"))
+            .and_then(|f| attr(f, "type"))
+            .is_some_and(|t| t.to_ascii_uppercase().starts_with("EFI"));
 
         let hw = kid(system, "VirtualHardwareSection").ok_or(VmxError::NotOvf)?;
         let mut vm = Self {
@@ -235,7 +310,7 @@ impl VmxConfig {
             guest_os,
             memory_mib: 2048,
             vcpus: 1,
-            efi: false,
+            efi: vbox_efi,
             secure_boot: false,
             tpm: false,
             disks: Vec::new(),

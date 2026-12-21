@@ -121,7 +121,7 @@ pub struct NewVmWizard {
     vmx_path: String,
     /// The .vmx or .ova read from `vmx_path`, or why it couldn't be.
     vmx: Option<Result<VmxConfig, String>>,
-    /// For an .ova: its disks, to unpack before creating the VM.
+    /// For an .ova or .ovf: its disks, to unpack before creating the VM.
     unpack: Option<Unpack>,
     /// What the ISO was detected as, by short id.
     detected: Option<String>,
@@ -421,21 +421,23 @@ impl NewVmWizard {
         cx.notify();
     }
 
-    /// Reads the .vmx or .ova (on this computer) at `vmx_path`.
+    /// Reads the .vmx, .ova or .ovf (on this computer) at `vmx_path`.
     fn read_vmx(&mut self) {
         let path = self.vmx_path.trim();
         self.unpack = None;
-        if path.to_ascii_lowercase().ends_with(".ova") {
-            let ova = std::path::Path::new(path);
-            let dest = vo_core::ova::unpack_dir(ova);
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".ova") || lower.ends_with(".ovf") {
+            let package = std::path::Path::new(path);
+            let dest = vo_core::ova::unpack_dir(package);
             self.vmx = Some(
-                vo_core::ova::read(ova)
+                vo_core::ova::read(package)
                     .map_err(|e| format!("Can't read {path}: {e}"))
                     .and_then(|pkg| {
                         let vm = VmxConfig::from_ovf(&pkg.ovf, &dest).map_err(|e| e.to_string())?;
                         self.unpack = Some(Unpack {
                             ova: path.to_owned(),
-                            files: pkg.disks,
+                            files: pkg.files,
+                            gzipped: pkg.gzipped,
                             dest,
                         });
                         Ok(vm)
@@ -992,7 +994,7 @@ impl NewVmWizard {
                     .child(self.def_rows(rows))
                     .child(div().text_size(text_xs()).text_color(t.text_muted).child(
                         if self.unpack.is_some() {
-                            "The .ova stays as it is. Its disks are unpacked to your cache folder while the VM is created."
+                            "The package stays as it is. Its disks are checked and unpacked to your cache folder while the VM is created."
                         } else {
                             "The VMware files stay as they are. Shut the VM down in VMware first."
                         },
@@ -1035,7 +1037,7 @@ impl NewVmWizard {
                     }
                     InstallSource::Vmware => (
                         self.vmx_path.clone(),
-                        "Path to the VM's .vmx or .ova on this computer",
+                        "Path to the VM's .vmx, .ova or .ovf on this computer",
                         "vmx-path",
                     ),
                     _ => (
@@ -1946,7 +1948,7 @@ const SOURCES: [(InstallSource, &str, &str); 4] = [
     (
         InstallSource::Vmware,
         "install-vmware",
-        "Import a VMware VM or appliance (.vmx, .ova)",
+        "Import a VMware VM or appliance (.vmx, .ova, .ovf)",
     ),
     (
         InstallSource::Later,

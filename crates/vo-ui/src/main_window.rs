@@ -708,6 +708,7 @@ impl MainWindow {
                 Command::Reset => self.send_to_active(HostCommand::Reset),
                 Command::Rename => self.open_rename(window, cx),
                 Command::Clone => self.open_clone(window, cx),
+                Command::ExportOvf => self.export_ovf(cx),
                 Command::Delete => self.open_delete(cx),
                 Command::SendCtrlAltDel => self.send_ctrl_alt_del(cx),
                 Command::SendKey(k) => self.send_key(k, cx),
@@ -822,6 +823,33 @@ impl MainWindow {
         );
         self.rename_vm = Some((key, dialog, sub));
         cx.notify();
+    }
+
+    /// VMware's File > Export to OVF: asks where to save the open
+    /// powered-off VM, as an .ova (one file) or an .ovf (with its disks
+    /// beside it), and exports it there.
+    pub fn export_ovf(&mut self, cx: &mut Context<Self>) {
+        let Some((host, name)) = self.active_if_off() else {
+            return;
+        };
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let path = cx.prompt_for_new_path(&home, Some(&format!("{name}.ova")));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = path.await {
+                let dest = vo_core::ovf::export_path(&path)
+                    .to_string_lossy()
+                    .into_owned();
+                this.update(cx, |w, cx| {
+                    w.notice = Some(format!("Exporting {name}…"));
+                    w.send(host, HostCommand::Export { name, dest });
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Asks for a name, then copies the open powered-off VM under it.
@@ -2682,6 +2710,10 @@ impl MainWindow {
                         e.set_networks(list, nics, cx)
                     });
                 }
+            }
+            HostEvent::Exporting { status, .. } => self.notice = Some(status),
+            HostEvent::Exported { name, path } => {
+                self.notice = Some(format!("Exported {name} to {path}"));
             }
             HostEvent::XmlHistory {
                 name,

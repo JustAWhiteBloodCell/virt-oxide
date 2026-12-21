@@ -15,6 +15,7 @@ pub mod new_vm;
 pub mod nic;
 pub mod osinfo;
 pub mod ova;
+pub mod ovf;
 pub mod palette;
 pub mod path_access;
 pub mod prefs;

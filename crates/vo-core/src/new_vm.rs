@@ -235,8 +235,12 @@ impl NewVm {
         let model = |m: &str| -> String {
             match m {
                 "vmxnet3" | "vmxnet2" | "vmxnet" if linux => "virtio".into(),
+                // VirtualBox's own (an OVF it exported says "virtio").
+                "virtio" | "virtio-net" => "virtio".into(),
                 "e1000" => "e1000".into(),
-                "vlance" => "pcnet".into(),
+                "vlance" | "pcnet32" | "pcnetfast" | "pcnet" | "am79c970a" | "am79c973" => {
+                    "pcnet".into()
+                }
                 _ => "e1000e".into(),
             }
         };

@@ -57,6 +57,14 @@ pub enum HostCommand {
         name: String,
         new_name: String,
     },
+    /// Export a powered-off VM as an OVF package at `dest`, on this
+    /// computer: an `.ova`, or an `.ovf` with its disks and manifest beside
+    /// it. Reported with [`HostEvent::Exporting`], then
+    /// [`HostEvent::Exported`].
+    Export {
+        name: String,
+        dest: String,
+    },
     /// Plug a host USB device into the VM or unplug it, live if it runs;
     /// answered by [`HostEvent::Xml`] with the new definition.
     SetUsb {
@@ -237,6 +245,7 @@ impl HostCommand {
             | Self::SetAutostart { name: n, .. }
             | Self::FinishInstall(n)
             | Self::Clone { name: n, .. }
+            | Self::Export { name: n, .. }
             | Self::SetUsb { name: n, .. } => Some(n.clone()),
         }
     }
@@ -276,6 +285,7 @@ impl HostCommand {
             Self::SetAutostart { .. } => "change autostart of",
             Self::FinishInstall(_) => "eject the installer of",
             Self::Clone { .. } => "clone",
+            Self::Export { .. } => "export",
             Self::SetUsb { on: true, .. } => "plug a USB device into",
             Self::SetUsb { on: false, .. } => "unplug a USB device from",
             Self::Define { .. } => "save the settings of",
@@ -357,6 +367,16 @@ pub enum HostEvent {
     NoVncDisplay {
         name: String,
         kind: String,
+    },
+    /// An export is under way: what it's doing now.
+    Exporting {
+        name: String,
+        status: String,
+    },
+    /// The VM was exported to `path`.
+    Exported {
+        name: String,
+        path: String,
     },
     /// The VM's saved definitions, newest first (empty when history is
     /// off or has nothing yet), and its definition now.
@@ -608,6 +628,29 @@ where
                 Ok(())
             })(),
             HostCommand::Clone { name, new_name } => clone_vm(hv.as_mut(), name, new_name),
+            HostCommand::Export { name, dest } => {
+                let local = is_local(hv.uri());
+                let emit = &self.emit;
+                crate::ovf::export(
+                    hv.as_mut(),
+                    local,
+                    name,
+                    std::path::Path::new(dest),
+                    &crate::ovf::QemuImg,
+                    &|status| {
+                        emit(HostEvent::Exporting {
+                            name: name.clone(),
+                            status,
+                        })
+                    },
+                )
+                .map(|()| {
+                    emit(HostEvent::Exported {
+                        name: name.clone(),
+                        path: dest.clone(),
+                    })
+                })
+            }
             HostCommand::SetUsb {
                 name,
                 vendor,

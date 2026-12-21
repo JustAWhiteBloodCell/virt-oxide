@@ -1557,3 +1557,55 @@ fn a_new_disk_starts_or_makes_its_pool_first() {
             .any(|p| p.name == "vms" && p.active && p.path.as_deref() == Some("/srv/vms"))
     );
 }
+
+#[test]
+fn a_running_vm_is_not_exported_and_says_why() {
+    let (w, rx) = spawn(fake());
+    next(&rx);
+    next(&rx);
+    let dest = std::env::temp_dir().join(format!("vo-worker-export-{}.ova", std::process::id()));
+    w.send(HostCommand::Export {
+        name: "win11-dev".into(),
+        dest: dest.to_string_lossy().into_owned(),
+    });
+    let HostEvent::Failed {
+        name,
+        action,
+        error,
+    } = next(&rx)
+    else {
+        panic!("expected a failure")
+    };
+    assert_eq!((name.as_str(), action), ("win11-dev", "export"));
+    assert!(error.contains("Shut it down first"), "{error}");
+    assert!(!dest.exists());
+}
+
+#[test]
+fn an_export_reports_each_step_as_it_goes() {
+    // The disk is in no pool on this (remote-looking) host, so the
+    // download fails after the first step is reported.
+    let h =
+        FakeHypervisor::new("qemu+ssh://nas/system").with_domain(ARCH_BIOS, PowerState::ShutOff);
+    let (w, rx) = spawn(h);
+    next(&rx);
+    next(&rx);
+    let dest = std::env::temp_dir().join(format!("vo-worker-export2-{}.ova", std::process::id()));
+    w.send(HostCommand::Export {
+        name: "arch-gpu".into(),
+        dest: dest.to_string_lossy().into_owned(),
+    });
+    assert_eq!(
+        next(&rx),
+        HostEvent::Exporting {
+            name: "arch-gpu".into(),
+            status: "Exporting arch-gpu: disk 1 of 1…".into()
+        }
+    );
+    let HostEvent::Failed { action, error, .. } = next(&rx) else {
+        panic!("expected a failure")
+    };
+    assert_eq!(action, "export");
+    assert!(error.contains("arch-gpu.qcow2"), "{error}");
+    assert!(!dest.exists());
+}

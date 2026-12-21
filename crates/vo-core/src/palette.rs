@@ -49,6 +49,8 @@ pub enum Command {
     SerialConsole,
     /// Copies the open (powered-off) VM.
     Clone,
+    /// Saves the open (powered-off) VM as an OVF package (.ova or .ovf).
+    ExportOvf,
     /// Starts the open VM with its host, or stops doing so.
     ToggleAutostart,
     SendCtrlAltDel,
@@ -151,7 +153,7 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
     if let (Some((_, name)), Some(state)) = (active, state) {
         use PowerState::*;
         let on = matches!(state, Running | Paused);
-        let vm_commands: [(&str, Option<&'static str>, Command, bool); 11] = [
+        let vm_commands: [(&str, Option<&'static str>, Command, bool); 12] = [
             (
                 "Power on",
                 Some("Ctrl+B"),
@@ -188,6 +190,7 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
             ),
             ("Configuration history of", None, Command::XmlHistory, true),
             ("Pop out", None, Command::PopOut, true),
+            ("Export to OVF:", None, Command::ExportOvf, state == ShutOff),
         ];
         out.extend(
             vm_commands

@@ -379,3 +379,25 @@ fn edit_says_whether_system_keys_go_to_the_vm() {
     assert_eq!(on.command, Command::ToggleSystemKeys);
     assert!(!item(false).checked);
 }
+
+#[test]
+fn file_exports_a_powered_off_vm_to_ovf() {
+    let item = |state| {
+        menus(&ctx(state))
+            .into_iter()
+            .find(|m| m.title == "File")
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.command == Command::ExportOvf)
+            .expect("File > Export to OVF…")
+    };
+    let off = item(Some(PowerState::ShutOff));
+    assert_eq!(off.label, "Export to OVF…");
+    assert!(off.enabled);
+    assert!(
+        !item(Some(PowerState::Running)).enabled,
+        "its disks would change"
+    );
+    assert!(!item(None).enabled, "no VM open");
+}

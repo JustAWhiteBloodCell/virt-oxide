@@ -90,6 +90,48 @@ unsafe extern "C" fn free_notify(opaque: *mut std::os::raw::c_void) {
 unsafe impl Send for LibvirtHypervisor {}
 
 impl LibvirtHypervisor {
+    /// The volume at `path`, and the short-lived pool made to reach it
+    /// when it is in none (destroy it when done).
+    fn volume_at(
+        &self,
+        path: &str,
+    ) -> Result<(
+        virt::storage_vol::StorageVol,
+        Option<virt::storage_pool::StoragePool>,
+    )> {
+        if let Ok(v) = self.conn.lookup_storage_vol_by_path(path) {
+            return Ok((v, None));
+        }
+        let p = std::path::Path::new(path);
+        let (Some(dir), Some(file)) = (
+            p.parent()
+                .and_then(|d| d.to_str())
+                .filter(|d| !d.is_empty()),
+            p.file_name().and_then(|f| f.to_str()),
+        ) else {
+            return Err(HypervisorError::Libvirt(format!(
+                "{path} is not a file path"
+            )));
+        };
+        let pool_xml = format!(
+            "<pool type='dir'><name>virt-oxide-export-{}</name>\
+             <target><path>{}</path></target></pool>",
+            std::process::id(),
+            xml_escape(dir)
+        );
+        let pool = self
+            .conn
+            .create_storage_pool_xml(&pool_xml, 0)
+            .map_err(lv)?;
+        match pool.lookup_storage_vol_by_name(file) {
+            Ok(v) => Ok((v, Some(pool))),
+            Err(e) => {
+                let _ = pool.destroy();
+                Err(lv(e))
+            }
+        }
+    }
+
     pub fn open(uri: &str) -> Result<Self> {
         // Events and keepalives need the loop running before the
         // connection opens.
@@ -357,6 +399,50 @@ impl Hypervisor for LibvirtHypervisor {
         );
         let vol = StorageVol::create_xml_from(&pool, &xml, &src, 0).map_err(lv)?;
         vol.path().map_err(lv)
+    }
+
+    fn download_volume_at(&mut self, path: &str, dest: &std::path::Path) -> Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        let (vol, transient) = self.volume_at(path)?;
+        let result = (|| {
+            let io =
+                |e: std::io::Error| HypervisorError::Libvirt(format!("{}: {e}", dest.display()));
+            let mut out = std::fs::File::create(dest).map_err(io)?;
+            let stream = Stream::new(&self.conn, 0).map_err(lv)?;
+            vol.download(&stream, 0, 0, 0).map_err(lv)?;
+            let mut buf = vec![0u8; 1 << 20];
+            let mut len = 0u64;
+            loop {
+                let n = match stream.recv(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        let _ = stream.abort();
+                        return Err(lv(e));
+                    }
+                };
+                if n <= 0 {
+                    break;
+                }
+                let chunk = &buf[..n as usize];
+                // Zeros become a hole, as they are in a sparse image.
+                if chunk.iter().all(|&b| b == 0) {
+                    out.seek(SeekFrom::Current(n as i64)).map_err(io)?;
+                } else {
+                    out.write_all(chunk).map_err(io)?;
+                }
+                len += n as u64;
+            }
+            stream.finish().map_err(lv)?;
+            out.set_len(len).map_err(io)?;
+            out.flush().map_err(io)
+        })();
+        if let Some(p) = transient {
+            let _ = p.destroy();
+        }
+        if result.is_err() {
+            let _ = std::fs::remove_file(dest);
+        }
+        result
     }
 
     fn delete_volume_at(&mut self, path: &str) -> Result<()> {

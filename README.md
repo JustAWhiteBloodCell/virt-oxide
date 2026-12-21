@@ -51,7 +51,8 @@ virt-manager offers, without hand-editing XML.
 
 - **New VM wizard** that reads the ISO and picks firmware, disk bus, network
   model, memory and CPUs for that OS. It also imports VMware `.vmx` VMs, OVF
-  appliances and existing disk images.
+  appliances (`.ova`/`.ovf`) and existing disk images, and File > Export to
+  OVF writes an `.ova` VMware and VirtualBox open.
 - **Console** over VNC and SPICE, locally or through SSH, with clipboard
   sharing and automatic guest resizing (with spice-vdagent), full screen,
   pop-out windows and a serial console.

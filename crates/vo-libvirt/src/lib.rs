@@ -651,6 +651,11 @@ pub trait Hypervisor: Send {
     fn copy_volume_at(&mut self, _path: &str, _new_name: &str) -> Result<String> {
         Err(unsupported("copy disk images"))
     }
+    /// Copies the volume at `path` (a disk image, in its own format) to
+    /// `dest` on this computer, holes left as holes.
+    fn download_volume_at(&mut self, _path: &str, _dest: &std::path::Path) -> Result<()> {
+        Err(unsupported("download disk images"))
+    }
     /// Deletes the storage volume at `path` (a disk image).
     fn delete_volume_at(&mut self, _path: &str) -> Result<()> {
         Err(HypervisorError::Libvirt(
@@ -845,6 +850,8 @@ pub struct FakeHypervisor {
     usb: Vec<UsbDevice>,
     /// The host's memory in KiB, if the fixture says.
     host_memory_kib: Option<u64>,
+    /// Paths of volumes downloaded, shared by clones of the fake.
+    downloads: Arc<Mutex<Vec<String>>>,
 }
 
 impl std::fmt::Debug for FakeHypervisor {
@@ -1017,6 +1024,12 @@ impl FakeHypervisor {
             .iter()
             .map(|(p, v)| (p.clone(), v.name.clone()))
             .collect()
+    }
+
+    /// Paths of the volumes downloaded with `download_volume_at`, by this
+    /// fake or any clone of it.
+    pub fn downloads(&self) -> Vec<String> {
+        self.downloads.lock().expect("downloads").clone()
     }
 
     /// (pool, name, source) of each volume made with `import_volume`.
@@ -1314,6 +1327,21 @@ impl Hypervisor for FakeHypervisor {
             .cloned()
             .ok_or_else(|| HypervisorError::Libvirt(format!("no storage volume at {path}")))?;
         self.copy_volume(&pool, &src.name, new_name, &src.format)
+    }
+
+    /// Writes a stand-in for the image: its format, name and size.
+    fn download_volume_at(&mut self, path: &str, dest: &std::path::Path) -> Result<()> {
+        let (_, v) = self
+            .volumes
+            .iter()
+            .find(|(_, v)| v.path == path)
+            .ok_or_else(|| HypervisorError::Libvirt(format!("no storage volume at {path}")))?;
+        let body = format!("{} image {}, {} bytes", v.format, v.name, v.capacity);
+        self.downloads
+            .lock()
+            .expect("downloads")
+            .push(path.to_owned());
+        std::fs::write(dest, body).map_err(|e| HypervisorError::Libvirt(e.to_string()))
     }
 
     fn delete_volume_at(&mut self, path: &str) -> Result<()> {

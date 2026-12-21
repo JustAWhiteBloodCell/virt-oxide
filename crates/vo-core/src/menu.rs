@@ -93,6 +93,9 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                 MenuItem::new("Open…", Some("Ctrl+O"), Command::OpenVm),
                 MenuItem::new("Connect to Host…", None, Command::ConnectHost),
                 MenuItem::new("Connection Manager…", None, Command::ConnectionManager),
+                MenuItem::new("Export to OVF…", None, Command::ExportOvf)
+                    .when(is(|s| s == ShutOff))
+                    .after_separator(),
                 MenuItem::new("Close Tab", Some("Ctrl+W"), Command::CloseTab)
                     .when(tab_open)
                     .after_separator(),

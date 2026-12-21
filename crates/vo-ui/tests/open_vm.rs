@@ -152,3 +152,31 @@ fn ctrl_o_and_the_file_menu_open_a_vm_too(cx: &mut TestAppContext) {
     assert_eq!(file.items[1].label, "Open…");
     assert_eq!(file.items[1].command, vo_core::palette::Command::OpenVm);
 }
+
+#[gpui::test]
+fn open_a_virtual_machine_imports_an_ovf_you_pick(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("vo-open-ovf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ovf = dir.join("Debian 12.ovf");
+    std::fs::write(
+        &ovf,
+        include_str!("../../vo-core/tests/fixtures/ovf/debian12.ovf"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("Debian 12-disk1.vmdk"), b"KDMV one").unwrap();
+    std::fs::write(dir.join("Debian 12-disk2.vmdk"), b"KDMV two").unwrap();
+    let ovf = ovf.to_string_lossy().into_owned();
+    let (view, cx, _) = window(cx);
+    click(cx, "home-open-vm");
+    choose(cx, &ovf);
+    let wizard = view
+        .read_with(cx, |w, _| w.new_vm_wizard())
+        .expect("the wizard opens to import it");
+    wizard.read_with(cx, |w, _| {
+        assert_eq!(w.source(), InstallSource::Vmware);
+        assert_eq!(w.path(), ovf);
+        assert_eq!(w.vm().name, "Debian 12");
+        assert_eq!(w.vm().memory_mib, 4096);
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}

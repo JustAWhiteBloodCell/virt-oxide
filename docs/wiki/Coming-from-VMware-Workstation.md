@@ -34,7 +34,9 @@ rest. The full list is in the [README](https://github.com/justawhitebloodcell/vi
 The New VM wizard imports a VMware VM from its `.vmx`: name, CPUs, memory,
 firmware, vTPM and network adapters carry over, and each VMDK is copied into a
 storage pool as qcow2. The VMware files are left alone, so you can go back.
-OVF appliances (`.ova`) import the same way. See
+OVF appliances (`.ova`, or an `.ovf` with its files) import the same way, and
+File > Export to OVF… goes the other way: it writes an `.ova` that VMware
+Workstation, vSphere and VirtualBox open. See
 [Existing disks and imports](https://github.com/justawhitebloodcell/virt-oxide/blob/main/docs/guide.md#existing-disks-and-imports).
 
 After importing a Windows VM:

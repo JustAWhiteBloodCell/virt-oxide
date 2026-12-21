@@ -220,9 +220,31 @@ The wizard can also:
   firmware (BIOS or UEFI, Secure Boot), vTPM and network adapters carry over,
   and each VMDK is copied into the storage pool as qcow2 through libvirt. The
   VMware files are left alone;
-- import an **OVF appliance** (`.ova`). The appliance is unpacked to a cache
-  folder, its disks are converted into the pool, and the unpacked copy is
-  removed afterwards.
+- import an **OVF appliance**: an `.ova`, or an `.ovf` with its files beside
+  it, from VMware, VirtualBox, vSphere or an appliance vendor. Its disks are
+  checked against the package's manifest (`.mf`) when it has one, unpacked
+  (and uncompressed, if the exporter gzipped them) to a cache folder,
+  converted into the pool, and the unpacked copy is removed afterwards. Name,
+  CPUs, memory, firmware (VirtualBox's EFI setting too), guest OS and network
+  adapters carry over.
+
+### Exporting to OVF
+
+File > Export to OVF… saves the open powered-off VM as an OVF package, as
+VMware Workstation does. Name the file `something.ova` for one file (the
+default) or `something.ovf` for a descriptor with its disks and manifest
+beside it. The package has an OVF 1.0 descriptor that VMware Workstation,
+vSphere and VirtualBox import, each hard disk as a stream-optimized `.vmdk`,
+and a SHA-256 manifest. CPUs, memory, firmware (UEFI and Secure Boot), the
+guest OS and network adapters go with it; virtio adapters are written as
+vmxnet3 for Linux guests and e1000e for others, which a re-import into
+virt-oxide turns back into virtio. Disks are SATA in the package.
+
+The disks are converted with `qemu-img`, which must be installed on the
+computer running virt-oxide (it comes with QEMU, in the `qemu-utils` or
+`qemu-img` package). Disks virt-oxide can't read itself, such as those on a
+remote host, are downloaded through libvirt first. A disk with snapshots
+layered on it can only be exported from the computer that has it.
 
 ## VM Settings
 
