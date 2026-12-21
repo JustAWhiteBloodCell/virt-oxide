@@ -3,6 +3,7 @@
 
 pub mod assets;
 pub mod connect;
+pub mod connections;
 pub mod console;
 pub mod desktop_entry;
 pub mod fixtures;

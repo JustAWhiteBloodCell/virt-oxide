@@ -10,7 +10,7 @@ use gpui::{
     RenderImage, SharedString, StyledImage, Subscription, Window, div, img, prelude::*, px,
 };
 use vo_core::connection::Driver;
-use vo_core::connection::HostsFile;
+use vo_core::connection::{HostsFile, SavedHost};
 use vo_core::firmware::FirmwareCaps;
 use vo_core::host::{HostCommand, HostEvent, HostResources, NewVolume};
 use vo_core::library::{HostKind, HostNode, HostStatus, host_label_for_uri};
@@ -19,6 +19,7 @@ use vo_core::summary::VmSummary;
 use vo_model::{Domain, PowerState};
 
 use crate::connect::{ConnectDialog, ConnectEvent, TestStatus};
+use crate::connections::{ConnRow, ConnectionManager, ConnectionsEvent};
 use crate::console::{ConsoleView, ConsoleViewEvent};
 use crate::icons::{self, Icon};
 use crate::networks::{NetworkEditor, NetworkEditorEvent};
@@ -184,6 +185,7 @@ pub struct MainWindow {
     /// The open Settings dialog and the host of the VM it edits.
     settings: Option<(usize, Entity<SettingsDialog>, Subscription)>,
     connect: Option<(Entity<ConnectDialog>, Subscription)>,
+    connections: Option<(Entity<ConnectionManager>, Subscription)>,
     wizard: Option<(Entity<NewVmWizard>, Subscription)>,
     /// The open Virtual Network Editor and its host.
     networks: Option<(usize, Entity<NetworkEditor>, Subscription)>,
@@ -252,6 +254,11 @@ pub struct MainWindow {
     host_order: Vec<usize>,
     /// Hosts taken out of the library. Their indexes stay, unused.
     removed: HashSet<usize>,
+    /// Whether each host connects when virt-oxide starts.
+    autoconnect: Vec<bool>,
+    /// Each host's connection count: events from an older connection
+    /// (one since disconnected) are dropped.
+    generation: Vec<u64>,
     /// Hosts folded shut in the library, by URI.
     collapsed: HashSet<String>,
     /// The tray icon is up, so the window can hide and come back.
@@ -303,6 +310,7 @@ impl MainWindow {
             uris: hosts.iter().map(|_| None).collect(),
             settings: None,
             connect: None,
+            connections: None,
             wizard: None,
             snapshots: None,
             xml_history: None,
@@ -335,6 +343,8 @@ impl MainWindow {
             hosts_file: None,
             host_order: (0..hosts.len()).collect(),
             removed: HashSet::new(),
+            autoconnect: hosts.iter().map(|_| true).collect(),
+            generation: hosts.iter().map(|_| 0).collect(),
             collapsed: HashSet::new(),
             tray: false,
             restore_tabs: Vec::new(),
@@ -387,9 +397,17 @@ impl MainWindow {
             },
         );
         self.set_link(host, Rc::new(worker));
+        let generation = self.generation.get(host).copied().unwrap_or(0);
         cx.spawn(async move |this, cx| {
             while let Some(ev) = rx.next().await {
-                if this.update(cx, |w, cx| w.apply(host, ev, cx)).is_err() {
+                let current = this.update(cx, |w, cx| {
+                    let current = w.generation.get(host).copied().unwrap_or(0) == generation;
+                    if current {
+                        w.apply(host, ev, cx);
+                    }
+                    current
+                });
+                if !matches!(current, Ok(true)) {
                     break;
                 }
             }
@@ -625,6 +643,7 @@ impl MainWindow {
                 Command::NewVm => self.open_new_vm(cx),
                 Command::OpenVm => self.open_vm_file(window, cx),
                 Command::ConnectHost => self.open_connect(window, cx),
+                Command::ConnectionManager => self.open_connections(window, cx),
                 Command::NetworkEditor => self.open_networks(window, cx),
                 Command::StorageManager => self.open_storage(window, cx),
                 Command::ToggleTheme => self.toggle_theme(cx),
@@ -858,31 +877,147 @@ impl MainWindow {
 
     /// Adds a host to the library and starts its worker. With `save`, the
     /// URI is also written to the saved-hosts file.
+    /// It connects now; at the next start, only if it's on this computer
+    /// (see [`SavedHost::new`]).
     pub fn add_host(&mut self, uri: &str, save: bool, cx: &mut Context<Self>) {
+        if let Some(i) = self.push_host(&SavedHost::new(uri), cx) {
+            self.connect_host(i, cx);
+            if save {
+                self.save_hosts();
+            }
+        }
+    }
+
+    /// Adds a host from the saved-hosts file: it connects now if it
+    /// connects at start, else it waits in the library to be connected.
+    pub fn add_saved_host(&mut self, saved: &SavedHost, cx: &mut Context<Self>) {
+        if let Some(i) = self.push_host(saved, cx)
+            && saved.autoconnect
+        {
+            self.connect_host(i, cx);
+        }
+    }
+
+    /// Puts a host, not connected, in the library.
+    fn push_host(&mut self, saved: &SavedHost, cx: &mut Context<Self>) -> Option<usize> {
+        let uri = saved.uri.as_str();
         let label = host_label_for_uri(uri);
         if self.uris.iter().any(|u| u.as_deref() == Some(uri)) {
             self.notice = Some(format!("{label} is already in the library"));
             cx.notify();
+            return None;
+        }
+        self.hosts
+            .push(HostNode::disconnected(&label, HostKind::from_uri(uri)));
+        self.links.push(None);
+        self.caps.push(None);
+        self.resources.push(None);
+        self.uris.push(Some(uri.to_owned()));
+        self.autoconnect.push(saved.autoconnect);
+        self.generation.push(0);
+        let i = self.hosts.len() - 1;
+        self.host_order.push(i);
+        self.sync_connections(cx);
+        cx.notify();
+        Some(i)
+    }
+
+    /// Opens host `host`'s connection (again, if it dropped).
+    pub fn connect_host(&mut self, host: usize, cx: &mut Context<Self>) {
+        if self.removed.contains(&host)
+            || matches!(
+                self.hosts[host].status,
+                HostStatus::Connected | HostStatus::Connecting
+            ) && self.links[host].is_some()
+        {
             return;
         }
+        let Some(uri) = self.uris[host].clone() else {
+            return;
+        };
         let Some(connector) = self.connector.clone() else {
             self.notice = Some("virt-oxide was started without a way to connect to hosts".into());
             cx.notify();
             return;
         };
-        self.hosts
-            .push(HostNode::connecting(&label, HostKind::from_uri(uri)));
-        self.links.push(None);
-        self.caps.push(None);
-        self.resources.push(None);
-        self.uris.push(Some(uri.to_owned()));
-        let i = self.hosts.len() - 1;
-        self.host_order.push(i);
-        self.attach_worker(i, connector(uri), Some(POLL), cx);
-        if save {
-            self.save_hosts();
-        }
+        self.generation[host] += 1;
+        self.hosts[host].status = HostStatus::Connecting;
+        self.attach_worker(host, connector(&uri), Some(POLL), cx);
+        self.sync_connections(cx);
         cx.notify();
+    }
+
+    /// Ends host `host`'s connection: its tabs close and it waits in the
+    /// library to be connected again.
+    pub fn disconnect_host(&mut self, host: usize, cx: &mut Context<Self>) {
+        while let Some(i) = self.tabs.iter().position(|t| t.host == host) {
+            self.close_tab(i, cx);
+        }
+        self.generation[host] += 1;
+        self.links[host] = None;
+        self.caps[host] = None;
+        self.resources[host] = None;
+        self.hosts[host].vms.clear();
+        self.hosts[host].status = HostStatus::Disconnected;
+        self.sync_connections(cx);
+        cx.notify();
+    }
+
+    /// Whether host `host` connects when virt-oxide starts.
+    pub fn set_autoconnect(&mut self, host: usize, on: bool, cx: &mut Context<Self>) {
+        self.autoconnect[host] = on;
+        self.save_hosts();
+        self.sync_connections(cx);
+        cx.notify();
+    }
+
+    /// Opens the Connection Manager.
+    pub fn open_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(|_| ConnectionManager::new(self.connection_rows()));
+        let sub = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, ev: &ConnectionsEvent, window, cx| match *ev {
+                ConnectionsEvent::Connect(h) => this.connect_host(h, cx),
+                ConnectionsEvent::Disconnect(h) => this.disconnect_host(h, cx),
+                ConnectionsEvent::SetAutoconnect(h, on) => this.set_autoconnect(h, on, cx),
+                ConnectionsEvent::Remove(h) => this.remove_host(h, cx),
+                ConnectionsEvent::Add => this.open_connect(window, cx),
+                ConnectionsEvent::Close => {
+                    this.connections = None;
+                    cx.notify();
+                }
+            },
+        );
+        self.connections = Some((dialog, sub));
+        cx.notify();
+    }
+
+    pub fn connection_manager(&self) -> Option<Entity<ConnectionManager>> {
+        self.connections.as_ref().map(|(d, _)| d.clone())
+    }
+
+    fn connection_rows(&self) -> Vec<ConnRow> {
+        self.host_order
+            .iter()
+            .filter_map(|&i| {
+                Some(ConnRow {
+                    host: i,
+                    label: self.hosts[i].label.clone(),
+                    uri: self.uris[i].clone()?,
+                    status: self.hosts[i].status,
+                    autoconnect: self.autoconnect[i],
+                })
+            })
+            .collect()
+    }
+
+    /// Keeps an open Connection Manager in step with the library.
+    fn sync_connections(&mut self, cx: &mut Context<Self>) {
+        if let Some((d, _)) = &self.connections {
+            let rows = self.connection_rows();
+            d.update(cx, |d, cx| d.set_rows(rows, cx));
+        }
     }
 
     /// The library's hosts in the order it shows them, by index.
@@ -894,12 +1029,17 @@ impl MainWindow {
     /// file: the one the app started with too, so it's kept.
     fn save_hosts(&mut self) {
         let Some(file) = &self.hosts_file else { return };
-        let uris: Vec<String> = self
+        let hosts: Vec<SavedHost> = self
             .host_order
             .iter()
-            .filter_map(|&i| self.uris.get(i).cloned().flatten())
+            .filter_map(|&i| {
+                Some(SavedHost {
+                    uri: self.uris.get(i).cloned().flatten()?,
+                    autoconnect: self.autoconnect[i],
+                })
+            })
             .collect();
-        if let Err(e) = file.set(&uris) {
+        if let Err(e) = file.set_entries(&hosts) {
             self.notice = Some(format!("Could not save {}: {e}", file.path().display()));
         }
     }
@@ -927,10 +1067,12 @@ impl MainWindow {
         self.host_order.retain(|&h| h != host);
         self.removed.insert(host);
         self.save_hosts();
+        self.generation[host] += 1;
         self.links[host] = None;
         self.uris[host] = None;
         self.hosts[host].vms.clear();
         self.hosts[host].status = HostStatus::Offline;
+        self.sync_connections(cx);
         cx.notify();
     }
 
@@ -2295,7 +2437,11 @@ impl MainWindow {
             return;
         }
         let listed = matches!(event, HostEvent::Domains(_));
+        let before = self.hosts[host].status;
         self.apply_event(host, event, cx);
+        if self.hosts[host].status != before {
+            self.sync_connections(cx);
+        }
         if listed && !self.restore_tabs.is_empty() {
             self.restore_tabs_on(host, cx);
         }
@@ -3475,6 +3621,7 @@ impl MainWindow {
             let offline = host.status != HostStatus::Connected;
             let tag = match host.status {
                 HostStatus::Offline => "offline",
+                HostStatus::Disconnected => "not connected",
                 HostStatus::Connecting => "connecting",
                 HostStatus::Connected => host.kind.tag(),
             };
@@ -3483,6 +3630,7 @@ impl MainWindow {
                     .id(SharedString::from(format!("library-host-{hi}")))
                     .group(SharedString::from(format!("library-host-{hi}")))
                     .debug_selector(move || format!("library-host-{hi}"))
+                    .relative()
                     .flex_none()
                     .h(px(30.))
                     .px(px(8.))
@@ -3490,9 +3638,16 @@ impl MainWindow {
                     .cursor_pointer()
                     .hover(|d| d.bg(t.border))
                     .when(pos > 0, |d| d.mt(px(6.)))
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_host(hi, cx)),
-                    )
+                    // A host that isn't connected connects; one that is
+                    // folds open or shut.
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        match this.hosts[hi].status {
+                            HostStatus::Disconnected | HostStatus::Offline => {
+                                this.connect_host(hi, cx)
+                            }
+                            _ => this.toggle_host(hi, cx),
+                        }
+                    }))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -3619,6 +3774,10 @@ impl MainWindow {
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let group = SharedString::from(format!("library-host-{hi}"));
+        let connected = matches!(
+            self.hosts[hi].status,
+            HostStatus::Connected | HostStatus::Connecting
+        );
         let control = |id: String, glyph: &'static str, tip: &'static str| {
             let sel = id.clone();
             div()
@@ -3634,9 +3793,17 @@ impl MainWindow {
                 })
                 .child(glyph)
         };
+        // Over the row's right end, so they take no room from the name
+        // until the pointer is on the row.
         div()
+            .absolute()
+            .right(px(6.))
+            .top_0()
+            .h_full()
+            .pl(px(4.))
+            .bg(t.border)
             .flex()
-            .flex_none()
+            .items_center()
             .gap(px(2.))
             .invisible()
             .group_hover(group, |s| s.visible())
@@ -3659,6 +3826,21 @@ impl MainWindow {
                         },
                     )),
                 )
+            })
+            .child(if connected {
+                control(format!("host-disconnect-{hi}"), "⏏", "Disconnect").on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.disconnect_host(hi, cx)
+                    },
+                ))
+            } else {
+                control(format!("host-connect-{hi}"), "↻", "Connect").on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.connect_host(hi, cx)
+                    },
+                ))
             })
             .child(
                 control(format!("host-remove-{hi}"), "×", "Remove from the library").on_click(
@@ -4057,6 +4239,7 @@ impl MainWindow {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap(px(12.))
                     .child(
                         button(t, "Create a New Virtual Machine")
@@ -4101,6 +4284,15 @@ impl MainWindow {
                             .debug_selector(|| "home-connect".into())
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.open_connect(window, cx)
+                            })),
+                    )
+                    .child(
+                        button(t, "Connection Manager")
+                            .id("home-connections")
+                            .active(|s| s.opacity(0.75))
+                            .debug_selector(|| "home-connections".into())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_connections(window, cx)
                             })),
                     ),
             )
@@ -4176,6 +4368,10 @@ impl MainWindow {
         let connecting = count(HostStatus::Connecting);
         if connecting > 0 {
             hosts.push_str(&format!(" · {connecting} connecting"));
+        }
+        let waiting = count(HostStatus::Disconnected);
+        if waiting > 0 {
+            hosts.push_str(&format!(" · {waiting} not connected"));
         }
         div()
             .h(px(28.))
@@ -4317,6 +4513,8 @@ impl MainWindow {
             (d.clone().into_any_element(), 460., 210.)
         } else if let Some((d, _)) = &self.connect {
             (d.clone().into_any_element(), 720., 560.)
+        } else if let Some((d, _)) = &self.connections {
+            (d.clone().into_any_element(), 760., 480.)
         } else {
             return None;
         };

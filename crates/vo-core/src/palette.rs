@@ -16,6 +16,7 @@ pub enum Command {
     NewVm,
     OpenVm,
     ConnectHost,
+    ConnectionManager,
     NetworkEditor,
     StorageManager,
     ToggleTheme,
@@ -207,6 +208,7 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
         PaletteItem::command("New virtual machine…", Some("Ctrl+N"), Command::NewVm),
         PaletteItem::command("Open a virtual machine…", Some("Ctrl+O"), Command::OpenVm),
         PaletteItem::command("Connect to host…", None, Command::ConnectHost),
+        PaletteItem::command("Connection manager…", None, Command::ConnectionManager),
         PaletteItem::command("Virtual Network Editor", None, Command::NetworkEditor),
         PaletteItem::command("Virtual Storage Manager", None, Command::StorageManager),
         PaletteItem::command(

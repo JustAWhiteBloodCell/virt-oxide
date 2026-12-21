@@ -244,6 +244,37 @@ impl HostForm {
 }
 
 /// The saved-hosts file.
+/// A saved host and whether it connects when virt-oxide starts
+/// (virt-manager's "Autoconnect").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedHost {
+    pub uri: String,
+    pub autoconnect: bool,
+}
+
+impl SavedHost {
+    /// This computer connects at start; a remote host waits until it's
+    /// connected by hand, so an unreachable one never holds anything up.
+    pub fn new(uri: impl Into<String>) -> Self {
+        let uri = uri.into();
+        let autoconnect = !is_remote(&uri);
+        Self { uri, autoconnect }
+    }
+}
+
+/// Whether `uri` names another machine (`qemu+ssh://nas/system`), not
+/// this one (`qemu:///system`).
+pub fn is_remote(uri: &str) -> bool {
+    let Some((scheme, rest)) = uri.split_once("://") else {
+        return false;
+    };
+    scheme.contains('+') || !rest.starts_with('/')
+}
+
+/// Markers after a URI in the hosts file.
+const AUTO: &str = "autoconnect";
+const MANUAL: &str = "manual";
+
 pub struct HostsFile {
     path: PathBuf,
 }
@@ -275,18 +306,57 @@ impl HostsFile {
 
     /// Saved URIs in file order. A missing file means none.
     pub fn load(&self) -> io::Result<Vec<String>> {
+        Ok(self.entries()?.into_iter().map(|h| h.uri).collect())
+    }
+
+    /// Saved hosts in file order: a URI per line, then `autoconnect` or
+    /// `manual` (without either, [`SavedHost::new`] decides).
+    pub fn entries(&self) -> io::Result<Vec<SavedHost>> {
         let text = match std::fs::read_to_string(&self.path) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
-        let mut out: Vec<String> = Vec::new();
+        let mut out: Vec<SavedHost> = Vec::new();
         for line in text.lines().map(str::trim) {
-            if !line.is_empty() && !line.starts_with('#') && !out.iter().any(|u| u == line) {
-                out.push(line.to_owned());
+            if line.is_empty() || line.starts_with('#') {
+                continue;
             }
+            let mut words = line.split_whitespace();
+            let Some(uri) = words.next() else { continue };
+            if out.iter().any(|h| h.uri == uri) {
+                continue;
+            }
+            let mut host = SavedHost::new(uri);
+            match words.next() {
+                Some(AUTO) => host.autoconnect = true,
+                Some(MANUAL) => host.autoconnect = false,
+                _ => {}
+            }
+            out.push(host);
         }
         Ok(out)
+    }
+
+    /// Replaces the saved hosts with `hosts`, in order.
+    pub fn set_entries(&self, hosts: &[SavedHost]) -> io::Result<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut text = String::from(
+            "# virt-oxide saved hosts: a libvirt URI per line, then whether it\n\
+             # connects at start (autoconnect) or waits to be connected (manual)\n",
+        );
+        for h in hosts {
+            text.push_str(&h.uri);
+            text.push(' ');
+            text.push_str(if h.autoconnect { AUTO } else { MANUAL });
+            text.push('\n');
+        }
+        // Write then rename, so a crash never leaves a half-written file.
+        let tmp = self.path.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(tmp, &self.path)
     }
 
     /// Appends `uri` unless it is already saved.
@@ -305,23 +375,23 @@ impl HostsFile {
         self.save(&uris)
     }
 
-    /// Replaces the saved hosts with `uris`, in order.
+    /// Replaces the saved hosts with `uris`, in order, keeping each one's
+    /// autoconnect choice.
     pub fn set(&self, uris: &[String]) -> io::Result<()> {
         self.save(uris)
     }
 
     fn save(&self, uris: &[String]) -> io::Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let mut text = String::from("# virt-oxide saved hosts: one libvirt URI per line\n");
-        for u in uris {
-            text.push_str(u);
-            text.push('\n');
-        }
-        // Write then rename, so a crash never leaves a half-written file.
-        let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(tmp, &self.path)
+        let old = self.entries().unwrap_or_default();
+        let hosts: Vec<SavedHost> = uris
+            .iter()
+            .map(|u| {
+                old.iter()
+                    .find(|h| &h.uri == u)
+                    .cloned()
+                    .unwrap_or_else(|| SavedHost::new(u.as_str()))
+            })
+            .collect();
+        self.set_entries(&hosts)
     }
 }

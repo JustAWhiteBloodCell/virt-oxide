@@ -14,7 +14,7 @@ use std::rc::Rc;
 mod tray;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
-use vo_core::connection::HostsFile;
+use vo_core::connection::{HostsFile, SavedHost};
 use vo_core::library::{HostKind, HostNode};
 use vo_libvirt::{FakeHypervisor, Hypervisor, HypervisorError, LibvirtHypervisor};
 use vo_ui::fixtures;
@@ -109,20 +109,20 @@ fn build(mode: Mode, cx: &mut gpui::Context<MainWindow>) -> MainWindow {
                 w.set_xml_history(h);
             }
             let file = HostsFile::default_location();
-            let mut uris = match file.as_ref().map(HostsFile::load) {
-                Some(Ok(uris)) => uris,
+            let mut saved = match file.as_ref().map(HostsFile::entries) {
+                Some(Ok(hosts)) => hosts,
                 Some(Err(e)) => {
                     eprintln!("virt-oxide: cannot read saved hosts: {e}");
                     Vec::new()
                 }
                 None => Vec::new(),
             };
-            if uris.is_empty() {
+            if saved.is_empty() {
                 // Like virt-manager's autoconnect: the local system host.
-                uris.push("qemu:///system".into());
+                saved.push(SavedHost::new("qemu:///system"));
             }
-            for uri in &uris {
-                w.add_host(uri, false, cx);
+            for h in &saved {
+                w.add_saved_host(h, cx);
             }
             if let Some(file) = file {
                 w.set_hosts_file(file);

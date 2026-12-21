@@ -85,6 +85,7 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                 MenuItem::new("New Virtual Machine…", Some("Ctrl+N"), Command::NewVm),
                 MenuItem::new("Open…", Some("Ctrl+O"), Command::OpenVm),
                 MenuItem::new("Connect to Host…", None, Command::ConnectHost),
+                MenuItem::new("Connection Manager…", None, Command::ConnectionManager),
                 MenuItem::new("Close Tab", Some("Ctrl+W"), Command::CloseTab)
                     .when(tab_open)
                     .after_separator(),

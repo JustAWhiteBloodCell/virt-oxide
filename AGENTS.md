@@ -98,6 +98,8 @@ each new one.
 | Detection checked on Will's 77-disc ISO collection | `tests/iso_collection.rs` (disc metadata in `tests/common/iso_corpus.rs`, osinfo-db snapshot in `tests/fixtures/osinfo-db`) |
 | (CI) Ubuntu QEMU without SPICE refused new VMs | `a_host_without_spice_gets_a_vnc_console`, real stack `libvirt_accepts_every_kind_of_new_vm` |
 | "Open a Virtual Machine" did nothing | `tests/open_vm.rs` (`open_a_virtual_machine_imports_the_vmx_you_pick`, `ctrl_o_and_the_file_menu_open_a_vm_too`) |
+| Remote hosts had to connect at start; wanted a connection manager | `tests/connections.rs` (`a_saved_remote_host_waits_to_be_connected`, `the_connection_manager_connects_and_remembers_autoconnect`), `remote_hosts_wait_to_be_connected_unless_told_otherwise` |
+| Home buttons ran off the window | `home_buttons_stay_inside_the_window` |
 
 ## Checks
 

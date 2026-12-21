@@ -69,6 +69,7 @@ fn global_commands_are_always_there() {
         Command::NewVm,
         Command::OpenVm,
         Command::ConnectHost,
+        Command::ConnectionManager,
         Command::NetworkEditor,
         Command::StorageManager,
     ] {

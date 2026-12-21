@@ -1,7 +1,7 @@
 //! Connect to Host: the form builds the libvirt URI, and saved hosts live in
 //! a plain file, one URI per line.
 
-use vo_core::connection::{Driver, FormError, HostForm, HostsFile, Transport};
+use vo_core::connection::{Driver, FormError, HostForm, HostsFile, SavedHost, Transport};
 
 fn ssh(user: &str, host: &str) -> HostForm {
     HostForm {
@@ -104,6 +104,46 @@ fn hosts_file_adds_removes_and_keeps_comments_out() {
     );
     file.remove("qemu:///system").unwrap();
     assert_eq!(file.load().unwrap(), ["qemu+ssh://nas/system"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn remote_hosts_wait_to_be_connected_unless_told_otherwise() {
+    assert!(SavedHost::new("qemu:///system").autoconnect);
+    assert!(SavedHost::new("qemu:///session").autoconnect);
+    assert!(SavedHost::new("bhyve:///system").autoconnect);
+    assert!(!SavedHost::new("qemu+ssh://will@nas/system").autoconnect);
+    assert!(!SavedHost::new("qemu+tcp://nas/system").autoconnect);
+    let dir = std::env::temp_dir().join(format!("vo-hosts-auto-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("hosts");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A file from before autoconnect: plain URIs.
+    std::fs::write(&path, "qemu:///system\nqemu+ssh://nas/system\n").unwrap();
+    let file = HostsFile::at(&path);
+    assert_eq!(
+        file.entries().unwrap(),
+        [
+            SavedHost::new("qemu:///system"),
+            SavedHost::new("qemu+ssh://nas/system"),
+        ]
+    );
+    let mut nas = SavedHost::new("qemu+ssh://nas/system");
+    nas.autoconnect = true;
+    let mut local = SavedHost::new("qemu:///system");
+    local.autoconnect = false;
+    file.set_entries(&[local.clone(), nas.clone()]).unwrap();
+    assert_eq!(file.entries().unwrap(), [local, nas.clone()]);
+    assert_eq!(
+        file.load().unwrap(),
+        ["qemu:///system", "qemu+ssh://nas/system"],
+        "the URIs read as before"
+    );
+    // Reordering by URI keeps each host's choice.
+    file.set(&["qemu+ssh://nas/system".into(), "qemu:///system".into()])
+        .unwrap();
+    assert_eq!(file.entries().unwrap()[0], nas);
+    assert!(!file.entries().unwrap()[1].autoconnect);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -62,7 +62,10 @@ pub fn host_label_for_uri(uri: &str) -> String {
 pub enum HostStatus {
     Connecting,
     Connected,
+    /// Couldn't connect, or the connection dropped.
     Offline,
+    /// Waiting to be connected by hand (a remote host, at start).
+    Disconnected,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +104,14 @@ impl HostNode {
     pub fn connecting(label: &str, kind: HostKind) -> Self {
         Self {
             status: HostStatus::Connecting,
+            ..Self::offline(label, kind)
+        }
+    }
+
+    /// A host that isn't connected and won't be until asked.
+    pub fn disconnected(label: &str, kind: HostKind) -> Self {
+        Self {
+            status: HostStatus::Disconnected,
             ..Self::offline(label, kind)
         }
     }
