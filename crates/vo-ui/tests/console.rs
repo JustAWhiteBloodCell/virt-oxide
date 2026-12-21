@@ -849,3 +849,64 @@ fn a_small_change_in_the_guest_uploads_only_what_changed(cx: &mut TestAppContext
     let echo = console.read_with(cx, |c, _| c.tiles_uploaded()) - before;
     assert!(echo <= 4, "{echo} tiles uploaded for one character");
 }
+
+/// Will asked about OpenGL scanout. A VM made elsewhere with SPICE OpenGL
+/// hands its screen over as GPU buffers and the console stays black; the
+/// console says so and switches it to off-screen 3D, which it can show.
+#[gpui::test]
+fn a_spice_opengl_vm_is_offered_off_screen_3d_the_console_can_show(cx: &mut TestAppContext) {
+    let mut h = fixtures::local_system();
+    let gl_xml = fixtures::WIN11_XML.replace(
+        "</devices>",
+        "<graphics type='spice'><listen type='none'/><gl enable='yes'/></graphics>\n\
+         <video><model type='virtio'><acceleration accel3d='yes'/></model></video>\n</devices>",
+    );
+    h.define_xml(&gl_xml).unwrap();
+    let (view, cx) = window(h.clone(), cx);
+    wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
+    wait_until(&view, cx, "the console and its config", |w, _| {
+        w.active_console().is_some() && w.active_config().is_some()
+    });
+    assert!(cx.debug_bounds("console-spice-gl").is_some());
+    let switch = cx.debug_bounds("console-spice-gl-switch").expect("switch");
+    cx.simulate_click(switch.center(), Modifiers::none());
+    // It takes effect at the next power on; until then, the note says so.
+    wait_until(&view, cx, "the new config", |w, _| {
+        w.active_config()
+            .is_some_and(|d| !d.spice_gl() && d.displays().iter().any(|k| k == "egl-headless"))
+    });
+    assert!(cx.debug_bounds("console-spice-gl-switch").is_none());
+    assert!(cx.debug_bounds("console-spice-gl").is_some());
+}
+
+#[test]
+fn main_window_console_spice_gl_note() {
+    let mut s = snap();
+    let h = fixtures::local_system();
+    let gl_xml = fixtures::WIN11_XML.replace(
+        "</devices>",
+        "<graphics type='spice'><listen type='none'/><gl enable='yes'/></graphics>\n</devices>",
+    );
+    let image = s.render_view(size(px(1280.), px(800.)), move |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("win11-dev", &gl_xml, cx);
+        let stream = h.open_graphics("win11-dev").unwrap();
+        w.apply(
+            0,
+            vo_core::host::HostEvent::Console {
+                name: "win11-dev".into(),
+                socket: vo_core::console::GraphicsSocket::new(stream),
+            },
+            cx,
+        );
+        let console = w.active_console().expect("console opened");
+        let start = Instant::now();
+        while !console.read(cx).has_picture() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        w
+    });
+    assert_snapshot!("main_window_console_spice_gl_note", image);
+}

@@ -59,6 +59,24 @@ impl Domain {
         Display3d { accel, render_node }
     }
 
+    /// Whether a SPICE display draws with OpenGL itself (`<gl enable='yes'>`),
+    /// handing GPU buffers to the client: the console then shows black.
+    pub fn spice_gl(&self) -> bool {
+        self.root.get_child("devices").is_some_and(|d| {
+            children(d, "graphics")
+                .filter(|g| attr(g, "type") == Some("spice"))
+                .filter_map(|g| g.get_child("gl"))
+                .any(|gl| attr(gl, "enable") == Some("yes"))
+        })
+    }
+
+    /// Keeps the VM's 3D but renders it off-screen, into the picture the
+    /// console shows, instead of through SPICE's OpenGL.
+    pub fn render_gl_off_screen(&mut self) {
+        let d = self.display3d();
+        self.set_display3d(&d);
+    }
+
     /// Switches 3D acceleration, rewriting only the elements it owns.
     pub fn set_display3d(&mut self, want: &Display3d) {
         self.clear_3d();
@@ -104,39 +122,18 @@ impl Domain {
             video.children.push(XMLNode::Element(alias));
         }
 
-        // Display: reuse a SPICE/D-Bus display that already does GL, else
-        // render offscreen with egl-headless next to VNC/SPICE.
-        let gl_display = devices
-            .children
-            .iter_mut()
-            .filter_map(XMLNode::as_mut_element)
-            .filter(|e| e.name == "graphics")
-            .find_map(|g| {
-                g.get_mut_child("gl")
-                    .filter(|gl| gl.attributes.get("enable").is_some_and(|v| v == "yes"))
-            });
-        let gl = match gl_display {
-            Some(gl) => {
-                gl.attributes.shift_remove("rendernode");
-                Some(gl)
-            }
-            None => None,
-        };
-        let node = want.render_node.clone();
-        if let Some(gl) = gl {
-            if let Some(n) = node {
-                gl.attributes.insert("rendernode".into(), n);
-            }
-        } else {
-            let mut g = Element::new("graphics");
-            g.attributes.insert("type".into(), "egl-headless".into());
-            let mut gl = Element::new("gl");
-            if let Some(n) = node {
-                gl.attributes.insert("rendernode".into(), n);
-            }
-            g.children.push(XMLNode::Element(gl));
-            insert_device(&mut self.root, "graphics", g);
+        // Display: render offscreen with egl-headless next to VNC/SPICE,
+        // into the picture the console reads. (SPICE's own OpenGL scanout
+        // hands the client GPU buffers instead and leaves that picture
+        // black; clear_3d took it off.)
+        let mut g = Element::new("graphics");
+        g.attributes.insert("type".into(), "egl-headless".into());
+        let mut gl = Element::new("gl");
+        if let Some(n) = want.render_node.clone() {
+            gl.attributes.insert("rendernode".into(), n);
         }
+        g.children.push(XMLNode::Element(gl));
+        insert_device(&mut self.root, "graphics", g);
 
         if venus {
             let mb = child_or_insert_before(&mut self.root, "memoryBacking", "devices");
@@ -401,11 +398,7 @@ impl Domain {
                             remove_children(e, "alias");
                         }
                     }
-                    "graphics" => {
-                        if let Some(gl) = e.get_mut_child("gl") {
-                            gl.attributes.shift_remove("rendernode");
-                        }
-                    }
+                    "graphics" => remove_children(e, "gl"),
                     _ => {}
                 }
             }

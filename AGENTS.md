@@ -114,6 +114,7 @@ each new one.
 | Serial console page stayed after power off; button live with no serial port; no serial settings | `powering_off_leaves_the_serial_console_for_the_summary`, `a_vm_without_a_serial_port_has_its_serial_console_greyed_out`, `serial_console_is_greyed_out_for_a_vm_without_a_serial_port`, `a_serial_console_is_added_and_configured_in_settings`, `vo-model/tests/serial.rs`, `new_vms_have_a_serial_console`, `settings_serial_page`, real stack `a_serial_console_from_settings_opens_on_the_real_vm` |
 | Console felt sluggish, "very cpu" (whole screen copied and uploaded per frame) | `a_small_change_in_the_guest_uploads_only_what_changed`, `a_moving_guest_cursor_updates_only_where_it_was_and_is`, `vo-vnc/tests/damage.rs` (incl. `tiles_carry_a_pixel_of_their_neighbours_so_scaling_shows_no_seams`), `main_window_console` and `pop_out_window` snapshots |
 | Wanted the guest's sound (SPICE) | `the_guests_sound_is_played_on_the_host`, `without_a_speaker_the_sound_is_not_fetched`, `vo-audio/tests/buffer.rs`, `a_vm_with_a_sound_card_has_sound_to_play`, real stack `a_new_vms_sound_reaches_the_console` |
+| "OpenGL scanout": SPICE OpenGL VMs show a black console | `a_spice_opengl_vm_is_offered_off_screen_3d_the_console_can_show`, `main_window_console_spice_gl_note`, `virgl_on_spice_with_gl_renders_off_screen_so_the_console_shows_it`, `a_spice_gl_vm_is_switched_to_off_screen_3d_keeping_its_render_node`, real stack `libvirt_accepts_a_spice_gl_vm_switched_to_off_screen_3d` |
 
 ## Checks
 

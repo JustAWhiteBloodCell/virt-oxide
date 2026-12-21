@@ -105,6 +105,28 @@ fn libvirt_accepts_every_kind_of_new_vm() {
     }
 }
 
+/// A VM made with SPICE OpenGL (as virt-manager does), switched to
+/// off-screen 3D for the console, is one libvirt takes.
+#[test]
+fn libvirt_accepts_a_spice_gl_vm_switched_to_off_screen_3d() {
+    let mut hv = real_or_skip!();
+    let xml = "<domain type='qemu'><name>vo-real-gl</name><memory unit='MiB'>64</memory>\
+        <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+        <graphics type='spice'><listen type='none'/><gl enable='yes'/></graphics>\
+        <video><model type='virtio'><acceleration accel3d='yes'/></model></video>\
+        </devices></domain>";
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(xml).expect("the starting point is valid");
+    let mut d = Domain::parse(&c.0.domain_xml("vo-real-gl").unwrap()).unwrap();
+    assert!(d.spice_gl());
+    d.render_gl_off_screen();
+    c.define(&d.to_xml())
+        .unwrap_or_else(|e| panic!("libvirt refused off-screen 3D: {e}"));
+    let back = Domain::parse(&c.0.domain_xml("vo-real-gl").unwrap()).unwrap();
+    assert!(!back.spice_gl());
+    assert!(back.displays().iter().any(|k| k == "egl-headless"));
+}
+
 /// Will moved a disk from virtio to SATA next to a SATA CD and libvirt
 /// refused the save ("target 'sda' duplicated"). The real libvirt takes it.
 #[test]

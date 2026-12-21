@@ -70,18 +70,52 @@ fn virgl_without_a_render_node_lets_libvirt_pick() {
     assert_eq!(reparse(&d).display3d(), virgl(None));
 }
 
+const SPICE_GL: &str = "<graphics type='spice'><listen type='none'/><gl enable='yes' rendernode='/dev/dri/renderD128'/></graphics>";
+
+fn spice_gl() -> Domain {
+    let xml = VNC_VM
+        .replace("<graphics type='vnc' port='-1' autoport='yes'/>", SPICE_GL)
+        .replace(
+            "<model type='qxl' ram='65536' vram='65536' heads='1' primary='yes'/>",
+            "<model type='virtio'><acceleration accel3d='yes'/></model>",
+        );
+    Domain::parse(&xml).unwrap()
+}
+
+/// The console reads the screen from SPICE's 2D picture. SPICE's own
+/// OpenGL scanout leaves that black, so 3D is rendered off-screen
+/// (egl-headless) into the picture instead.
 #[test]
-fn virgl_on_spice_with_gl_reuses_its_gl_element() {
-    let xml = VNC_VM.replace(
-        "<graphics type='vnc' port='-1' autoport='yes'/>",
-        "<graphics type='spice'><listen type='none'/><gl enable='yes'/></graphics>",
-    );
-    let mut d = Domain::parse(&xml).unwrap();
+fn virgl_on_spice_with_gl_renders_off_screen_so_the_console_shows_it() {
+    let mut d = spice_gl();
+    assert!(d.spice_gl());
     d.set_display3d(&virgl(Some("/dev/dri/renderD129")));
     let xml = d.to_xml();
-    assert!(!xml.contains("egl-headless"), "{xml}");
-    assert!(xml.contains("rendernode=\"/dev/dri/renderD129\""), "{xml}");
-    assert_eq!(d.display3d(), virgl(Some("/dev/dri/renderD129")));
+    assert!(!d.spice_gl(), "{xml}");
+    assert_eq!(xml.matches("egl-headless").count(), 1, "{xml}");
+    assert!(xml.contains("type=\"spice\""), "{xml}");
+    assert_eq!(reparse(&d).display3d(), virgl(Some("/dev/dri/renderD129")));
+}
+
+/// A VM made elsewhere (virt-manager) with SPICE OpenGL keeps its 3D and
+/// its render node, drawn off-screen.
+#[test]
+fn a_spice_gl_vm_is_switched_to_off_screen_3d_keeping_its_render_node() {
+    let mut d = spice_gl();
+    assert_eq!(d.display3d(), virgl(Some("/dev/dri/renderD128")));
+    d.render_gl_off_screen();
+    let xml = d.to_xml();
+    assert!(!d.spice_gl(), "{xml}");
+    assert!(xml.contains("type=\"egl-headless\""), "{xml}");
+    assert_eq!(reparse(&d).display3d(), virgl(Some("/dev/dri/renderD128")));
+    // SPICE OpenGL without 3D in the guest just loses the GL.
+    let mut plain =
+        Domain::parse(&VNC_VM.replace("<graphics type='vnc' port='-1' autoport='yes'/>", SPICE_GL))
+            .unwrap();
+    plain.render_gl_off_screen();
+    assert!(!plain.spice_gl());
+    assert!(!plain.to_xml().contains("egl-headless"));
+    assert!(!vnc().spice_gl());
 }
 
 #[test]

@@ -290,6 +290,9 @@ pub struct MainWindow {
     /// Running VMs whose display isn't VNC, with what it is (`spice`, or
     /// empty for none). The Summary explains and offers to add VNC.
     no_vnc: HashMap<VmKey, String>,
+    /// Running VMs switched from SPICE OpenGL to off-screen 3D, waiting
+    /// for their next power on.
+    gl_switched: HashSet<VmKey>,
     /// VMs going back to a snapshot: libvirt restarts QEMU, so their
     /// console drops and should reconnect rather than stay closed.
     reverting: HashSet<VmKey>,
@@ -362,6 +365,7 @@ impl MainWindow {
             console_pending: HashSet::new(),
             console_off: HashSet::new(),
             no_vnc: HashMap::new(),
+            gl_switched: HashSet::new(),
             reverting: HashSet::new(),
             hosts,
             tabs: Vec::new(),
@@ -2026,6 +2030,7 @@ impl MainWindow {
             if !running {
                 self.console_off.remove(&key);
                 self.no_vnc.remove(&key);
+                self.gl_switched.remove(&key);
                 // A powered-off VM has no screen; don't show its last one.
                 self.screens.remove(&key);
                 self.usage.remove(&key);
@@ -4082,6 +4087,70 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Switches tab `i`'s VM from SPICE OpenGL to off-screen 3D.
+    fn render_gl_off_screen(&mut self, i: usize, cx: &mut Context<Self>) {
+        let tab = &self.tabs[i];
+        let TabConfig::Loaded(domain) = &tab.config else {
+            return;
+        };
+        let mut d = (**domain).clone();
+        d.render_gl_off_screen();
+        self.gl_switched.insert((tab.host, tab.name.clone()));
+        self.send(tab.host, HostCommand::define(d.to_xml()));
+        cx.notify();
+    }
+
+    /// Over the console of a VM whose SPICE display does OpenGL: why it's
+    /// black, and the way out.
+    fn spice_gl_note(&self, i: usize, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let t = &self.theme;
+        let vm = &self.tabs[i];
+        let switched = self.gl_switched.contains(&(vm.host, vm.name.clone()));
+        let gl = matches!(&vm.config, TabConfig::Loaded(d) if d.spice_gl());
+        if !gl && !switched {
+            return None;
+        }
+        let text = if switched {
+            "3D is now drawn off-screen, where the console can show it. Shut the VM down and power it on again for it to take effect."
+        } else {
+            "This VM's SPICE display draws with OpenGL, handing over GPU buffers the console can't show, so it may stay black. Draw its 3D off-screen instead; it takes effect the next time the VM powers on."
+        };
+        Some(
+            div()
+                .id("console-spice-gl")
+                .debug_selector(|| "console-spice-gl".into())
+                .flex_none()
+                .px(px(14.))
+                .py(px(8.))
+                .bg(t.warn_bg)
+                .border_b_1()
+                .border_color(t.warn_border)
+                .text_color(t.warn_text)
+                .text_size(text_xs())
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(div().flex_1().min_w_0().child(text))
+                .when(!switched, |d| {
+                    d.child(
+                        div()
+                            .id("console-spice-gl-switch")
+                            .debug_selector(|| "console-spice-gl-switch".into())
+                            .flex_none()
+                            .cursor_pointer()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.link)
+                            .hover(|d| d.underline())
+                            .child("Draw 3D off-screen")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.render_gl_off_screen(i, cx)
+                            })),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
     /// Why the console can't show tab `i`'s VM, and what to do about it.
     fn no_vnc_note(&self, i: usize, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let t = &self.theme;
@@ -4728,7 +4797,18 @@ impl Render for MainWindow {
         });
         let serial_tab = self.active.filter(|&i| self.tabs[i].serial);
         let content = match (self.active, self.active_console()) {
-            (Some(_), Some(console)) => console.into_any_element(),
+            (Some(i), Some(console)) => match self.spice_gl_note(i, cx) {
+                Some(note) => div()
+                    .flex_1()
+                    .size_full()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(note)
+                    .child(console)
+                    .into_any_element(),
+                None => console.into_any_element(),
+            },
             (Some(i), None) if serial_tab.is_some() => match self.active_serial() {
                 Some(s) => s.into_any_element(),
                 None => div()
