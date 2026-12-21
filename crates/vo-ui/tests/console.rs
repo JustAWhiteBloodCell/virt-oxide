@@ -638,3 +638,71 @@ fn shift_typed_on_a_real_keyboard_reaches_the_guest(cx: &mut TestAppContext) {
         "Shift down, A, Shift up, A up"
     );
 }
+
+/// GPUI on Linux reports Shift+1 as the key `!` *without* Shift (it keeps
+/// Shift only for letters). Shift is still held, and the guest, which
+/// gets scancodes, needs it to type `!` (Will: "symbols don't work: \,
+/// `, 1-0, -=").
+#[gpui::test]
+fn shifted_symbols_keep_shift_held_in_the_guest(cx: &mut TestAppContext) {
+    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, ModifiersChangedEvent};
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    cx.simulate_keystrokes("ctrl-g");
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    cx.simulate_event(ModifiersChangedEvent {
+        modifiers: shift,
+        capslock: Default::default(),
+    });
+    for (name, sym) in [("!", 0x21), ("|", 0x7c), ("~", 0x7e), ("+", 0x2b)] {
+        // As gpui_platform_linux builds it: shifted key, no Shift.
+        let k = Keystroke {
+            modifiers: Modifiers::none(),
+            key: name.into(),
+            key_char: Some(name.into()),
+        };
+        cx.simulate_event(KeyDownEvent {
+            keystroke: k.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke: k });
+        cx.run_until_parked();
+        wait_for_input(&h, "win11-dev", |got| got.contains(&key(false, sym)));
+    }
+    cx.simulate_event(ModifiersChangedEvent {
+        modifiers: Modifiers::none(),
+        capslock: Default::default(),
+    });
+    cx.run_until_parked();
+    wait_for_input(&h, "win11-dev", |got| got.contains(&key(false, 0xffe1)));
+    let keys: Vec<(bool, u32)> = h
+        .console_input("win11-dev")
+        .into_iter()
+        .filter_map(|i| match i {
+            Input::Key { down, keysym } => Some((down, keysym)),
+            _ => None,
+        })
+        .filter(|(_, k)| *k != 0x67 && *k != 0xffe3)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            (true, 0xffe1),
+            (true, 0x21),
+            (false, 0x21),
+            (true, 0x7c),
+            (false, 0x7c),
+            (true, 0x7e),
+            (false, 0x7e),
+            (true, 0x2b),
+            (false, 0x2b),
+            (false, 0xffe1),
+        ],
+        "Shift stays down through every symbol"
+    );
+}

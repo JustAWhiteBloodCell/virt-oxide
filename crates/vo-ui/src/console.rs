@@ -221,9 +221,12 @@ impl ConsoleView {
         cx.stop_propagation();
         let k = &ev.keystroke;
         // Modifier changes normally arrive on their own; catch up in case
-        // the platform folded one into this key press.
-        send_modifiers(&self.console, self.mods, k.modifiers);
-        self.mods = k.modifiers;
+        // the platform folded a press into this key. Never a release: GPUI
+        // on Linux reports Shift+1 as `!` without Shift though Shift is
+        // held, and the guest needs it held to type `!`.
+        let pressed = self.mods | k.modifiers;
+        send_modifiers(&self.console, self.mods, pressed);
+        self.mods = pressed;
         let Some(sym) = keysym_for(&k.key, k.key_char.as_deref(), &k.modifiers) else {
             return;
         };

@@ -34,6 +34,9 @@ Known traps, each covered by a test:
   layout (notices, library names).
 - `hover` can only be set once per element: shared buttons in
   `widgets.rs` take their hover colours as arguments.
+- GPUI on Linux reports Shift+1 as the key `!` with no Shift (it keeps
+  Shift only for letters). The console never takes a key press as a
+  modifier release (`tests/console.rs`).
 - Controls drawn with `.invisible()` + `group_hover` have no bounds until
   the pointer is over their group; tests move the pointer there first.
 
@@ -103,6 +106,7 @@ each new one.
 | Wanted Windows and macOS builds | CI `macos` and `windows` jobs (build, `--version`, portable crates' tests), `a_socket_pair_carries_bytes_both_ways` |
 | MINIX fork (xorriso's `ISOIMAGE` label) detected as ALT 8.2 | `a_disc_nobody_named_is_not_guessed`, `a_named_disc_with_a_default_label_goes_by_its_name` |
 | Wizard said "no storage pool, use virsh" though `default` existed | `storage_that_arrives_after_the_wizard_opens_is_offered`, `an_inactive_default_pool_is_started_for_the_disk`, `a_host_without_pools_gets_a_default_one`, real stack `libvirt_starts_and_makes_the_pool_a_new_disk_goes_in` |
+| Shifted symbols (`!@#`, `_+`, `\|`, `~`) typed unshifted | `shifted_symbols_keep_shift_held_in_the_guest`, `shift_typed_on_a_real_keyboard_reaches_the_guest` |
 
 ## Checks
 
