@@ -26,6 +26,7 @@ pub fn local_system() -> FakeHypervisor {
         .with_network("default", true)
         .with_network("isolated", true)
         .with_pool("default", "/var/lib/libvirt/images", 412 << 30)
+        .with_host_memory_kib(32 << 20)
         .with_domain(WIN11_XML, PowerState::Running)
         .with_domain(ARCH_GPU_XML, PowerState::ShutOff)
         .with_domain(&minimal_domain("fedora-41"), PowerState::Paused)
@@ -114,6 +115,7 @@ pub fn local_resources() -> vo_core::host::HostResources {
         hypervisor_version: Some(10_001_000),
         nic_models: Vec::new(),
         vulkan: Some(vec!["radeon".into()]),
+        memory_kib: Some(32 << 20),
     }
 }
 

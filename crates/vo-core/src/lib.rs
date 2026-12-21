@@ -8,6 +8,7 @@ pub mod gl_probe;
 pub mod gpu;
 pub mod host;
 pub mod library;
+pub mod memory;
 pub mod menu;
 pub mod networks;
 pub mod new_vm;

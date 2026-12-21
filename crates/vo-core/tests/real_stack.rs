@@ -146,6 +146,26 @@ fn libvirt_accepts_a_disk_moved_to_the_cds_bus() {
         .unwrap_or_else(|e| panic!("libvirt refused the bus change: {e}"));
 }
 
+#[test]
+fn the_host_says_how_much_memory_it_has_and_typed_memory_is_taken() {
+    let mut hv = real_or_skip!();
+    let host = hv
+        .host_memory_kib()
+        .expect("libvirt reports the host's memory");
+    assert!(host >= 256 * 1024, "{host} KiB");
+    let xml = "<domain type='qemu'><name>vo-real-mem</name><memory unit='MiB'>256</memory>\
+        <os><type arch='x86_64' machine='q35'>hvm</type></os><devices/></domain>";
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(xml).expect("the starting point is valid");
+    let mut d = Domain::parse(&c.0.domain_xml("vo-real-mem").unwrap()).unwrap();
+    let kib = vo_core::memory::parse_memory("1.5 GB").unwrap();
+    d.set_memory_kib(kib);
+    c.define(&d.to_xml())
+        .unwrap_or_else(|e| panic!("libvirt refused typed memory: {e}"));
+    let saved = Domain::parse(&c.0.domain_xml("vo-real-mem").unwrap()).unwrap();
+    assert_eq!(saved.memory_kib(), 1536 * 1024);
+}
+
 /// Starts `xml` and opens its console the way a tab does, and waits for
 /// the firmware's first picture.
 fn first_frame(c: &mut Cleanup<'_>, xml: &str) -> (Console, mpsc::Receiver<ConsoleEvent>) {

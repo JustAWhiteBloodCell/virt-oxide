@@ -14,6 +14,9 @@ use vo_core::gpu::{
     pick_render_node, render_checks,
 };
 use vo_core::host::{HostResources, NewVolume};
+use vo_core::memory::{
+    MAX_MEMORY_KIB, MIN_MEMORY_KIB, MemoryError, memory_text, memory_warning, parse_memory,
+};
 use vo_core::summary::{device_rows, format_kib};
 use vo_model::{Accel, DiskBus, DiskDevice, Domain, Firmware, Interface, NetSource, NewDisk};
 
@@ -22,7 +25,6 @@ use crate::widgets::{button, checkbox, input_box, mono, primary_button, radio};
 
 const MIB: u64 = 1024;
 const GIB: u64 = 1024 * 1024;
-const MIN_MEMORY_KIB: u64 = 256 * MIB;
 const MEMORY_STEP_KIB: u64 = 512 * MIB;
 const MAX_VCPUS: u32 = 512;
 
@@ -109,6 +111,13 @@ pub struct SettingsDialog {
     caps: FirmwareCaps,
     page: SettingsPage,
     memory_kib: u64,
+    /// The memory field, made when the Memory page is first drawn.
+    memory_input: Option<(Entity<InputState>, Subscription)>,
+    /// Text to put in the memory field at the next draw (after a button,
+    /// a quick pick, or tidying what was typed).
+    memory_push: Option<String>,
+    /// Why what's typed in the memory field can't be used.
+    memory_error: Option<MemoryError>,
     vcpus: u32,
     selected: Firmware,
     /// 3D acceleration as edited; written into the definition at OK only
@@ -137,6 +146,9 @@ impl SettingsDialog {
             xml_mode: false,
             xml: None,
             memory_kib: domain.memory_kib(),
+            memory_input: None,
+            memory_push: None,
+            memory_error: None,
             vcpus: domain.vcpus(),
             selected: domain.firmware(),
             d3: domain.display3d(),
@@ -285,8 +297,48 @@ impl SettingsDialog {
     }
 
     pub fn set_memory_kib(&mut self, kib: u64, cx: &mut Context<Self>) {
-        self.memory_kib = kib.max(MIN_MEMORY_KIB);
+        self.memory_kib = kib.clamp(MIN_MEMORY_KIB, MAX_MEMORY_KIB);
+        self.memory_error = None;
+        self.memory_push = Some(memory_text(self.memory_kib));
         cx.notify();
+    }
+
+    /// Puts `text` in the memory field as if typed.
+    pub fn set_memory_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.memory_push = Some(text.to_owned());
+        self.read_memory_text(text, cx);
+    }
+
+    /// Takes what's typed in the memory field, if it is an amount a VM can
+    /// have; otherwise keeps the last good amount and says why.
+    fn read_memory_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        match parse_memory(text) {
+            Ok(kib) => {
+                self.memory_kib = kib;
+                self.memory_error = None;
+            }
+            Err(e) => self.memory_error = Some(e),
+        }
+        cx.notify();
+    }
+
+    /// Why what's typed in the memory field can't be used, if it can't.
+    pub fn memory_error(&self) -> Option<String> {
+        self.memory_error.as_ref().map(ToString::to_string)
+    }
+
+    /// A caution about the memory given, against what the host has.
+    pub fn memory_warning(&self) -> Option<String> {
+        memory_warning(self.memory_kib, self.resources.memory_kib)
+    }
+
+    /// What the memory field shows.
+    pub fn memory_field_text(&self, cx: &gpui::App) -> String {
+        match (&self.memory_push, &self.memory_input) {
+            (Some(text), _) => text.clone(),
+            (None, Some((input, _))) => input.read(cx).value().to_string(),
+            (None, None) => memory_text(self.memory_kib),
+        }
     }
 
     pub fn memory_kib(&self) -> u64 {
@@ -586,6 +638,13 @@ impl SettingsDialog {
     }
 
     pub fn ok(&mut self, cx: &mut Context<Self>) {
+        if self.memory_error.is_some() {
+            // Show what's wrong rather than save the last good amount.
+            self.xml_mode = false;
+            self.page = SettingsPage::Memory;
+            cx.notify();
+            return;
+        }
         if self.xml_error().is_some() {
             // The error is on screen; nothing half-typed gets saved.
             cx.notify();
@@ -1093,7 +1152,7 @@ impl SettingsDialog {
                     .child(self.stepper(
                         "disk-size",
                         "Size",
-                        format!("{gib} GiB"),
+                        self.value_box(format!("{gib} GiB")),
                         &presets,
                         gib,
                         |this, v, cx| this.set_new_disk_size(v * GIB * 1024, cx),
@@ -1371,7 +1430,7 @@ impl SettingsDialog {
         &self,
         slug: &'static str,
         label: &'static str,
-        value: String,
+        value: gpui::AnyElement,
         presets: &[(u64, &'static str)],
         current: u64,
         on_set: fn(&mut Self, u64, &mut Context<Self>),
@@ -1401,20 +1460,7 @@ impl SettingsDialog {
                     .gap(px(10.))
                     .child(div().w(px(170.)).text_color(t.text_muted).child(label))
                     .child(step_button(format!("{slug}-minus"), "−", minus, cx))
-                    .child(
-                        div()
-                            .w(px(110.))
-                            .h(px(32.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .bg(t.bg_sunken)
-                            .border_1()
-                            .border_color(t.border_strong)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(value),
-                    )
+                    .child(value)
                     .child(step_button(format!("{slug}-plus"), "+", plus, cx)),
             )
             .child(
@@ -1454,6 +1500,24 @@ impl SettingsDialog {
             )
     }
 
+    /// A stepper's value, shown between its − and + buttons.
+    fn value_box(&self, text: String) -> gpui::AnyElement {
+        let t = self.theme;
+        div()
+            .w(px(110.))
+            .h(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .bg(t.bg_sunken)
+            .border_1()
+            .border_color(t.border_strong)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(text)
+            .into_any_element()
+    }
+
     fn next_boot_note(&self, changed: bool) -> Option<impl IntoElement> {
         let t = &self.theme;
         changed.then(|| {
@@ -1470,7 +1534,76 @@ impl SettingsDialog {
         })
     }
 
-    fn memory_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The memory field, made on first draw; takes any text pushed to it.
+    fn memory_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let input = match &self.memory_input {
+            Some((input, _)) => input.clone(),
+            None => {
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder("4 GiB"));
+                let sub = cx.subscribe_in(&input, window, |this, input, ev, _, cx| match ev {
+                    InputEvent::Change => {
+                        let text = input.read(cx).value().to_string();
+                        this.read_memory_text(&text, cx);
+                    }
+                    // Tidy "4gb" into "4 GiB" once the user is done with it.
+                    InputEvent::PressEnter { .. } | InputEvent::Blur
+                        if this.memory_error.is_none() =>
+                    {
+                        this.memory_push = Some(memory_text(this.memory_kib));
+                        cx.notify();
+                    }
+                    _ => {}
+                });
+                self.memory_input = Some((input.clone(), sub));
+                self.memory_push
+                    .get_or_insert_with(|| memory_text(self.memory_kib));
+                input
+            }
+        };
+        if let Some(text) = self.memory_push.take() {
+            input.update(cx, |i, cx| {
+                if i.value() != text.as_str() {
+                    i.set_value(text, window, cx);
+                }
+            });
+        }
+        input
+    }
+
+    fn memory_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let input = self.memory_field(window, cx);
+        let t = self.theme;
+        let wrong = self.memory_error.is_some();
+        let value = div()
+            .id("memory-value")
+            .debug_selector(|| "memory-value".into())
+            .w(px(110.))
+            .h(px(32.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .bg(t.bg_sunken)
+            .border_1()
+            .border_color(if wrong { t.fail } else { t.border_strong })
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(input)
+            .into_any_element();
+        let note = |id: &'static str, text: String, bg, border, fg| {
+            div()
+                .debug_selector(move || id.into())
+                .ml(px(180.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .bg(bg)
+                .border_color(border)
+                .text_color(fg)
+                .line_height(px(19.))
+                .min_w_0()
+                .child(text)
+        };
         let kib = self.memory_kib;
         let presets = [
             (GIB, "1"),
@@ -1489,18 +1622,27 @@ impl SettingsDialog {
             .child(
                 div()
                     .text_color(self.theme.text_muted)
-                    .child("How much memory this virtual machine gets. Quick picks are in GiB."),
+                    .child("How much memory this virtual machine gets. Type it in MiB, GiB or TiB (MB, GB and TB work too), or use a quick pick."),
             )
             .child(self.stepper(
                 "memory",
                 "Memory for this VM",
-                format_kib(kib),
+                value,
                 &presets,
                 kib,
                 |this, v, cx| this.set_memory_kib(v, cx),
                 (kib.saturating_sub(MEMORY_STEP_KIB), kib + MEMORY_STEP_KIB),
                 cx,
             ))
+            .children(
+                self.memory_error()
+                    .map(|e| note("memory-error", e, t.warn_bg, t.fail, t.fail)),
+            )
+            .children(
+                self.memory_warning()
+                    .filter(|_| !wrong)
+                    .map(|w| note("memory-warning", w, t.warn_bg, t.warn_border, t.warn_text)),
+            )
             .children(self.next_boot_note(kib != self.domain.memory_kib()))
     }
 
@@ -1520,7 +1662,7 @@ impl SettingsDialog {
             .child(self.stepper(
                 "cpu",
                 "Number of processors",
-                self.vcpus.to_string(),
+                self.value_box(self.vcpus.to_string()),
                 &presets,
                 n,
                 |this, v, cx| this.set_vcpus(v as u32, cx),
@@ -2671,7 +2813,7 @@ impl Render for SettingsDialog {
             self.xml_page(window, cx)
         } else {
             match self.page {
-                SettingsPage::Memory => self.memory_page(cx).into_any_element(),
+                SettingsPage::Memory => self.memory_page(window, cx).into_any_element(),
                 SettingsPage::Processors => self.processors_page(cx).into_any_element(),
                 SettingsPage::Disk(i) => self.disk_page(i, window, cx),
                 SettingsPage::Network(i) => self.network_page(i, window, cx),
@@ -2817,7 +2959,7 @@ fn page_help(page: SettingsPage) -> (&'static str, &'static str) {
     match page {
         SettingsPage::Memory => (
             "Memory",
-            "How much of the host's memory the VM gets. The guest sees this as its installed RAM. Leave enough for the host and its other VMs; changes apply the next time the VM starts.",
+            "How much of the host's memory the VM gets. The guest sees this as its installed RAM. Leave enough for the host and its other VMs; changes apply the next time the VM starts.\n\nType an amount like 4 GiB, 1536 MiB or 1.5 TiB. MB, GB and TB mean the same as MiB, GiB and TiB here, as they do on a stick of RAM, and a number on its own is MiB. A VM needs at least 256 MiB; going past the host's memory gets a caution, not a refusal.",
         ),
         SettingsPage::Processors => (
             "Processors",

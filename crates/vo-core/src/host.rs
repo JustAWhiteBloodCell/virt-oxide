@@ -198,6 +198,8 @@ pub struct HostResources {
     /// Vulkan drivers on the host, if they can be read from here (a host
     /// on this computer).
     pub vulkan: Option<Vec<String>>,
+    /// The host's physical memory in KiB, if known.
+    pub memory_kib: Option<u64>,
 }
 
 impl HostCommand {
@@ -876,6 +878,7 @@ where
             hypervisor_version: hv.hypervisor_version().ok(),
             nic_models: self.nic_models(),
             vulkan: is_local(hv.uri()).then(crate::gpu::vulkan_drivers),
+            memory_kib: hv.host_memory_kib().ok(),
         }));
     }
 

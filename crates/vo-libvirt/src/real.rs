@@ -676,6 +676,10 @@ impl Hypervisor for LibvirtHypervisor {
         self.conn.hyp_version().map(u64::from).map_err(lv)
     }
 
+    fn host_memory_kib(&self) -> Result<u64> {
+        self.conn.node_info().map(|n| n.memory).map_err(lv)
+    }
+
     fn host_usb_devices(&self) -> Result<Vec<crate::UsbDevice>> {
         let xmls: Vec<String> = self
             .conn

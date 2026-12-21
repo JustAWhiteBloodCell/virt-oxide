@@ -735,6 +735,11 @@ pub trait Hypervisor: Send {
     fn hypervisor_version(&self) -> Result<u64> {
         Err(HypervisorError::Libvirt("version unknown".into()))
     }
+    /// The host's physical memory in KiB, for sanity checks on how much a
+    /// VM is given.
+    fn host_memory_kib(&self) -> Result<u64> {
+        Err(HypervisorError::Libvirt("host memory unknown".into()))
+    }
     /// Creates an empty volume of `capacity` bytes in `format` (`qcow2`,
     /// `raw`) and returns its path.
     fn create_volume(
@@ -838,6 +843,8 @@ pub struct FakeHypervisor {
     autostart: BTreeSet<String>,
     stat_reads: Arc<std::sync::atomic::AtomicU64>,
     usb: Vec<UsbDevice>,
+    /// The host's memory in KiB, if the fixture says.
+    host_memory_kib: Option<u64>,
 }
 
 impl std::fmt::Debug for FakeHypervisor {
@@ -867,6 +874,12 @@ impl FakeHypervisor {
     /// Builder for fixtures: a USB device plugged into the host.
     pub fn with_usb_device(mut self, dev: UsbDevice) -> Self {
         self.usb.push(dev);
+        self
+    }
+
+    /// Builder for fixtures: the host's physical memory, in KiB.
+    pub fn with_host_memory_kib(mut self, kib: u64) -> Self {
+        self.host_memory_kib = Some(kib);
         self
     }
 
@@ -1590,6 +1603,11 @@ impl Hypervisor for FakeHypervisor {
 
     fn hypervisor_version(&self) -> Result<u64> {
         Ok(10_001_000)
+    }
+
+    fn host_memory_kib(&self) -> Result<u64> {
+        self.host_memory_kib
+            .ok_or_else(|| HypervisorError::Libvirt("host memory unknown".into()))
     }
 
     fn host_pci_devices(&self) -> Result<Vec<PciDevice>> {

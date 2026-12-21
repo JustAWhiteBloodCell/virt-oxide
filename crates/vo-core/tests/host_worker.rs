@@ -566,6 +566,18 @@ fn resources_list_networks_and_pools() {
 }
 
 #[test]
+fn resources_say_how_much_memory_the_host_has() {
+    let (w, rx) = spawn(fake().with_host_memory_kib(64 << 20));
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::FetchResources);
+    let HostEvent::Resources(r) = next(&rx) else {
+        panic!("expected resources")
+    };
+    assert_eq!(r.memory_kib, Some(64 << 20));
+}
+
+#[test]
 fn define_creates_new_volumes_first() {
     use std::sync::{Arc, Mutex};
     use vo_core::host::NewVolume;
