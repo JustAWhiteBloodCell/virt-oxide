@@ -173,6 +173,12 @@ impl Channel {
     }
 }
 
+/// Received descriptors close on exec where the kernel can do it at once.
+#[cfg(target_os = "linux")]
+const RECV_FLAGS: libc::c_int = libc::MSG_CMSG_CLOEXEC;
+#[cfg(all(unix, not(target_os = "linux")))]
+const RECV_FLAGS: libc::c_int = 0;
+
 /// Reads like `Read::read`, keeping any descriptors passed with the bytes.
 #[cfg(unix)]
 pub fn read_with_fds(
@@ -195,7 +201,7 @@ pub fn read_with_fds(
     msg.msg_controllen = std::mem::size_of_val(&space) as _;
     let n = loop {
         // SAFETY: msg points at live buffers sized as declared above.
-        let n = unsafe { libc::recvmsg(s.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
+        let n = unsafe { libc::recvmsg(s.as_raw_fd(), &mut msg, RECV_FLAGS) };
         if n >= 0 {
             break n as usize;
         }
@@ -233,7 +239,7 @@ pub fn read_with_fds(
 
 /// Sends `bytes` with `fds` passed alongside (the server side of SPICE
 /// OpenGL, for the fake).
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 pub fn send_with_fds(
     s: &Socket,
     bytes: &[u8],

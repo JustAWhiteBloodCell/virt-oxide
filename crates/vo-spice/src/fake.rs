@@ -508,8 +508,8 @@ fn serve_display(
 }
 
 /// GL_SCANOUT_UNIX with a buffer the size of the screen, then one GL_DRAW
-/// of all of it.
-#[cfg(unix)]
+/// of all of it. (memfd stands in for a dmabuf; both are Linux only.)
+#[cfg(target_os = "linux")]
 fn send_gl_scanout(s: &Socket, w: u32, h: u32) -> std::io::Result<()> {
     use std::os::fd::{AsFd, FromRawFd, OwnedFd};
     // SAFETY: a fresh memfd that this function owns.
@@ -538,7 +538,7 @@ fn send_gl_scanout(s: &Socket, w: u32, h: u32) -> std::io::Result<()> {
     send(s, display_server::GL_DRAW, &draw)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "linux"))]
 fn send_gl_scanout(_: &Socket, _: u32, _: u32) -> std::io::Result<()> {
     Ok(())
 }
