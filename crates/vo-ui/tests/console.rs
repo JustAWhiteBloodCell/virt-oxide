@@ -582,3 +582,59 @@ fn the_guest_resizes_to_fit_the_console(cx: &mut TestAppContext) {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
+
+/// What a real keyboard sends for Shift+A, in the order Linux desktops
+/// deliver it: Shift's modifier change first, then the key with its
+/// shifted character, then the releases (Shift first, as people do).
+#[gpui::test]
+fn shift_typed_on_a_real_keyboard_reaches_the_guest(cx: &mut TestAppContext) {
+    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, ModifiersChangedEvent};
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    cx.simulate_keystrokes("ctrl-g");
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let a = Keystroke {
+        modifiers: shift,
+        key: "a".into(),
+        key_char: Some("A".into()),
+    };
+    cx.simulate_event(ModifiersChangedEvent {
+        modifiers: shift,
+        capslock: Default::default(),
+    });
+    cx.simulate_event(KeyDownEvent {
+        keystroke: a.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(ModifiersChangedEvent {
+        modifiers: Modifiers::none(),
+        capslock: Default::default(),
+    });
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke {
+            modifiers: Modifiers::none(),
+            ..a
+        },
+    });
+    cx.run_until_parked();
+    wait_for_input(&h, "win11-dev", |got| got.contains(&key(false, 0x41)));
+    let keys: Vec<(bool, u32)> = h
+        .console_input("win11-dev")
+        .into_iter()
+        .filter_map(|i| match i {
+            Input::Key { down, keysym } => Some((down, keysym)),
+            _ => None,
+        })
+        .filter(|(_, k)| *k != 0x67 && *k != 0xffe3) // the Ctrl+G grab
+        .collect();
+    assert_eq!(
+        keys,
+        [(true, 0xffe1), (true, 0x41), (false, 0xffe1), (false, 0x41)],
+        "Shift down, A, Shift up, A up"
+    );
+}
