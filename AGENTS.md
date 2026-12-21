@@ -101,6 +101,7 @@ each new one.
 | Remote hosts had to connect at start; wanted a connection manager | `tests/connections.rs` (`a_saved_remote_host_waits_to_be_connected`, `the_connection_manager_connects_and_remembers_autoconnect`), `remote_hosts_wait_to_be_connected_unless_told_otherwise` |
 | Home buttons ran off the window | `home_buttons_stay_inside_the_window` |
 | Wanted Windows and macOS builds | CI `macos` and `windows` jobs (build, `--version`, portable crates' tests), `a_socket_pair_carries_bytes_both_ways` |
+| MINIX fork (xorriso's `ISOIMAGE` label) detected as ALT 8.2 | `a_disc_nobody_named_is_not_guessed`, `a_named_disc_with_a_default_label_goes_by_its_name` |
 
 ## Checks
 

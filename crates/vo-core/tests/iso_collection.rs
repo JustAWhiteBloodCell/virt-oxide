@@ -157,3 +157,58 @@ fn the_reported_discs_are_what_they_say() {
     let suse = detect("opensus-Leap-16.1-online-installer-x86_64.install.iso").unwrap();
     assert!(suse.starts_with("opensuse"), "{suse}");
 }
+
+/// Labels disc tools write when nobody names the disc (xorriso's
+/// `ISOIMAGE`, mkisofs's `CDROM`…). They say nothing about the OS.
+const NAMELESS: &[&str] = &[
+    "ISOIMAGE",
+    "CDROM",
+    "CD_ROM",
+    "CDROM_IMAGE",
+    "DVD",
+    "DVD_ROM",
+    "NEW_VOLUME",
+    "UNTITLED",
+];
+
+#[test]
+fn a_disc_nobody_named_is_not_guessed() {
+    // Will's MINIX fork, built with xorriso: "ALT 8.2", because one ALT
+    // disc kept xorriso's default label.
+    let db = db();
+    for &label in NAMELESS {
+        assert_eq!(
+            db.detect(label).map(|o| o.short_id.as_str()),
+            None,
+            "the bare label {label}"
+        );
+        let disc = IsoInfo {
+            volume_id: label.into(),
+            system_id: "LINUX".into(),
+            publisher: String::new(),
+            root: ["BOOT", "BOOT.CFG", "MINIX", "USR", "ETC"]
+                .map(String::from)
+                .into(),
+        };
+        assert_eq!(
+            db.detect_disc(Some(&disc), "minix-fork-build-20261220.iso")
+                .map(|o| o.short_id.as_str()),
+            None,
+            "a MINIX build labelled {label}"
+        );
+    }
+}
+
+#[test]
+fn a_named_disc_with_a_default_label_goes_by_its_name() {
+    let db = db();
+    let disc = IsoInfo {
+        volume_id: "ISOIMAGE".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        db.detect_disc(Some(&disc), "debian-13.2.0-amd64-netinst.iso")
+            .map(|o| o.short_id.as_str()),
+        Some("debian13")
+    );
+}

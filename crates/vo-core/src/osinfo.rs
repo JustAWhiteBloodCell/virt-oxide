@@ -327,7 +327,12 @@ impl OsDb {
         if let Some(os) = self.detect_tag_files(&info.root) {
             return Some(os);
         }
-        let volume = info.volume_id.as_str();
+        // A default label says nothing; go by the rest.
+        let volume = if is_nameless_volume(&info.volume_id) {
+            ""
+        } else {
+            info.volume_id.as_str()
+        };
         if let Some(os) = Some(volume)
             .filter(|v| !v.is_empty())
             .and_then(|v| self.detect(v))
@@ -650,9 +655,14 @@ fn parse_os(el: &Element) -> Option<OsInfo> {
                     .flat_map(elements)
                     .filter(|c| c.name == "volume-id")
                     .filter_map(text);
-                // A pattern Rust's regex can't compile just never matches.
-                os.volume_ids
-                    .extend(patterns.filter_map(|p| volume_regex(&p).map(|re| (re, x64))));
+                // A pattern Rust's regex can't compile just never matches;
+                // one that fits a nameless disc's label proves nothing.
+                os.volume_ids.extend(
+                    patterns
+                        .filter_map(|p| volume_regex(&p))
+                        .filter(|re| !NAMELESS_VOLUME_IDS.iter().any(|n| re.is_match(n)))
+                        .map(|re| (re, x64)),
+                );
             }
             "resources" if x86_64(child) => {
                 for level in elements(child) {
@@ -689,6 +699,39 @@ pub fn iso_volume_id(mut reader: impl Read + Seek) -> io::Result<Option<String>>
     }
     let id = pvd_text(&pvd[40..72]);
     Ok((!id.is_empty()).then_some(id))
+}
+
+/// Volume IDs disc tools write when nobody names the disc (xorriso's
+/// `ISOIMAGE`, mkisofs's `CDROM`, Windows' `New Volume`). Any OS's disc
+/// can carry one, so they're never evidence: one ALT 8.2 disc kept
+/// `ISOIMAGE`, and every xorriso-built disc became ALT 8.2.
+pub const NAMELESS_VOLUME_IDS: &[&str] = &[
+    "ISOIMAGE",
+    "CDROM",
+    "CD_ROM",
+    "CDROM_IMAGE",
+    "CD-ROM",
+    "DVD",
+    "DVDROM",
+    "DVD_ROM",
+    "DVD-ROM",
+    "NEW_VOLUME",
+    "New Volume",
+    "UNTITLED",
+    "Untitled",
+    "VOLUME",
+    "ISO",
+    "BOOT",
+    "LABEL",
+];
+
+/// Whether `volume` is a label nobody chose (see [`NAMELESS_VOLUME_IDS`]).
+pub fn is_nameless_volume(volume: &str) -> bool {
+    let v = volume.trim();
+    v.is_empty()
+        || NAMELESS_VOLUME_IDS
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(v))
 }
 
 /// A `<volume-id>` pattern, matched from the start of the volume ID:
