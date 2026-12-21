@@ -166,6 +166,9 @@ pub struct NewVolume {
     /// An image on the host to copy (and convert) instead of starting
     /// empty; `capacity` is then the source's.
     pub source: Option<String>,
+    /// The pool's directory, when the pool may need setting up first: an
+    /// inactive pool is started, a missing one is made there.
+    pub pool_dir: Option<String>,
 }
 
 /// Everything the Virtual Storage Manager shows.
@@ -756,6 +759,9 @@ where
                 snapshot_before(hv.as_mut(), &name, snapshot_first.as_deref())
                     .and_then(|()| {
                         volumes.iter().try_for_each(|v| {
+                            if let Some(dir) = &v.pool_dir {
+                                hv.ensure_dir_pool(&v.pool, dir)?;
+                            }
                             match &v.source {
                                 Some(src) => hv.import_volume(&v.pool, &v.name, src, &v.format),
                                 None => hv.create_volume(&v.pool, &v.name, v.capacity, &v.format),

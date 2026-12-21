@@ -207,3 +207,50 @@ fn a_new_vms_spice_console_shows_the_guest() {
     let (console, _rx) = first_frame(&mut c, &xml);
     assert!(console.sends_scancodes());
 }
+
+/// Removes a pool the test made, however the test ends.
+struct PoolCleanup(String);
+
+impl Drop for PoolCleanup {
+    fn drop(&mut self) {
+        let uri = std::env::var("VO_REAL_LIBVIRT").unwrap_or_default();
+        for cmd in ["pool-destroy", "pool-undefine"] {
+            let _ = std::process::Command::new("virsh")
+                .args(["-c", &uri, cmd, &self.0])
+                .output();
+        }
+    }
+}
+
+#[test]
+fn libvirt_starts_and_makes_the_pool_a_new_disk_goes_in() {
+    use vo_libvirt::Hypervisor;
+    let Some(mut hv) = hypervisor() else { return };
+    let name = format!("vo-test-pool-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&name);
+    let dir = dir.to_str().unwrap().to_owned();
+    let _cleanup = PoolCleanup(name.clone());
+    let active = |hv: &LibvirtHypervisor| {
+        hv.storage_pools()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == name)
+            .map(|p| p.active)
+    };
+    // Missing: defined, built and started.
+    hv.ensure_dir_pool(&name, &dir).expect("made");
+    assert_eq!(active(&hv), Some(true));
+    assert!(std::path::Path::new(&dir).is_dir(), "its directory exists");
+    // Stopped: started again.
+    let uri = std::env::var("VO_REAL_LIBVIRT").unwrap();
+    std::process::Command::new("virsh")
+        .args(["-c", &uri, "pool-destroy", &name])
+        .output()
+        .unwrap();
+    assert_eq!(active(&hv), Some(false));
+    hv.ensure_dir_pool(&name, &dir).expect("started");
+    assert_eq!(active(&hv), Some(true));
+    hv.create_volume(&name, "disk.qcow2", 1 << 20, "qcow2")
+        .expect("a disk goes in it");
+    let _ = hv.delete_volume(&name, "disk.qcow2");
+}

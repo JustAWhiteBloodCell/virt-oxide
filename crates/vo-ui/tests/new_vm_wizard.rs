@@ -834,3 +834,106 @@ fn the_network_step_on_bhyve(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("wizard-nic-e1000").is_some());
     click(cx, "wizard-net-bridge");
 }
+
+#[gpui::test]
+fn other_os_still_offers_the_hosts_pools(cx: &mut TestAppContext) {
+    let (_, cx, _) = wizard(cx);
+    type_into(cx, "iso-path", "/isos/default-minix.iso");
+    click(cx, "os-other");
+    click(cx, "wizard-next");
+    assert!(
+        cx.debug_bounds("pool-default").is_some(),
+        "the default pool"
+    );
+}
+
+/// The main window with host 0 connected but its storage not listed yet.
+fn window_before_storage(
+    cx: &mut TestAppContext,
+) -> (Entity<MainWindow>, &mut VisualTestContext, Recorder) {
+    cx.update(vo_ui::init_components);
+    let sent = Recorder::default();
+    let link = sent.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(0, Rc::new(link));
+        w.set_os_db(Arc::new(OsDb::builtin()));
+        w
+    });
+    cx.run_until_parked();
+    (view, cx, sent)
+}
+
+#[gpui::test]
+fn storage_that_arrives_after_the_wizard_opens_is_offered(cx: &mut TestAppContext) {
+    // Will: "no active storage pool", then "it suddenly started working".
+    let (view, cx, sent) = window_before_storage(cx);
+    click(cx, "home-new-vm");
+    assert!(
+        sent.0.borrow().contains(&HostCommand::FetchResources),
+        "the wizard asks for the host's storage"
+    );
+    type_into(cx, "iso-path", "/isos/minix.iso");
+    click(cx, "wizard-next");
+    assert!(
+        cx.debug_bounds("pool-loading").is_some(),
+        "says it's looking"
+    );
+    assert!(cx.debug_bounds("pool-none").is_none());
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Resources(fixtures::local_resources()), cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("pool-default").is_some());
+    assert!(cx.debug_bounds("pool-loading").is_none());
+}
+
+fn host_with_pools(pools: Vec<vo_libvirt::PoolInfo>) -> WizardHost {
+    let mut h = local_host();
+    h.resources.pools = pools;
+    h
+}
+
+#[gpui::test]
+fn an_inactive_default_pool_is_started_for_the_disk(cx: &mut TestAppContext) {
+    let mut pool = fixtures::local_resources().pools[0].clone();
+    pool.active = false;
+    let dir = pool.path.clone().unwrap();
+    let (_, cx, events) = wizard_with(cx, vec![host_with_pools(vec![pool])]);
+    type_into(cx, "iso-path", "/isos/minix.iso");
+    click(cx, "wizard-next");
+    assert!(cx.debug_bounds("pool-default").is_some());
+    for _ in 0..3 {
+        click(cx, "wizard-next");
+    }
+    click(cx, "wizard-finish");
+    let events = events.borrow();
+    let [WizardEvent::Create { volumes, .. }] = events.as_slice() else {
+        panic!("one Create, got {events:?}")
+    };
+    assert_eq!(volumes[0].pool, "default");
+    assert_eq!(volumes[0].pool_dir.as_deref(), Some(dir.as_str()));
+}
+
+#[gpui::test]
+fn a_host_without_pools_gets_a_default_one(cx: &mut TestAppContext) {
+    let (_, cx, events) = wizard_with(cx, vec![host_with_pools(Vec::new())]);
+    type_into(cx, "iso-path", "/isos/minix.iso");
+    click(cx, "wizard-next");
+    assert!(cx.debug_bounds("pool-default").is_some());
+    assert!(cx.debug_bounds("pool-will-create").is_some(), "says so");
+    for _ in 0..3 {
+        click(cx, "wizard-next");
+    }
+    click(cx, "wizard-finish");
+    let events = events.borrow();
+    let [WizardEvent::Create { volumes, xml, .. }] = events.as_slice() else {
+        panic!("one Create, got {events:?}")
+    };
+    assert_eq!(volumes[0].pool, "default");
+    assert_eq!(
+        volumes[0].pool_dir.as_deref(),
+        Some("/var/lib/libvirt/images")
+    );
+    assert!(xml.contains("/var/lib/libvirt/images/"));
+}

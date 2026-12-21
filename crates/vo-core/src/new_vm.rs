@@ -297,6 +297,7 @@ impl NewVm {
                     capacity: 0,
                     format: self.image_format().into(),
                     source: Some(source.clone()),
+                    pool_dir: Some(s.dir.clone()),
                 })
                 .collect();
         }
@@ -307,6 +308,7 @@ impl NewVm {
                 capacity: self.disk_gib * GIB,
                 format: self.image_format().into(),
                 source: None,
+                pool_dir: Some(s.dir.clone()),
             }],
             _ => Vec::new(),
         }

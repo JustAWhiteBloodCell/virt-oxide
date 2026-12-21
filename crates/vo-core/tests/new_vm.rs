@@ -108,6 +108,7 @@ fn the_disk_is_created_in_the_pool() {
             capacity: 64 * 1024 * 1024 * 1024,
             format: "qcow2".into(),
             source: None,
+            pool_dir: Some("/var/lib/libvirt/images".into()),
         }]
     );
     let mut diskless = win11();
@@ -275,6 +276,7 @@ fn bhyve_linux_definition() {
             capacity: 20 * 1024 * 1024 * 1024,
             format: "raw".into(),
             source: None,
+            pool_dir: Some("/vm-images/vms".into()),
         }]
     );
     let disks = dom.disks();

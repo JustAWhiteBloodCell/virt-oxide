@@ -780,6 +780,31 @@ impl Hypervisor for LibvirtHypervisor {
         vol.path().map_err(lv)
     }
 
+    fn ensure_dir_pool(&mut self, name: &str, dir: &str) -> Result<()> {
+        let pool = match self.conn.lookup_storage_pool_by_name(name) {
+            Ok(p) => p,
+            Err(_) => {
+                let xml = format!(
+                    "<pool type='dir'><name>{}</name><target><path>{}</path></target></pool>",
+                    xml_escape(name),
+                    xml_escape(dir)
+                );
+                let p = self.conn.define_storage_pool_xml(&xml, 0).map_err(lv)?;
+                // Makes the directory if it isn't there.
+                p.build(0).map_err(lv)?;
+                p
+            }
+        };
+        if !pool.is_active().map_err(lv)? {
+            pool.create(0).map_err(lv)?;
+        }
+        // A pool virt-oxide relies on comes back after the host restarts.
+        if !pool.autostart().unwrap_or(true) {
+            pool.set_autostart(true).map_err(lv)?;
+        }
+        Ok(())
+    }
+
     fn volumes(&self, pool: &str) -> Result<Vec<VolumeInfo>> {
         let p = self.conn.lookup_storage_pool_by_name(pool).map_err(lv)?;
         // Pick up files copied in by hand; the test driver can't refresh.

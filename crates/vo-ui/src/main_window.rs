@@ -1538,7 +1538,23 @@ impl MainWindow {
             .or_else(|| hosts.iter().position(|h| h.local))
             .unwrap_or(0);
         let db = self.os_db.clone();
-        let wizard = cx.new(|cx| NewVmWizard::new(db, hosts, start, cx));
+        // Hosts whose storage hasn't been listed yet: asked now, and the
+        // wizard is told when it comes (it said "no storage pool" before).
+        let loading: Vec<usize> = hosts
+            .iter()
+            .map(|h| h.index)
+            .filter(|&i| self.resources[i].is_none())
+            .collect();
+        let wizard = cx.new(|cx| {
+            let mut w = NewVmWizard::new(db, hosts, start, cx);
+            for &i in &loading {
+                w.mark_loading(i);
+            }
+            w
+        });
+        for i in loading {
+            self.send(i, HostCommand::FetchResources);
+        }
         let sub = cx.subscribe(&wizard, |this, _, ev: &WizardEvent, cx| {
             if let WizardEvent::Browse { host, kind } = ev {
                 this.open_browser(*host, *kind, BrowseFor::Wizard, cx);
@@ -1770,6 +1786,7 @@ impl MainWindow {
                             capacity: 0,
                             format: vo_model::image_format(&src).into(),
                             source: Some(src.clone()),
+                            pool_dir: None,
                         });
                     }
                     moves.push((src, dest));
@@ -2456,7 +2473,13 @@ impl MainWindow {
                 self.send(host, HostCommand::FetchResources);
             }
             HostEvent::Caps(caps) => self.caps[host] = caps,
-            HostEvent::Resources(r) => self.resources[host] = Some(r),
+            HostEvent::Resources(r) => {
+                if let Some((w, _)) = &self.wizard {
+                    let r = r.clone();
+                    w.update(cx, |w, cx| w.set_resources(host, r, cx));
+                }
+                self.resources[host] = Some(r);
+            }
             HostEvent::Screenshot { name, image } => match image {
                 Some(t) => {
                     self.screens

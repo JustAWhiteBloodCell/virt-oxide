@@ -749,6 +749,15 @@ pub trait Hypervisor: Send {
     }
     /// The volumes in `pool`, sorted by name, after re-reading the pool so
     /// files made outside libvirt show up.
+    /// Makes `name` a running directory pool: starts it if it's defined
+    /// but inactive, or defines and builds it at `dir` if it's missing.
+    /// Either way it starts with the host from then on.
+    fn ensure_dir_pool(&mut self, name: &str, _dir: &str) -> Result<()> {
+        Err(HypervisorError::Libvirt(format!(
+            "this host can't set up the storage pool {name}"
+        )))
+    }
+
     fn volumes(&self, _pool: &str) -> Result<Vec<VolumeInfo>> {
         Err(unsupported("list storage volumes"))
     }
@@ -915,6 +924,14 @@ impl FakeHypervisor {
             allocation: 0,
             kind: "dir".into(),
         });
+        self
+    }
+
+    /// Builder for fixtures: a directory pool that's defined but not
+    /// started.
+    pub fn with_inactive_pool(mut self, name: &str, path: &str) -> Self {
+        self = self.with_pool(name, path, 0);
+        self.pools.last_mut().expect("just added").active = false;
         self
     }
 
@@ -1562,6 +1579,22 @@ impl Hypervisor for FakeHypervisor {
 
     fn storage_pools(&self) -> Result<Vec<PoolInfo>> {
         Ok(self.pools.clone())
+    }
+
+    fn ensure_dir_pool(&mut self, name: &str, dir: &str) -> Result<()> {
+        match self.pools.iter_mut().find(|p| p.name == name) {
+            Some(p) => p.active = true,
+            None => self.pools.push(PoolInfo {
+                name: name.to_owned(),
+                active: true,
+                path: Some(dir.to_owned()),
+                available: 1 << 40,
+                capacity: 1 << 40,
+                allocation: 0,
+                kind: "dir".into(),
+            }),
+        }
+        Ok(())
     }
 
     fn create_volume(

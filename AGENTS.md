@@ -102,6 +102,7 @@ each new one.
 | Home buttons ran off the window | `home_buttons_stay_inside_the_window` |
 | Wanted Windows and macOS builds | CI `macos` and `windows` jobs (build, `--version`, portable crates' tests), `a_socket_pair_carries_bytes_both_ways` |
 | MINIX fork (xorriso's `ISOIMAGE` label) detected as ALT 8.2 | `a_disc_nobody_named_is_not_guessed`, `a_named_disc_with_a_default_label_goes_by_its_name` |
+| Wizard said "no storage pool, use virsh" though `default` existed | `storage_that_arrives_after_the_wizard_opens_is_offered`, `an_inactive_default_pool_is_started_for_the_disk`, `a_host_without_pools_gets_a_default_one`, real stack `libvirt_starts_and_makes_the_pool_a_new_disk_goes_in` |
 
 ## Checks
 

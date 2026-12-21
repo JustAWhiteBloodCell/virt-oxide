@@ -24,6 +24,10 @@ use crate::widgets::{button, checkbox, mono, primary_button, radio};
 
 const LABEL_W: f32 = 150.;
 
+/// libvirt's usual pool, made on a host that has none.
+pub const DEFAULT_POOL: &str = "default";
+pub const DEFAULT_POOL_DIR: &str = "/var/lib/libvirt/images";
+
 /// A host the new VM can go on, with what the wizard needs to know of it.
 #[derive(Debug, Clone)]
 pub struct WizardHost {
@@ -102,6 +106,9 @@ pub struct NewVmWizard {
     theme: Theme,
     db: Arc<OsDb>,
     hosts: Vec<WizardHost>,
+    /// Hosts (by library index) whose networks and storage haven't been
+    /// listed yet.
+    loading: std::collections::HashSet<usize>,
     host: usize,
     step: WizardStep,
     source: InstallSource,
@@ -176,6 +183,7 @@ impl NewVmWizard {
             theme: Theme::dark(),
             db,
             hosts,
+            loading: Default::default(),
             host,
             step: WizardStep::Install,
             source: InstallSource::Iso,
@@ -290,13 +298,18 @@ impl NewVmWizard {
         self.vm = vm;
     }
 
-    /// Active pools with a directory, `default` first.
+    /// Pools with a directory, `default` first: one that's stopped is
+    /// started for the disk. A host with none gets libvirt's usual
+    /// `default`, made when the VM is.
     fn pools(&self) -> Vec<StorageChoice> {
-        let mut pools: Vec<StorageChoice> = self.hosts[self.host]
+        let host = &self.hosts[self.host];
+        if self.loading.contains(&host.index) {
+            return Vec::new();
+        }
+        let mut pools: Vec<StorageChoice> = host
             .resources
             .pools
             .iter()
-            .filter(|p| p.active)
             .filter_map(|p| {
                 Some(StorageChoice {
                     pool: p.name.clone(),
@@ -305,7 +318,45 @@ impl NewVmWizard {
             })
             .collect();
         pools.sort_by_key(|p| p.pool != "default");
+        if pools.is_empty() {
+            pools.push(StorageChoice {
+                pool: DEFAULT_POOL.into(),
+                dir: DEFAULT_POOL_DIR.into(),
+            });
+        }
         pools
+    }
+
+    /// Whether `pool` has yet to be made on the host.
+    fn pool_is_new(&self, pool: &str) -> bool {
+        !self.hosts[self.host]
+            .resources
+            .pools
+            .iter()
+            .any(|p| p.name == pool)
+    }
+
+    /// Host `index`'s networks and storage haven't been listed yet: the
+    /// wizard says so instead of finding none.
+    pub fn mark_loading(&mut self, index: usize) {
+        self.loading.insert(index);
+        self.rebuild();
+    }
+
+    /// Host `index`'s networks and storage, as they come in.
+    pub fn set_resources(
+        &mut self,
+        index: usize,
+        resources: HostResources,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(h) = self.hosts.iter_mut().find(|h| h.index == index) else {
+            return;
+        };
+        h.resources = resources;
+        self.loading.remove(&index);
+        self.rebuild();
+        cx.notify();
     }
 
     /// Sets the installer ISO and detects its OS. Updates the text field
@@ -1133,8 +1184,9 @@ impl NewVmWizard {
                 .into_any_element()
         } else if pools.is_empty() {
             div()
-                .text_color(t.warn_text)
-                .child("This host has no active storage pool with a directory. Add one with virsh pool-define-as, or set the disk size to 0 on the next step.")
+                .debug_selector(|| "pool-loading".into())
+                .text_color(t.text_muted)
+                .child("Reading this host's storage…")
                 .into_any_element()
         } else {
             div()
@@ -1164,6 +1216,22 @@ impl NewVmWizard {
                         .child(self.label("Disk image"))
                         .child(mono(path).text_color(t.text_body))
                 }))
+                .children(
+                    current_pool
+                        .as_deref()
+                        .filter(|p| self.pool_is_new(p))
+                        .zip(self.vm.storage.as_ref())
+                        .map(|(p, s)| {
+                            div()
+                                .debug_selector(|| "pool-will-create".into())
+                                .text_size(text_xs())
+                                .text_color(t.text_muted)
+                                .child(format!(
+                                    "This host has no storage pool yet, so virt-oxide will set up \"{p}\" in {} when it creates the VM.",
+                                    s.dir
+                                ))
+                        }),
+                )
                 .into_any_element()
         };
         div()

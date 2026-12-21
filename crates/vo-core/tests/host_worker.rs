@@ -586,6 +586,7 @@ fn define_creates_new_volumes_first() {
         capacity: 40 << 30,
         format: "qcow2".into(),
         source: None,
+        pool_dir: None,
     };
     w.send(HostCommand::Define {
         xml: ARCH_BIOS.into(),
@@ -702,6 +703,9 @@ impl Hypervisor for Proxy {
     }
     fn create_volume(&mut self, p: &str, n: &str, c: u64, f: &str) -> vo_libvirt::Result<String> {
         self.0.lock().unwrap().create_volume(p, n, c, f)
+    }
+    fn ensure_dir_pool(&mut self, n: &str, d: &str) -> vo_libvirt::Result<()> {
+        self.0.lock().unwrap().ensure_dir_pool(n, d)
     }
     fn import_volume(&mut self, p: &str, n: &str, s: &str, f: &str) -> vo_libvirt::Result<String> {
         self.0.lock().unwrap().import_volume(p, n, s, f)
@@ -1485,5 +1489,54 @@ fn finishing_an_install_ejects_the_installer_once() {
     assert!(
         rx.recv_timeout(std::time::Duration::from_millis(100))
             .is_err()
+    );
+}
+
+#[test]
+fn a_new_disk_starts_or_makes_its_pool_first() {
+    let fake = FakeHypervisor::new("qemu:///system")
+        .with_domain(ARCH_BIOS, PowerState::ShutOff)
+        .with_inactive_pool("default", "/var/lib/libvirt/images");
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(fake));
+    let probe = shared.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let w = HostWorker::spawn(
+        move || Ok(Box::new(Proxy(shared.clone())) as Box<dyn Hypervisor>),
+        None,
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    next(&rx);
+    next(&rx);
+    let vol = |pool: &str, dir: &str| vo_core::host::NewVolume {
+        pool: pool.into(),
+        name: "arch-gpu-1.qcow2".into(),
+        capacity: 40 << 30,
+        format: "qcow2".into(),
+        source: None,
+        pool_dir: Some(dir.into()),
+    };
+    // Defined but stopped: started.
+    w.send(HostCommand::Define {
+        xml: ARCH_BIOS.into(),
+        snapshot_first: None,
+        volumes: vec![vol("default", "/var/lib/libvirt/images")],
+    });
+    assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    let pools = probe.lock().unwrap().storage_pools().unwrap();
+    assert!(pools.iter().any(|p| p.name == "default" && p.active));
+    // Missing: made where the wizard said.
+    w.send(HostCommand::Define {
+        xml: ARCH_BIOS.into(),
+        snapshot_first: None,
+        volumes: vec![vol("vms", "/srv/vms")],
+    });
+    assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    let pools = probe.lock().unwrap().storage_pools().unwrap();
+    assert!(
+        pools
+            .iter()
+            .any(|p| p.name == "vms" && p.active && p.path.as_deref() == Some("/srv/vms"))
     );
 }
