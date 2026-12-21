@@ -765,6 +765,12 @@ impl NetworkEditor {
             })
             .map(|n| n.name.as_str())
             .collect();
+        // Only when the host's interfaces are known: an empty list may just
+        // mean they couldn't be read.
+        let missing = bridges
+            && !current.is_empty()
+            && !self.nics.is_empty()
+            && self.nics.iter().all(|n| n.name != current);
         if !current.is_empty() && !names.contains(&current) {
             names.push(current);
         }
@@ -811,7 +817,20 @@ impl NetworkEditor {
                             .child(empty),
                     )
                 })
-                .children(chips),
+                .children(chips)
+                .when(missing, |d| {
+                    d.child(
+                        div()
+                            .id("net-missing-bridge")
+                            .debug_selector(|| "net-missing-bridge".into())
+                            .w_full()
+                            .text_size(text_xs())
+                            .text_color(t.warn_text)
+                            .child(format!(
+                                "This host has no bridge named {current}. VMs on this network won't start until it does."
+                            )),
+                    )
+                }),
         )
     }
 

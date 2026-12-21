@@ -370,3 +370,24 @@ fn bhyve_hosts_offer_no_macvtap(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("net-mode-macvtap").is_none());
     assert!(cx.debug_bounds("net-mode-bridged").is_some());
 }
+
+/// A bridged network whose bridge the host doesn't have says so: its VMs
+/// won't start until the bridge exists.
+#[gpui::test]
+fn a_missing_host_bridge_is_pointed_out(cx: &mut TestAppContext) {
+    let (view, cx, _) = editor(cx);
+    click(cx, "net-row-lan");
+    assert!(
+        cx.debug_bounds("net-missing-bridge").is_none(),
+        "br0 is there"
+    );
+    let nics: Vec<_> = fixtures::demo_nics()
+        .into_iter()
+        .filter(|n| n.name != "br0")
+        .collect();
+    view.update(cx, |e, cx| {
+        e.set_networks(fixtures::demo_networks(), nics, cx)
+    });
+    click(cx, "net-row-lan");
+    assert!(cx.debug_bounds("net-missing-bridge").is_some());
+}
