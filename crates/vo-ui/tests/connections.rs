@@ -268,3 +268,50 @@ fn home_buttons_stay_inside_the_window(cx: &mut TestAppContext) {
         b.right()
     );
 }
+
+/// Points at host `hi`'s row and checks that its controls don't sit on
+/// its status ("not connected", "local", ...): the status makes way.
+fn controls_clear_the_status(cx: &mut VisualTestContext, hi: usize, controls: &[&str]) {
+    cx.run_until_parked();
+    let row = cx
+        .debug_bounds(Box::leak(format!("library-host-{hi}").into_boxed_str()))
+        .expect("the host row is drawn");
+    cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    let tag = cx.debug_bounds(Box::leak(format!("library-host-tag-{hi}").into_boxed_str()));
+    for id in controls {
+        let c = cx
+            .debug_bounds(Box::leak(id.to_string().into_boxed_str()))
+            .unwrap_or_else(|| panic!("{id} shows under the pointer"));
+        assert!(
+            c.right() <= row.right() && c.left() >= row.left(),
+            "{id} {c:?} inside {row:?}"
+        );
+        if let Some(tag) = tag {
+            assert!(
+                !c.intersects(&tag),
+                "host {hi}: {id} {c:?} is drawn over its status {tag:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_hosts_controls_never_sit_on_its_status(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx, "overlap");
+    // "not connected", with Move up, Connect and Remove.
+    controls_clear_the_status(cx, 1, &["host-up-1", "host-connect-1", "host-remove-1"]);
+    // Off the row, the status is back.
+    cx.simulate_mouse_move(gpui::point(px(900.), px(700.)), None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(tag(cx, 1), "the status shows when the pointer leaves");
+    // Connected: "local", with Move down, Disconnect and Remove.
+    controls_clear_the_status(
+        cx,
+        0,
+        &["host-down-0", "host-disconnect-0", "host-remove-0"],
+    );
+    click_host_control(cx, 1, "host-connect-1");
+    wait(&view, cx, 1, HostStatus::Connected);
+    controls_clear_the_status(cx, 1, &["host-up-1", "host-disconnect-1", "host-remove-1"]);
+}

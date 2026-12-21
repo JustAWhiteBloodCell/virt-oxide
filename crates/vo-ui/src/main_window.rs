@@ -3820,16 +3820,23 @@ impl MainWindow {
                             .truncate()
                             .child(host.label.clone()),
                     )
-                    .child(self.host_controls(hi, pos > 0, pos < last, cx))
                     .child(
                         div()
-                            .debug_selector(move || format!("library-host-tag-{hi}"))
                             .flex_none()
                             .text_size(text_xs())
                             .font_weight(FontWeight::NORMAL)
                             .text_color(t.text_muted)
-                            .child(tag),
-                    ),
+                            // The controls take its place under the pointer
+                            // (the text inside goes undrawn, so has no bounds).
+                            .group_hover(format!("library-host-{hi}"), |s| s.invisible())
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("library-host-tag-{hi}"))
+                                    .child(tag),
+                            ),
+                    )
+                    // Last, so they're drawn over the row's name.
+                    .child(self.host_controls(hi, pos > 0, pos < last, cx)),
             );
             if collapsed {
                 continue;

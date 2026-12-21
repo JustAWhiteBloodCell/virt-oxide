@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{Modifiers, TestAppContext, px, size};
+use gpui::{AppContext, Modifiers, TestAppContext, px, size};
 use vo_core::host::HostCommand;
 use vo_snap::{SnapContext, assert_snapshot};
 use vo_ui::main_window::HostLink;
@@ -142,4 +142,34 @@ fn tabs_switch_and_close_by_clicking(cx: &mut TestAppContext) {
         assert_eq!(w.tab_titles(), vec!["Home"]);
         assert_eq!(w.active_tab_title(), "Home");
     });
+}
+
+/// The pointer on a remote host that isn't connected ("nas"): its
+/// controls take the place of "not connected" instead of sitting on it.
+#[test]
+fn library_host_controls_under_the_pointer() {
+    let mut s = snap();
+    let over = gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+        position: gpui::point(px(130.), px(545.)),
+        pressed_button: None,
+        modifiers: Modifiers::none(),
+    });
+    let image = s.render_after(
+        size(px(1280.), px(800.)),
+        |_, cx| {
+            cx.new(|cx| {
+                let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+                w.add_saved_host(
+                    &vo_core::connection::SavedHost {
+                        uri: "qemu+ssh://will@nas/system".into(),
+                        autoconnect: false,
+                    },
+                    cx,
+                );
+                w
+            })
+        },
+        vec![over],
+    );
+    assert_snapshot!("library_host_controls_hovered", image);
 }
