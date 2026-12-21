@@ -68,9 +68,17 @@ fn the_directories_in_the_way_are_listed_outermost_first() {
         uid: 64_999,
         gids: vec![64_999],
     };
-    assert_eq!(blocked_dirs(&iso, &nobody), std::slice::from_ref(&home));
+    // Only what's under the test's own folder: macOS keeps the temp dir
+    // itself in a 0700 per-user folder, which is in the way too.
+    let ours = |dirs: Vec<std::path::PathBuf>| -> Vec<std::path::PathBuf> {
+        dirs.into_iter().filter(|d| d.starts_with(&root)).collect()
+    };
+    assert_eq!(
+        ours(blocked_dirs(&iso, &nobody)),
+        std::slice::from_ref(&home)
+    );
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o711)).unwrap();
-    assert!(blocked_dirs(&iso, &nobody).is_empty());
+    assert!(ours(blocked_dirs(&iso, &nobody)).is_empty());
     std::fs::remove_dir_all(&root).ok();
 }
 

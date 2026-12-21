@@ -1,0 +1,2 @@
+# Fixtures and tests match on "\n"; keep LF on Windows checkouts too.
+* text=auto eol=lf
