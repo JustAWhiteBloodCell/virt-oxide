@@ -85,6 +85,8 @@ pub struct NetworkEditor {
     nics: Vec<HostNic>,
     /// The host's hypervisor: bhyve hosts have no macvtap.
     driver: Driver,
+    /// What the host says is wrong with its networking, such as pf.
+    notes: Vec<String>,
     selected: Option<usize>,
     loaded: bool,
     busy: bool,
@@ -144,6 +146,7 @@ impl NetworkEditor {
             removed_running: Vec::new(),
             nics: Vec::new(),
             driver: Driver::Qemu,
+            notes: Vec::new(),
             selected: None,
             loaded: false,
             busy: false,
@@ -163,6 +166,12 @@ impl NetworkEditor {
     /// The host's hypervisor, which decides the modes on offer.
     pub fn set_driver(&mut self, driver: Driver, cx: &mut Context<Self>) {
         self.driver = driver;
+        cx.notify();
+    }
+
+    /// What the host says is wrong with its networking.
+    pub fn set_notes(&mut self, notes: Vec<String>, cx: &mut Context<Self>) {
+        self.notes = notes;
         cx.notify();
     }
 
@@ -1263,6 +1272,22 @@ impl Render for NetworkEditor {
                                     })),
                             ),
                     )
+                    .children(self.notes.iter().enumerate().map(|(i, note)| {
+                        let id = format!("net-host-note-{i}");
+                        let sel = id.clone();
+                        div()
+                            .id(SharedString::from(id))
+                            .debug_selector(move || sel.clone())
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .bg(t.warn_bg)
+                            .border_color(t.warn_border)
+                            .text_color(t.warn_text)
+                            .text_size(text_xs())
+                            .child(note.clone())
+                    }))
                     .child(div().h(px(1.)).bg(t.border))
                     .child(self.details(cx)),
             )

@@ -67,3 +67,60 @@ fn commands_run_over_libvirts_ssh() {
         ]
     );
 }
+
+/// libvirt's NAT on FreeBSD is pf rules in `libvirt/<network>` anchors,
+/// which do nothing unless pf is on and pf.conf includes them.
+#[test]
+fn pf_must_be_on_with_libvirts_anchors() {
+    use vo_libvirt::freebsd::{PfIssue, pf_issue};
+    let good = "nat-anchor \"libvirt/*\"\nanchor \"libvirt/*\"\npass all\n";
+    let out = |status: &str, rc: &str, conf: &str| format!("{status}\n@@\n{rc}\n@@\n{conf}");
+    // Root can ask pf itself.
+    assert_eq!(
+        pf_issue(&out(
+            "Status: Enabled for 0 days 00:01:02  Debug: Urgent",
+            "YES",
+            good
+        )),
+        None
+    );
+    assert_eq!(
+        pf_issue(&out(
+            "Status: Disabled for 1 days 04:48:15  Debug: Urgent",
+            "YES",
+            good
+        )),
+        Some(PfIssue::Off)
+    );
+    // Others go by rc.conf.
+    assert_eq!(pf_issue(&out("", "YES", good)), None);
+    assert_eq!(pf_issue(&out("", "NO", good)), Some(PfIssue::Off));
+    assert_eq!(pf_issue(&out("", "", "")), Some(PfIssue::Off));
+    // On, but nothing points at libvirt's anchors.
+    assert_eq!(
+        pf_issue(&out("", "YES", "pass all\n")),
+        Some(PfIssue::NoAnchors)
+    );
+    assert_eq!(
+        pf_issue(&out("", "YES", "# nat-anchor \"libvirt/*\"\npass all\n")),
+        Some(PfIssue::NoAnchors),
+        "commented out"
+    );
+    // libvirt's docs write libvirt\*, which pf takes as one literal name.
+    assert_eq!(
+        pf_issue(&out(
+            "",
+            "YES",
+            "nat-anchor \"libvirt\\*\"\nanchor \"libvirt\\*\"\n"
+        )),
+        Some(PfIssue::NoAnchors)
+    );
+    // Couldn't run the check at all: say nothing.
+    assert_eq!(pf_issue(""), None);
+    assert!(PfIssue::Off.to_string().contains("pf_enable=YES"));
+    assert!(
+        PfIssue::NoAnchors
+            .to_string()
+            .contains("nat-anchor \"libvirt/*\"")
+    );
+}

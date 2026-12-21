@@ -258,6 +258,7 @@ fn home_opens_the_editor_and_ok_goes_through_the_host(cx: &mut TestAppContext) {
             HostEvent::Networks {
                 list: fixtures::demo_networks(),
                 nics: fixtures::demo_nics(),
+                notes: Vec::new(),
             },
             cx,
         )
@@ -283,6 +284,7 @@ fn home_opens_the_editor_and_ok_goes_through_the_host(cx: &mut TestAppContext) {
             HostEvent::Networks {
                 list: left,
                 nics: fixtures::demo_nics(),
+                notes: Vec::new(),
             },
             cx,
         )
@@ -308,6 +310,7 @@ fn a_failed_save_keeps_the_editor_open_with_the_error(cx: &mut TestAppContext) {
                 HostEvent::Networks {
                     list: fixtures::demo_networks(),
                     nics: fixtures::demo_nics(),
+                    notes: Vec::new(),
                 },
                 cx,
             )
@@ -390,4 +393,24 @@ fn a_missing_host_bridge_is_pointed_out(cx: &mut TestAppContext) {
     });
     click(cx, "net-row-lan");
     assert!(cx.debug_bounds("net-missing-bridge").is_some());
+}
+
+/// What the host says about its networks (pf on FreeBSD) shows above the
+/// details until it's fixed.
+#[gpui::test]
+fn host_notes_show_in_the_editor(cx: &mut TestAppContext) {
+    let (view, cx, _) = editor(cx);
+    assert!(cx.debug_bounds("net-host-note-0").is_none());
+    view.update(cx, |e, cx| e.set_notes(vec!["pf is off".into()], cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("net-host-note-0").is_some());
+}
+
+#[gpui::test]
+fn host_notes_arrive_with_the_networks(cx: &mut TestAppContext) {
+    let (view, cx, _) = editor(cx);
+    view.update(cx, |e, cx| e.set_notes(vec!["pf is off".into()], cx));
+    view.update(cx, |e, cx| e.set_notes(Vec::new(), cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("net-host-note-0").is_none());
 }

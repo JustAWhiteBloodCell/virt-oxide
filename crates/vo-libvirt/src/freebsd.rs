@@ -79,3 +79,43 @@ pub fn run_on_host(uri: &str, command: &str) -> io::Result<String> {
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
+
+/// Asks pf for its state (only root may), then rc.conf, then pf.conf, for
+/// [`pf_issue`]. In `sh`, since the login shell may be csh.
+pub const PF_CHECK: &str = "sh -c 'pfctl -s info 2>/dev/null | head -1; echo @@; \
+sysrc -n pf_enable 2>/dev/null; echo @@; cat /etc/pf.conf 2>/dev/null'";
+
+/// Why libvirt's NAT networks can't reach out on a FreeBSD host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PfIssue {
+    #[error(
+        "NAT networks on this host can't reach the internet: pf is off, and libvirt's NAT is pf rules. As root, put nat-anchor \"libvirt/*\" and anchor \"libvirt/*\" in /etc/pf.conf (with pass all if it has no other rules), then run sysrc pf_enable=YES and service pf start."
+    )]
+    Off,
+    #[error(
+        "NAT networks on this host can't reach the internet: /etc/pf.conf doesn't load libvirt's rules. As root, add nat-anchor \"libvirt/*\" and anchor \"libvirt/*\" to it, then run service pf reload."
+    )]
+    NoAnchors,
+}
+
+/// What's wrong with pf for libvirt, from [`PF_CHECK`]'s output. `None`
+/// when it's fine or the check didn't run.
+pub fn pf_issue(output: &str) -> Option<PfIssue> {
+    let mut parts = output.split("@@");
+    let (status, rc, conf) = (parts.next()?, parts.next()?, parts.next()?);
+    let on = match status.trim() {
+        s if s.starts_with("Status: Enabled") => true,
+        s if s.starts_with("Status: Disabled") => false,
+        _ => rc.trim().eq_ignore_ascii_case("YES"),
+    };
+    if !on {
+        return Some(PfIssue::Off);
+    }
+    let includes = |kw: &str| {
+        conf.lines().any(|l| {
+            let mut w = l.split_whitespace();
+            w.next() == Some(kw) && w.next().is_some_and(|a| a.trim_matches('"') == "libvirt/*")
+        })
+    };
+    (!(includes("nat-anchor") && includes("anchor"))).then_some(PfIssue::NoAnchors)
+}

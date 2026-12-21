@@ -706,6 +706,11 @@ pub trait Hypervisor: Send {
     fn host_nics(&self) -> Result<Vec<HostNic>> {
         Ok(Vec::new())
     }
+    /// What's wrong with the host's networking that libvirt won't say,
+    /// as sentences for the user: pf on FreeBSD.
+    fn network_notes(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// The host's PCI devices with IOMMU groups and render nodes.
     fn host_pci_devices(&self) -> Result<Vec<PciDevice>> {
         Ok(Vec::new())

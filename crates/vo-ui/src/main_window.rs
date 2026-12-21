@@ -2532,11 +2532,14 @@ impl MainWindow {
                     m.update(cx, |m, cx| m.set_storage(view, cx));
                 }
             }
-            HostEvent::Networks { list, nics } => {
+            HostEvent::Networks { list, nics, notes } => {
                 if let Some((h, e, _)) = &self.networks
                     && *h == host
                 {
-                    e.update(cx, |e, cx| e.set_networks(list, nics, cx));
+                    e.update(cx, |e, cx| {
+                        e.set_notes(notes, cx);
+                        e.set_networks(list, nics, cx)
+                    });
                 }
             }
             HostEvent::XmlHistory {

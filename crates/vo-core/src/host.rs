@@ -331,6 +331,8 @@ pub enum HostEvent {
     Networks {
         list: Vec<vo_libvirt::NetworkDef>,
         nics: Vec<vo_libvirt::HostNic>,
+        /// What's wrong with the host's networking, for the user to fix.
+        notes: Vec<String>,
     },
     /// The VM's display, ready for [`crate::console::Console::start`].
     Console {
@@ -865,7 +867,8 @@ where
             .map(|n| hv.network(&n.name))
             .collect::<Result<Vec<_>>>()?;
         let nics = hv.host_nics().unwrap_or_default();
-        (self.emit)(HostEvent::Networks { list, nics });
+        let notes = hv.network_notes();
+        (self.emit)(HostEvent::Networks { list, nics, notes });
         Ok(())
     }
 

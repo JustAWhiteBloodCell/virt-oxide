@@ -673,6 +673,17 @@ impl Hypervisor for LibvirtHypervisor {
         Ok(crate::parse_usb_devices(&xmls))
     }
 
+    fn network_notes(&self) -> Vec<String> {
+        if !self.uri.starts_with("bhyve") {
+            return Vec::new();
+        }
+        crate::freebsd::run_on_host(&self.uri, crate::freebsd::PF_CHECK)
+            .ok()
+            .and_then(|out| crate::freebsd::pf_issue(&out))
+            .map(|i| vec![i.to_string()])
+            .unwrap_or_default()
+    }
+
     fn host_nics(&self) -> Result<Vec<HostNic>> {
         // bhyve has no node devices: ask the host's ifconfig.
         if self.uri.starts_with("bhyve") {

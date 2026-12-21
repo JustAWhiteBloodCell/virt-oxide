@@ -861,7 +861,7 @@ fn network_commands_answer_with_the_networks() {
     next(&rx);
     next(&rx);
     w.send(HostCommand::FetchNetworks);
-    let HostEvent::Networks { list, nics } = next(&rx) else {
+    let HostEvent::Networks { list, nics, .. } = next(&rx) else {
         panic!("expected networks")
     };
     assert_eq!(list.len(), 1);
