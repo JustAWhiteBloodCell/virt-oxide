@@ -309,17 +309,7 @@ impl Domain {
         };
         fs.attributes.insert("accessmode".into(), accessmode.into());
         if driver == FolderDriver::Virtiofs {
-            let mb = child_or_insert_before(&mut self.root, "memoryBacking", "devices");
-            if mb.get_child("source").is_none() {
-                let mut s = Element::new("source");
-                s.attributes.insert("type".into(), "memfd".into());
-                mb.children.push(XMLNode::Element(s));
-            }
-            if mb.get_child("access").is_none() {
-                let mut a = Element::new("access");
-                a.attributes.insert("mode".into(), "shared".into());
-                mb.children.push(XMLNode::Element(a));
-            }
+            self.set_shared_memory(true);
             let mut d = Element::new("driver");
             d.attributes.insert("type".into(), "virtiofs".into());
             fs.children.push(XMLNode::Element(d));
@@ -407,25 +397,93 @@ impl Domain {
             .iter()
             .any(|f| f.driver == FolderDriver::Virtiofs);
         if !virtiofs && self.display3d().accel != Accel::Venus {
+            self.drop_our_shared_memory();
+        }
+    }
+
+    /// The guest's memory is shared, so virtiofsd (or Venus) can reach
+    /// it: `<memoryBacking><access mode='shared'/>`, or every NUMA cell
+    /// sharing its memory.
+    pub fn shared_memory(&self) -> bool {
+        let backing = self
+            .root
+            .get_child("memoryBacking")
+            .and_then(|mb| mb.get_child("access"))
+            .is_some_and(|a| attr(a, "mode") == Some("shared"));
+        let cells: Vec<&Element> = self
+            .root
+            .get_child("cpu")
+            .and_then(|c| c.get_child("numa"))
+            .map(|n| children(n, "cell").collect())
+            .unwrap_or_default();
+        let numa =
+            !cells.is_empty() && cells.iter().all(|c| attr(c, "memAccess") == Some("shared"));
+        backing || numa
+    }
+
+    /// Something in the VM can't work without shared memory: a virtiofs
+    /// folder or Venus.
+    pub fn needs_shared_memory(&self) -> bool {
+        self.shared_folders()
+            .iter()
+            .any(|f| f.driver == FolderDriver::Virtiofs)
+            || self.display3d().accel == Accel::Venus
+    }
+
+    /// Shares the guest's memory (backed by memfd unless something else
+    /// already backs it, such as hugepages or a file), or stops sharing it.
+    pub fn set_shared_memory(&mut self, on: bool) {
+        if !on {
             if let Some(mb) = self.root.get_mut_child("memoryBacking") {
+                remove_children(mb, "access");
                 let memfd = mb
                     .get_child("source")
                     .is_some_and(|s| attr(s, "type") == Some("memfd"));
-                let shared = mb
-                    .get_child("access")
-                    .is_some_and(|a| attr(a, "mode") == Some("shared"));
-                if memfd && shared {
+                if memfd {
                     remove_children(mb, "source");
-                    remove_children(mb, "access");
                 }
             }
-            if self
-                .root
-                .get_child("memoryBacking")
-                .is_some_and(|mb| mb.children.iter().all(|n| n.as_element().is_none()))
-            {
-                remove_children(&mut self.root, "memoryBacking");
+            self.drop_empty_memory_backing();
+            return;
+        }
+        let mb = child_or_insert_before(&mut self.root, "memoryBacking", "devices");
+        if mb.get_child("source").is_none() && mb.get_child("hugepages").is_none() {
+            let mut s = Element::new("source");
+            s.attributes.insert("type".into(), "memfd".into());
+            mb.children.push(XMLNode::Element(s));
+        }
+        // Over a private one, too: shared is what's asked for.
+        remove_children(mb, "access");
+        let mut a = Element::new("access");
+        a.attributes.insert("mode".into(), "shared".into());
+        mb.children.push(XMLNode::Element(a));
+    }
+
+    /// Takes away the memfd shared memory virt-oxide adds, leaving memory
+    /// backed any other way as it was.
+    fn drop_our_shared_memory(&mut self) {
+        if let Some(mb) = self.root.get_mut_child("memoryBacking") {
+            let memfd = mb
+                .get_child("source")
+                .is_some_and(|s| attr(s, "type") == Some("memfd"));
+            let shared = mb
+                .get_child("access")
+                .is_some_and(|a| attr(a, "mode") == Some("shared"));
+            if memfd && shared {
+                remove_children(mb, "source");
+                remove_children(mb, "access");
             }
+        }
+        self.drop_empty_memory_backing();
+    }
+
+    fn drop_empty_memory_backing(&mut self) {
+        if self
+            .root
+            .get_child("memoryBacking")
+            .is_some_and(|mb| mb.children.iter().all(|n| n.as_element().is_none()))
+        {
+            remove_children(&mut self.root, "memoryBacking");
         }
     }
 
@@ -519,20 +577,8 @@ impl Domain {
                 }
             }
         }
-        if !uses_virtiofs && let Some(mb) = self.root.get_mut_child("memoryBacking") {
-            let memfd = mb
-                .get_child("source")
-                .is_some_and(|s| attr(s, "type") == Some("memfd"));
-            let shared = mb
-                .get_child("access")
-                .is_some_and(|a| attr(a, "mode") == Some("shared"));
-            if memfd && shared {
-                remove_children(mb, "source");
-                remove_children(mb, "access");
-            }
-            if mb.children.iter().all(|n| n.as_element().is_none()) {
-                remove_children(&mut self.root, "memoryBacking");
-            }
+        if !uses_virtiofs {
+            self.drop_our_shared_memory();
         }
         self.remove_venus_override();
     }

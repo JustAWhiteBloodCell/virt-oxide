@@ -474,6 +474,56 @@ fn a_shared_folder_is_renamed_from_its_row(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("folder-remove-work").is_some());
 }
 
+/// virtiofs can't start without shared memory: adding a virtiofs folder
+/// turns it on, the page says so, and the Memory page shows it ticked and
+/// held on while a folder needs it.
+#[gpui::test]
+fn a_virtiofs_folder_turns_on_shared_memory_and_says_so(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-folders");
+    assert!(cx.debug_bounds("folders-shared-memory").is_none());
+    view.update(cx, |d, cx| d.set_new_folder("/home/will/projects", cx));
+    click(cx, "folder-add");
+    assert!(saved(&view, cx).shared_memory());
+    assert!(cx.debug_bounds("folders-shared-memory").is_some());
+    click(cx, "hardware-memory");
+    assert!(view.read_with(cx, |d, _| d.shared_memory_ticked()));
+    // Held on: unticking it would stop the folder working.
+    click(cx, "memory-shared");
+    assert!(saved(&view, cx).shared_memory());
+    assert!(cx.debug_bounds("memory-shared-needed").is_some());
+}
+
+/// A VM that already has a virtiofs folder but not shared memory (made
+/// with virsh or another tool) is put right when its settings open, and
+/// told so, rather than failing at its next start.
+#[gpui::test]
+fn a_vm_whose_virtiofs_folder_lacks_shared_memory_gets_it(cx: &mut TestAppContext) {
+    let mut vm = fixtures::arch_gpu();
+    vm.add_shared_folder("/srv/media", "media", FolderDriver::Virtiofs);
+    vm.set_shared_memory(false);
+    assert!(vm.needs_shared_memory() && !vm.shared_memory());
+    cx.update(vo_ui::init_components);
+    let (view, cx) =
+        cx.add_window_view(|_, cx| SettingsDialog::new(vm, fixtures::modern_caps(), cx));
+    cx.run_until_parked();
+    assert!(saved(&view, cx).shared_memory(), "OK saves the fix");
+    click(cx, "hardware-folders");
+    assert!(cx.debug_bounds("folders-shared-memory-fixed").is_some());
+}
+
+/// Shared memory can be ticked on and off by hand when nothing needs it.
+#[gpui::test]
+fn shared_memory_is_ticked_on_the_memory_page(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-memory");
+    assert!(!view.read_with(cx, |d, _| d.shared_memory_ticked()));
+    click(cx, "memory-shared");
+    assert!(saved(&view, cx).shared_memory());
+    click(cx, "memory-shared");
+    assert_eq!(view.read_with(cx, |d, _| d.pending_xml()), None);
+}
+
 /// bhyve has no virtiofs: its folders are 9p, and virtiofs isn't offered.
 #[gpui::test]
 fn bhyve_shares_folders_over_9p(cx: &mut TestAppContext) {
@@ -530,6 +580,20 @@ fn settings_folders_renaming() {
         d
     });
     assert_snapshot!("settings_folders_renaming", image);
+}
+
+#[test]
+fn settings_memory_shared_for_folders() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx);
+        d.set_new_folder("/home/will/projects", cx);
+        d.add_new_folder(cx);
+        d.show(SettingsPage::Memory, cx);
+        d
+    });
+    assert_snapshot!("settings_memory_shared_for_folders", image);
 }
 
 #[gpui::test]

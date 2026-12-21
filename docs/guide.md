@@ -287,7 +287,9 @@ Pages:
   9p (pick which before Add). A folder is mounted by its name, which is the
   folder's own unless you type one beside the path; Rename on its row
   changes it later. virtiofs is faster; virt-oxide turns on the
-  shared memory it needs, and the host needs `virtiofsd`. 9p needs nothing
+  shared memory it needs (the Memory page's Shared memory box, held on
+  while a virtiofs folder is there; a VM made elsewhere without it is put
+  right when its Settings open), and the host needs `virtiofsd`. 9p needs nothing
   on the host, is the only kind bhyve has, and suits older or non-Linux
   guests. Each folder shows its mount command, such as
   `mount -t virtiofs <tag> /mnt/<tag>` or

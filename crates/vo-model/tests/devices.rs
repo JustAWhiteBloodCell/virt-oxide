@@ -424,6 +424,61 @@ fn a_long_folder_name_is_cut_to_a_tag_virtiofs_takes() {
 }
 
 #[test]
+fn a_virtiofs_folder_switches_private_memory_to_shared() {
+    // Memory made private elsewhere (virsh, another tool) would leave
+    // virtiofs unable to start; adding a folder makes it shared.
+    let xml = ARCH_BIOS.replace(
+        "<devices>",
+        "<memoryBacking><hugepages/><access mode='private'/></memoryBacking><devices>",
+    );
+    let mut d = Domain::parse(&xml).unwrap();
+    assert!(!d.shared_memory());
+    d.add_shared_folder("/srv/media", "media", FolderDriver::Virtiofs);
+    assert!(d.shared_memory());
+    let xml = d.to_xml();
+    assert!(xml.contains("<access mode=\"shared\" />"), "{xml}");
+    assert!(!xml.contains("private"), "{xml}");
+    // Hugepages stay; they back shared memory as well as memfd does.
+    assert!(xml.contains("<hugepages />"), "{xml}");
+}
+
+#[test]
+fn shared_memory_is_needed_by_virtiofs_and_can_be_switched() {
+    let mut d = arch();
+    assert!(!d.shared_memory());
+    assert!(!d.needs_shared_memory());
+    d.set_shared_memory(true);
+    assert!(d.shared_memory());
+    assert!(d.to_xml().contains("memfd"), "{}", d.to_xml());
+    d.set_shared_memory(false);
+    assert!(!d.shared_memory());
+    assert!(!d.to_xml().contains("memoryBacking"), "{}", d.to_xml());
+    // 9p doesn't need it; virtiofs does.
+    d.add_shared_folder("/a", "a", FolderDriver::NineP);
+    assert!(!d.needs_shared_memory());
+    d.add_shared_folder("/b", "b", FolderDriver::Virtiofs);
+    assert!(d.needs_shared_memory());
+    // A VM that has a virtiofs folder but not shared memory (made
+    // elsewhere) is told apart, so it can be put right.
+    let xml = d.to_xml().replace("<access mode=\"shared\" />", "");
+    let made_elsewhere = Domain::parse(&xml).unwrap();
+    assert!(made_elsewhere.needs_shared_memory());
+    assert!(!made_elsewhere.shared_memory());
+}
+
+#[test]
+fn numa_cells_that_share_memory_count_as_shared() {
+    let xml = ARCH_BIOS.replace(
+        "<cpu mode='host-passthrough' check='none' migratable='on'/>",
+        "<cpu mode='host-passthrough'><numa>\
+           <cell id='0' cpus='0-7' memory='16' unit='GiB' memAccess='shared'/>\
+         </numa></cpu>",
+    );
+    assert!(xml.contains("<numa>"), "the fixture has a <cpu>");
+    assert!(Domain::parse(&xml).unwrap().shared_memory());
+}
+
+#[test]
 fn a_folder_tag_comes_from_its_name() {
     assert_eq!(
         vo_model::folder_tag("/home/will/My Projects/"),

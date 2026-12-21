@@ -108,6 +108,9 @@ pub struct SettingsDialog {
     new_folder_driver: vo_model::FolderDriver,
     /// The name typed for it there; blank names it after the folder.
     new_folder_name: String,
+    /// The VM came with a virtiofs folder but not the shared memory it
+    /// needs, which was switched on when the dialog opened.
+    shared_memory_fixed: bool,
     /// The folder being renamed there (its tag) and the name typed so far.
     renaming_folder: Option<(String, String)>,
     /// Why the name typed there can't be used.
@@ -146,7 +149,7 @@ impl EventEmitter<SettingsEvent> for SettingsDialog {}
 
 impl SettingsDialog {
     pub fn new(domain: Domain, caps: FirmwareCaps, _cx: &mut Context<Self>) -> Self {
-        Self {
+        let mut this = Self {
             theme: Theme::dark(),
             plan: Ok(FirmwarePlan::default()),
             page: SettingsPage::Memory,
@@ -168,13 +171,21 @@ impl SettingsDialog {
             new_folder: String::new(),
             new_folder_driver: folder_drivers(&caps)[0],
             new_folder_name: String::new(),
+            shared_memory_fixed: false,
             renaming_folder: None,
             folder_problem: None,
             resources: HostResources::default(),
             new_volumes: Vec::new(),
             domain,
             caps,
+        };
+        // A virtiofs folder (or Venus) can't start without shared memory:
+        // a VM made elsewhere without it is put right here, and told so.
+        if this.edited.needs_shared_memory() && !this.edited.shared_memory() {
+            this.edited.set_shared_memory(true);
+            this.shared_memory_fixed = true;
         }
+        this
     }
 
     /// The host's networks and storage pools, for the pickers.
@@ -1689,7 +1700,55 @@ impl SettingsDialog {
                     .filter(|_| !wrong)
                     .map(|w| note("memory-warning", w, t.warn_bg, t.warn_border, t.warn_text)),
             )
+            .child(self.shared_memory_box(cx))
             .children(self.next_boot_note(kib != self.domain.memory_kib()))
+    }
+
+    /// "Shared memory": ticked, the guest's memory can be reached by
+    /// virtiofsd or Venus; held on while one of those needs it.
+    fn shared_memory_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let on = self.edited.shared_memory();
+        let needed = self.shared_memory_needed_by().filter(|_| on);
+        div()
+            .id("memory-shared")
+            .group(crate::widgets::CHOICE)
+            .debug_selector(|| "memory-shared".into())
+            .when(needed.is_none(), |d| d.cursor_pointer())
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(12.))
+            .py(px(9.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(t.border_strong)
+            .child(checkbox(&t, on))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Shared memory"),
+                    )
+                    .child(div().text_size(text_xs()).text_color(t.text_muted).child(
+                        "Lets virtiofsd reach the guest's memory, which virtiofs shared \
+                                 folders need (Venus 3D too). Backed by memfd unless hugepages \
+                                 already back it.",
+                    ))
+                    .when_some(needed, |d, why| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "memory-shared-needed".into())
+                                .text_size(text_xs())
+                                .text_color(t.text_muted)
+                                .child(why),
+                        )
+                    }),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_shared_memory(cx)))
     }
 
     fn processors_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2022,6 +2081,33 @@ impl SettingsDialog {
             )
     }
 
+    /// The Memory page's "Shared memory" box is ticked.
+    pub fn shared_memory_ticked(&self) -> bool {
+        self.edited.shared_memory()
+    }
+
+    /// What needs the guest's memory shared, if anything: it's held on
+    /// while that's there.
+    fn shared_memory_needed_by(&self) -> Option<&'static str> {
+        if self.d3.accel == vo_model::Accel::Venus {
+            Some("Venus 3D acceleration needs it, so it stays on while that's chosen.")
+        } else if self.edited.needs_shared_memory() {
+            Some("This VM's virtiofs folders need it, so it stays on while they're shared.")
+        } else {
+            None
+        }
+    }
+
+    /// Ticks or unticks "Shared memory", unless something needs it.
+    pub fn toggle_shared_memory(&mut self, cx: &mut Context<Self>) {
+        let on = self.edited.shared_memory();
+        if on && self.shared_memory_needed_by().is_some() {
+            return;
+        }
+        self.edited.set_shared_memory(!on);
+        cx.notify();
+    }
+
     /// What the Shared folders page's path field holds.
     pub fn set_new_folder(&mut self, path: &str, cx: &mut Context<Self>) {
         self.new_folder = path.to_owned();
@@ -2216,6 +2302,7 @@ impl SettingsDialog {
                          older or non-Linux guests, but is slower."
                     }),
             )
+            .children(self.folders_shared_memory_note())
             .when(!bhyve, |d| {
                 d.child(self.chips(
                     "folder-driver",
@@ -2354,6 +2441,47 @@ impl SettingsDialog {
             .when_some(problem.filter(|_| rename_input.is_none()), |d, p| {
                 d.child(folder_problem(&t, p))
             })
+    }
+
+    /// While a virtiofs folder is shared: that shared memory is on for it,
+    /// and when it was switched on as the dialog opened, why.
+    fn folders_shared_memory_note(&self) -> Option<impl IntoElement + use<>> {
+        let virtiofs = self
+            .edited
+            .shared_folders()
+            .iter()
+            .any(|f| f.driver == vo_model::FolderDriver::Virtiofs);
+        if !virtiofs {
+            return None;
+        }
+        let t = &self.theme;
+        let (id, text) = if self.shared_memory_fixed {
+            (
+                "folders-shared-memory-fixed",
+                "This VM's virtiofs folders need shared memory, which was off, so they \
+                 couldn't start. It's switched on (Memory page) and saved when you click OK.",
+            )
+        } else {
+            (
+                "folders-shared-memory",
+                "Shared memory is on: virtiofs needs it. It goes off again when the last \
+                 virtiofs folder is removed (Memory page).",
+            )
+        };
+        Some(
+            div()
+                .debug_selector(move || id.into())
+                .px(px(16.))
+                .py(px(10.))
+                .rounded(px(10.))
+                .bg(t.info_bg)
+                .border_1()
+                .border_color(t.info_border)
+                .text_color(t.info_text)
+                .line_height(px(19.))
+                .min_w_0()
+                .child(text),
+        )
     }
 
     /// Passes host USB device `vendor:product` through, or stops.
