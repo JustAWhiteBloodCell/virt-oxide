@@ -232,74 +232,82 @@ impl Domain {
         }
     }
 
-    /// Host folders shared with the guest over virtiofs.
+    /// Host folders shared with the guest, over virtiofs or 9p.
     pub fn shared_folders(&self) -> Vec<SharedFolder> {
         let Some(devices) = self.root.get_child("devices") else {
             return Vec::new();
         };
         children(devices, "filesystem")
-            .filter(|f| {
-                f.get_child("driver")
-                    .is_some_and(|d| attr(d, "type") == Some("virtiofs"))
-            })
             .filter_map(|f| {
                 Some(SharedFolder {
                     source: attr(f.get_child("source")?, "dir")?.to_owned(),
                     tag: attr(f.get_child("target")?, "dir")?.to_owned(),
+                    driver: folder_driver(f)?,
                 })
             })
             .collect()
     }
 
     /// Shares host folder `source` with the guest, which mounts it by
-    /// `tag` (`mount -t virtiofs tag /mnt/tag`). virtiofs needs the
-    /// guest's memory shared, so that's switched on too.
-    pub fn add_shared_folder(&mut self, source: &str, tag: &str) {
+    /// `tag`. virtiofs needs the guest's memory shared with virtiofsd, so
+    /// that's switched on too; 9p is served by the hypervisor itself.
+    pub fn add_shared_folder(&mut self, source: &str, tag: &str, driver: FolderDriver) {
         if self.shared_folders().iter().any(|f| f.tag == tag) {
             return;
         }
-        let mb = child_or_insert_before(&mut self.root, "memoryBacking", "devices");
-        if mb.get_child("source").is_none() {
-            let mut s = Element::new("source");
-            s.attributes.insert("type".into(), "memfd".into());
-            mb.children.push(XMLNode::Element(s));
-        }
-        if mb.get_child("access").is_none() {
-            let mut a = Element::new("access");
-            a.attributes.insert("mode".into(), "shared".into());
-            mb.children.push(XMLNode::Element(a));
-        }
         let mut fs = Element::new("filesystem");
         fs.attributes.insert("type".into(), "mount".into());
-        fs.attributes
-            .insert("accessmode".into(), "passthrough".into());
-        for (name, k, v) in [
-            ("driver", "type", "virtiofs"),
-            ("source", "dir", source),
-            ("target", "dir", tag),
-        ] {
+        let accessmode = match driver {
+            FolderDriver::Virtiofs => "passthrough",
+            // bhyve takes nothing else, spelled out.
+            FolderDriver::NineP if attr(&self.root, "type") == Some("bhyve") => "passthrough",
+            // QEMU runs as its own user: "mapped" keeps the guest's owners
+            // and modes in xattrs rather than needing root to chown.
+            FolderDriver::NineP => "mapped",
+        };
+        fs.attributes.insert("accessmode".into(), accessmode.into());
+        if driver == FolderDriver::Virtiofs {
+            let mb = child_or_insert_before(&mut self.root, "memoryBacking", "devices");
+            if mb.get_child("source").is_none() {
+                let mut s = Element::new("source");
+                s.attributes.insert("type".into(), "memfd".into());
+                mb.children.push(XMLNode::Element(s));
+            }
+            if mb.get_child("access").is_none() {
+                let mut a = Element::new("access");
+                a.attributes.insert("mode".into(), "shared".into());
+                mb.children.push(XMLNode::Element(a));
+            }
+            let mut d = Element::new("driver");
+            d.attributes.insert("type".into(), "virtiofs".into());
+            fs.children.push(XMLNode::Element(d));
+        }
+        for (name, v) in [("source", source), ("target", tag)] {
             let mut el = Element::new(name);
-            el.attributes.insert(k.into(), v.into());
+            el.attributes.insert("dir".into(), v.into());
             fs.children.push(XMLNode::Element(el));
         }
         insert_device(&mut self.root, "filesystem", fs);
     }
 
     /// Stops sharing the folder mounted as `tag`. Shared memory goes too
-    /// when nothing else (another folder, Venus) needs it.
+    /// when nothing else (a virtiofs folder, Venus) needs it.
     pub fn remove_shared_folder(&mut self, tag: &str) {
         if let Some(devices) = self.root.get_mut_child("devices") {
             devices.children.retain(|n| {
                 !n.as_element().is_some_and(|e| {
                     e.name == "filesystem"
-                        && e.get_child("driver")
-                            .is_some_and(|d| attr(d, "type") == Some("virtiofs"))
+                        && folder_driver(e).is_some()
                         && e.get_child("target")
                             .is_some_and(|t| attr(t, "dir") == Some(tag))
                 })
             });
         }
-        if self.shared_folders().is_empty() && self.display3d().accel != Accel::Venus {
+        let virtiofs = self
+            .shared_folders()
+            .iter()
+            .any(|f| f.driver == FolderDriver::Virtiofs);
+        if !virtiofs && self.display3d().accel != Accel::Venus {
             if let Some(mb) = self.root.get_mut_child("memoryBacking") {
                 let memfd = mb
                     .get_child("source")
@@ -565,6 +573,55 @@ pub struct SharedFolder {
     pub source: String,
     /// What the guest mounts it by.
     pub tag: String,
+    pub driver: FolderDriver,
+}
+
+/// How a shared folder reaches the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FolderDriver {
+    /// virtiofs: fast, with the host's virtiofsd and shared guest memory.
+    /// QEMU only.
+    Virtiofs,
+    /// virtio-9p: slower, served by QEMU or bhyve itself, so it needs
+    /// nothing else on the host and works on bhyve, FreeBSD and old guests.
+    NineP,
+}
+
+impl FolderDriver {
+    pub const ALL: [Self; 2] = [Self::Virtiofs, Self::NineP];
+
+    /// How a Linux guest mounts the folder tagged `tag` at `/mnt/<tag>`.
+    pub fn mount_command(self, tag: &str) -> String {
+        match self {
+            Self::Virtiofs => format!("mount -t virtiofs {tag} /mnt/{tag}"),
+            Self::NineP => {
+                format!("mount -t 9p -o trans=virtio,version=9p2000.L {tag} /mnt/{tag}")
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for FolderDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Virtiofs => "virtiofs",
+            Self::NineP => "9p",
+        })
+    }
+}
+
+/// How `<filesystem>` `e` reaches the guest, if it's a host folder
+/// (`type='mount'`, libvirt's default) and not RAM, a block device or an
+/// image. 9p is the one without a driver, or with QEMU's `path`/`handle`.
+fn folder_driver(e: &Element) -> Option<FolderDriver> {
+    if attr(e, "type").is_some_and(|t| t != "mount") {
+        return None;
+    }
+    match e.get_child("driver").and_then(|d| attr(d, "type")) {
+        Some("virtiofs") => Some(FolderDriver::Virtiofs),
+        None | Some("path") | Some("handle") => Some(FolderDriver::NineP),
+        Some(_) => None,
+    }
 }
 
 /// A mount tag for host folder `path`: its name, spaces made underscores.

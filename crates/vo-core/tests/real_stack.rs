@@ -431,3 +431,38 @@ fn a_serial_console_from_settings_opens_on_the_real_vm() {
         "libvirt has nothing to open"
     );
 }
+
+/// Shared folders of both kinds are ones libvirt takes, and a VM with a
+/// 9p folder starts: QEMU serves 9p itself, so nothing else is needed on
+/// the host. (virtiofs needs virtiofsd to start, which CI doesn't have.)
+#[test]
+fn libvirt_accepts_shared_folders_over_9p_and_virtiofs() {
+    let mut hv = real_or_skip!();
+    let ty = domain_type(&hv);
+    let dir = std::env::temp_dir().join("vo-real-9p");
+    std::fs::create_dir_all(&dir).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    }
+    let dir = dir.to_str().unwrap().to_owned();
+    let base = format!(
+        "<domain type='{ty}'><name>vo-real-folders</name><memory unit='MiB'>64</memory>\
+         <os><type arch='x86_64' machine='q35'>hvm</type></os><devices></devices></domain>"
+    );
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(&base).expect("the starting point is valid");
+    let mut d = Domain::parse(&base).unwrap();
+    d.add_shared_folder(&dir, "shared", vo_model::FolderDriver::Virtiofs);
+    c.define(&d.to_xml())
+        .unwrap_or_else(|e| panic!("virtiofs: libvirt refused it: {e}"));
+    d.remove_shared_folder("shared");
+    d.add_shared_folder(&dir, "shared", vo_model::FolderDriver::NineP);
+    c.define(&d.to_xml())
+        .unwrap_or_else(|e| panic!("9p: libvirt refused it: {e}"));
+    let kept = Domain::parse(&c.0.domain_xml("vo-real-folders").unwrap()).unwrap();
+    assert_eq!(kept.shared_folders(), d.shared_folders());
+    c.0.start("vo-real-folders")
+        .expect("a VM with a 9p folder starts");
+    c.0.destroy("vo-real-folders").unwrap();
+}

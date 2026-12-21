@@ -40,7 +40,7 @@ pub enum SettingsPage {
     Usb,
     /// The serial console.
     Serial,
-    /// Host folders shared over virtiofs.
+    /// Host folders shared over virtiofs or 9p.
     Folders,
     /// Tablet, agents, entropy and sound.
     Integration,
@@ -99,6 +99,8 @@ pub struct SettingsDialog {
     nic_menu: bool,
     /// The host folder typed on the Shared folders page.
     new_folder: String,
+    /// How the next folder added there is shared.
+    new_folder_driver: vo_model::FolderDriver,
     /// An ISO picked with Browse…, put in the field at the next draw.
     chosen_media: Option<String>,
     resources: HostResources,
@@ -143,6 +145,7 @@ impl SettingsDialog {
             nic_menu: false,
             chosen_media: None,
             new_folder: String::new(),
+            new_folder_driver: folder_drivers(&caps)[0],
             resources: HostResources::default(),
             new_volumes: Vec::new(),
             domain,
@@ -1786,6 +1789,18 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    /// How the next folder added on the Shared folders page is shared.
+    pub fn set_new_folder_driver(
+        &mut self,
+        driver: vo_model::FolderDriver,
+        cx: &mut Context<Self>,
+    ) {
+        if folder_drivers(&self.caps).contains(&driver) {
+            self.new_folder_driver = driver;
+            cx.notify();
+        }
+    }
+
     /// Shares the typed folder, named after itself (made unique).
     pub fn add_new_folder(&mut self, cx: &mut Context<Self>) {
         let path = self.new_folder.trim().trim_end_matches('/').to_owned();
@@ -1803,7 +1818,8 @@ impl SettingsDialog {
             .chain((2..).map(|n| format!("{base}{n}")))
             .find(|t| !taken.contains(t))
             .expect("a free tag");
-        self.edited.add_shared_folder(&path, &tag);
+        self.edited
+            .add_shared_folder(&path, &tag, self.new_folder_driver);
         self.new_folder.clear();
         // The field empties: remake it.
         self.text = None;
@@ -1826,6 +1842,9 @@ impl SettingsDialog {
             cx,
         );
         let can_add = self.new_folder.trim().starts_with('/');
+        let drivers = folder_drivers(&self.caps);
+        let bhyve = !drivers.contains(&vo_model::FolderDriver::Virtiofs);
+        let driver = self.new_folder_driver;
         div()
             .id("settings-folders-page")
             .size_full()
@@ -1834,11 +1853,31 @@ impl SettingsDialog {
             .flex_col()
             .gap(px(16.))
             .child(page_title("Shared folders"))
-            .child(div().text_color(t.text_muted).line_height(px(19.)).child(
-                "Folders on the host the guest can mount, over virtiofs (the host \
-                         needs virtiofsd). In a Linux guest: mount -t virtiofs <tag> /mnt/<tag>. \
-                         Windows guests need the VirtIO-FS service from virtio-win.",
-            ))
+            .child(
+                div()
+                    .text_color(t.text_muted)
+                    .line_height(px(19.))
+                    .child(if bhyve {
+                        "Folders on the host the guest can mount, over 9p (bhyve's \
+                         virtio-9p). In a FreeBSD guest: mount -t p9fs <tag> /mnt/<tag>; \
+                         in Linux: mount -t 9p -o trans=virtio <tag> /mnt/<tag>."
+                    } else {
+                        "Folders on the host the guest can mount. virtiofs is the fast one \
+                         (the host needs virtiofsd; Windows guests need the VirtIO-FS \
+                         service from virtio-win). 9p needs nothing on the host and suits \
+                         older or non-Linux guests, but is slower."
+                    }),
+            )
+            .when(!bhyve, |d| {
+                d.child(self.chips(
+                    "folder-driver",
+                    "Share new folders over",
+                    drivers.into_iter().map(|v| (v, v.to_string())).collect(),
+                    &driver,
+                    |this, v, cx| this.set_new_folder_driver(v, cx),
+                    cx,
+                ))
+            })
             .children(folders.into_iter().map(|f| {
                 let id = format!("folder-remove-{}", f.tag);
                 let sel = id.clone();
@@ -1856,8 +1895,31 @@ impl SettingsDialog {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(f.tag.clone()))
-                            .child(mono(f.source).text_color(t.text_muted)),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(f.tag.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(text_xs())
+                                            .text_color(t.text_muted)
+                                            .child(f.driver.to_string()),
+                                    ),
+                            )
+                            .child(mono(f.source.clone()).text_color(t.text_muted))
+                            .child(
+                                mono(f.driver.mount_command(&f.tag))
+                                    .text_size(text_xs())
+                                    .text_color(t.text_muted),
+                            ),
                     )
                     .child(
                         button(&t, "Remove")
@@ -2783,7 +2845,7 @@ fn page_help(page: SettingsPage) -> (&'static str, &'static str) {
         ),
         SettingsPage::Folders => (
             "Shared folders",
-            "Host folders the guest can mount over virtiofs. The guest needs virtiofs support (Linux has it built in; Windows needs the virtio-win drivers and WinFsp).",
+            "Host folders the guest can mount. virtiofs is fast but needs virtiofsd on the host and virtiofs in the guest (Linux has it built in; Windows needs the virtio-win drivers and WinFsp). 9p needs nothing on the host, works on bhyve and in older or non-Linux guests (FreeBSD, Plan 9), and is slower. Each folder's row shows the command that mounts it in a Linux guest.",
         ),
         SettingsPage::Integration => (
             "Integration",
@@ -2797,5 +2859,15 @@ fn page_help(page: SettingsPage) -> (&'static str, &'static str) {
             "Firmware",
             "BIOS is the older firmware that every OS knows. UEFI is needed for Secure Boot and Windows 11. Switching firmware on an installed VM can stop it booting.",
         ),
+    }
+}
+
+/// How folders can be shared with a VM on the host `caps` came from, the
+/// default first: bhyve has only 9p.
+fn folder_drivers(caps: &FirmwareCaps) -> Vec<vo_model::FolderDriver> {
+    use vo_model::FolderDriver;
+    match caps.driver {
+        vo_core::connection::Driver::Bhyve => vec![FolderDriver::NineP],
+        vo_core::connection::Driver::Qemu => FolderDriver::ALL.to_vec(),
     }
 }

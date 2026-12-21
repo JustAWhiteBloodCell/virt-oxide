@@ -1,7 +1,7 @@
 //! VM Settings: hard disks, CD/DVD drives and network adapters.
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
-use vo_model::{DiskBus, Domain, NetSource};
+use vo_model::{DiskBus, Domain, FolderDriver, NetSource};
 use vo_snap::{SnapContext, assert_snapshot};
 use vo_ui::settings::{SettingsDialog, SettingsPage};
 use vo_ui::{fixtures, theme::UI_FONT};
@@ -391,6 +391,60 @@ fn folders_are_shared_and_unshared(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |d, _| d.pending_xml()), None);
 }
 
+/// A folder can go over 9p instead: picked before Add, shown on its row,
+/// and without the shared memory virtiofs needs.
+#[gpui::test]
+fn a_folder_can_be_shared_over_9p(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-folders");
+    // virtiofs is the default on QEMU: it's the faster one.
+    assert!(cx.debug_bounds("folder-driver-virtiofs").is_some());
+    click(cx, "folder-driver-9p");
+    view.update(cx, |d, cx| d.set_new_folder("/home/will/projects", cx));
+    click(cx, "folder-add");
+    let d = saved(&view, cx);
+    let folders = d.shared_folders();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].tag, "projects");
+    assert_eq!(folders[0].driver, FolderDriver::NineP);
+    assert!(!d.to_xml().contains("memoryBacking"), "{}", d.to_xml());
+    // The next folder goes the same way unless changed back.
+    view.update(cx, |d, cx| d.set_new_folder("/srv/media", cx));
+    click(cx, "folder-add");
+    assert_eq!(
+        saved(&view, cx).shared_folders()[1].driver,
+        FolderDriver::NineP
+    );
+    click(cx, "folder-driver-virtiofs");
+    view.update(cx, |d, cx| d.set_new_folder("/srv/iso", cx));
+    click(cx, "folder-add");
+    assert_eq!(
+        saved(&view, cx).shared_folders()[2].driver,
+        FolderDriver::Virtiofs
+    );
+}
+
+/// bhyve has no virtiofs: its folders are 9p, and virtiofs isn't offered.
+#[gpui::test]
+fn bhyve_shares_folders_over_9p(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(fixtures::bhyve_vm(), fixtures::bhyve_caps(), cx)
+    });
+    cx.run_until_parked();
+    click(cx, "hardware-folders");
+    assert!(cx.debug_bounds("folder-driver-virtiofs").is_none());
+    view.update(cx, |d, cx| d.set_new_folder("/usr/home/will/src", cx));
+    click(cx, "folder-add");
+    let d = saved(&view, cx);
+    assert_eq!(d.shared_folders()[0].driver, FolderDriver::NineP);
+    assert!(
+        d.to_xml().contains("accessmode=\"passthrough\""),
+        "{}",
+        d.to_xml()
+    );
+}
+
 #[test]
 fn settings_folders_page() {
     let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
@@ -398,6 +452,9 @@ fn settings_folders_page() {
         vo_ui::init_components(cx);
         let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx);
         d.set_new_folder("/home/will/projects", cx);
+        d.add_new_folder(cx);
+        d.set_new_folder_driver(vo_model::FolderDriver::NineP, cx);
+        d.set_new_folder("/srv/media", cx);
         d.add_new_folder(cx);
         d.show(SettingsPage::Folders, cx);
         d

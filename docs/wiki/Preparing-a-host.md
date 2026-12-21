@@ -36,7 +36,7 @@ What each extra package is for:
 | `edk2-ovmf` / `ovmf` | UEFI and Secure Boot, which new VMs get by default for OSes that support them |
 | `swtpm` | TPM 2.0, which Windows 11 needs |
 | `osinfo-db` | Detecting the OS from its ISO (virt-oxide falls back to a short built-in list without it) |
-| `virtiofsd` | Shared folders |
+| `virtiofsd` | Shared folders over virtiofs (9p needs nothing) |
 
 ## Let your user manage VMs
 

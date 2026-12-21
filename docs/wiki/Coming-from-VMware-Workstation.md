@@ -16,7 +16,7 @@ things are where you'd look for them. This page maps the rest.
 | VMnet1 (Host-only) | A **Host-only** network | An isolated network |
 | VMnet0 (Bridged) | **Bridged** onto a host bridge, or **Macvtap** | `<forward mode='bridge'/>` or a direct interface |
 | VMware Tools | `qemu-guest-agent` and `spice-vdagent` in the guest, plus virtio drivers on Windows | Guest agent and SPICE agent channels |
-| Shared Folders | Shared folders | virtiofs |
+| Shared Folders | Shared folders | virtiofs or 9p |
 | Accelerate 3D graphics | Display and GPU: **virgl** or **Venus** | virglrenderer on a host render node |
 | PCI passthrough (ESXi) | Display and GPU: **PCI passthrough** | Managed hostdevs on vfio-pci |
 | Connect USB device | USB button in the toolbar, or VM Settings > USB devices | USB hostdevs |

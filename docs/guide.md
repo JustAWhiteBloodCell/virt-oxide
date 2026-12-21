@@ -164,9 +164,13 @@ through the host's worker. Pages:
   in the toolbar.
 - **Guest integration**: the USB tablet (it fixes a drifting pointer), the
   QEMU and SPICE agent channels, a virtio RNG and a sound card.
-- **Shared folders**: share host folders with the guest over virtiofs.
-  virt-oxide turns on the shared memory virtiofs needs. In a Linux guest,
-  mount one with `mount -t virtiofs <tag> /mnt/<tag>`.
+- **Shared folders**: share host folders with the guest over virtiofs or
+  9p (pick which before Add). virtiofs is faster; virt-oxide turns on the
+  shared memory it needs, and the host needs `virtiofsd`. 9p needs nothing
+  on the host, is the only kind bhyve has, and suits older or non-Linux
+  guests. Each folder shows its mount command, such as
+  `mount -t virtiofs <tag> /mnt/<tag>` or
+  `mount -t 9p -o trans=virtio,version=9p2000.L <tag> /mnt/<tag>`.
 - **Display and GPU**, below.
 
 ### Display and GPU

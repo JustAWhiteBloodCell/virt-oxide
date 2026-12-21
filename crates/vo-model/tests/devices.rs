@@ -1,6 +1,8 @@
 //! Editing disks, CD/DVD media and network adapters.
 
-use vo_model::{DiskBus, DiskDevice, Domain, Interface, ModelError, NetSource, NewDisk};
+use vo_model::{
+    DiskBus, DiskDevice, Domain, FolderDriver, Interface, ModelError, NetSource, NewDisk,
+};
 
 const ARCH_BIOS: &str = include_str!("fixtures/arch-gpu-bios.xml");
 const WIN11_UEFI: &str = include_str!("fixtures/win11-uefi.xml");
@@ -273,12 +275,13 @@ fn usb_devices_pass_through_by_vendor_and_product() {
 fn shared_folders_are_virtiofs_with_shared_memory() {
     let mut d = arch();
     assert!(d.shared_folders().is_empty());
-    d.add_shared_folder("/home/will/projects", "projects");
-    d.add_shared_folder("/srv/media", "media");
+    d.add_shared_folder("/home/will/projects", "projects", FolderDriver::Virtiofs);
+    d.add_shared_folder("/srv/media", "media", FolderDriver::Virtiofs);
     let folders = d.shared_folders();
     assert_eq!(folders.len(), 2);
     assert_eq!(folders[0].source, "/home/will/projects");
     assert_eq!(folders[0].tag, "projects");
+    assert_eq!(folders[0].driver, FolderDriver::Virtiofs);
     let xml = d.to_xml();
     assert!(xml.contains("<driver type=\"virtiofs\" />"), "{xml}");
     // virtiofs needs the guest's memory shared with virtiofsd.
@@ -290,6 +293,70 @@ fn shared_folders_are_virtiofs_with_shared_memory() {
     d.remove_shared_folder("media");
     assert!(!d.to_xml().contains("memoryBacking"), "{}", d.to_xml());
     assert_eq!(Domain::parse(&d.to_xml()).unwrap(), d);
+}
+
+#[test]
+fn folders_can_be_shared_over_9p_without_shared_memory() {
+    let mut d = arch();
+    d.add_shared_folder("/home/will/projects", "projects", FolderDriver::NineP);
+    let folders = d.shared_folders();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].source, "/home/will/projects");
+    assert_eq!(folders[0].tag, "projects");
+    assert_eq!(folders[0].driver, FolderDriver::NineP);
+    let xml = d.to_xml();
+    // QEMU runs as its own user: "mapped" keeps the guest's owners and
+    // modes in xattrs instead of needing root to chown.
+    assert!(xml.contains("accessmode=\"mapped\""), "{xml}");
+    assert!(!xml.contains("virtiofs"), "{xml}");
+    // 9p is served by QEMU itself: the guest's memory needn't be shared.
+    assert!(!xml.contains("memoryBacking"), "{xml}");
+    assert_eq!(Domain::parse(&xml).unwrap(), d);
+
+    // Both kinds side by side; removing the virtiofs one drops the shared
+    // memory, which only it needed.
+    d.add_shared_folder("/srv/media", "media", FolderDriver::Virtiofs);
+    assert!(d.to_xml().contains("memfd"));
+    d.remove_shared_folder("media");
+    assert!(!d.to_xml().contains("memoryBacking"), "{}", d.to_xml());
+    d.remove_shared_folder("projects");
+    assert!(d.shared_folders().is_empty());
+    assert!(!d.to_xml().contains("filesystem"), "{}", d.to_xml());
+}
+
+#[test]
+fn a_bhyve_vm_shares_folders_over_9p_passthrough() {
+    // bhyve's virtio-9p takes only accessmode="passthrough", and only
+    // when it's spelled out.
+    let mut d = Domain::parse(include_str!("fixtures/bhyve-uefi.xml")).unwrap();
+    d.add_shared_folder("/usr/home/will/src", "src", FolderDriver::NineP);
+    let xml = d.to_xml();
+    assert!(xml.contains("accessmode=\"passthrough\""), "{xml}");
+    assert!(!xml.contains("mapped"), "{xml}");
+    assert!(!xml.contains("<driver type="), "{xml}");
+    assert_eq!(d.shared_folders()[0].driver, FolderDriver::NineP);
+}
+
+#[test]
+fn nine_p_folders_made_elsewhere_are_listed() {
+    // As virt-manager and virsh write them: no driver, or driver path.
+    let xml = ARCH_BIOS.replace(
+        "</devices>",
+        "<filesystem type='mount' accessmode='passthrough'>\
+           <source dir='/a'/><target dir='a'/></filesystem>\
+         <filesystem type='mount' accessmode='mapped'><driver type='path' wrpolicy='immediate'/>\
+           <source dir='/b'/><target dir='b'/><readonly/></filesystem>\
+         <filesystem type='ram'><source usage='1024'/><target dir='/tmp'/></filesystem>\
+         </devices>",
+    );
+    let d = Domain::parse(&xml).unwrap();
+    let folders = d.shared_folders();
+    let got: Vec<(&str, FolderDriver)> =
+        folders.iter().map(|f| (f.tag.as_str(), f.driver)).collect();
+    assert_eq!(
+        got,
+        [("a", FolderDriver::NineP), ("b", FolderDriver::NineP)]
+    );
 }
 
 #[test]

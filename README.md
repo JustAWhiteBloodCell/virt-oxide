@@ -56,7 +56,7 @@ virt-manager offers, without hand-editing XML.
   sharing and automatic guest resizing (with spice-vdagent), full screen,
   pop-out windows and a serial console.
 - **VM Settings** for memory, CPUs, firmware, boot order, disks, CD/DVD,
-  network adapters, USB passthrough, shared folders (virtiofs) and guest
+  network adapters, USB passthrough, shared folders (virtiofs or 9p) and guest
   integration.
 - **3D and GPU**: virgl (OpenGL), Venus (Vulkan) and PCI passthrough, with
   checks for the IOMMU, IOMMU groups and the current driver.
