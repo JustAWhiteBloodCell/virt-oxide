@@ -27,6 +27,8 @@ pub struct MenuContext {
     pub tray: bool,
     /// The open VM has a serial port for Serial Console to open.
     pub serial: bool,
+    /// The open VM's tab shows its serial console.
+    pub serial_shown: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,7 +124,6 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                     .when(on)
                     .after_separator(),
                 MenuItem::new("Summary", None, Command::ShowSummary).when(on),
-                MenuItem::new("Serial Console", None, Command::SerialConsole).when(on && c.serial),
                 MenuItem::new("Full Screen", Some("Ctrl+Alt+Enter"), Command::FullScreen).when(on),
                 MenuItem::new(
                     if c.popped_out {
@@ -171,6 +172,13 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                     send
                 },
                 MenuItem::new("Type Text…", None, Command::TypeText).when(is(|s| s == Running)),
+                // A debugging tool, so it lives here rather than the toolbar.
+                {
+                    let mut serial = MenuItem::new("Serial Console", None, Command::SerialConsole)
+                        .when(on && c.serial);
+                    serial.checked = c.serial_shown;
+                    serial
+                },
                 MenuItem::new("Settings…", Some("Ctrl+D"), Command::Settings)
                     .when(vm)
                     .after_separator(),

@@ -83,7 +83,6 @@ const TOOLS: &[&str] = &[
     "tool-usb",
     "tool-summary",
     "tool-console",
-    "tool-serial",
     "tool-ctrl-alt-del",
     "tool-fullscreen",
     "tool-pop-out",

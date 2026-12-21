@@ -54,6 +54,24 @@ fn wait_until(
     }
 }
 
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let b = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("{id} not drawn"));
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// VM > Serial Console, the way a person gets to it.
+fn pick_serial_console(cx: &mut VisualTestContext) {
+    click(cx, "menu-vm");
+    click(cx, "menu-item-serial-console");
+}
+
+fn running_toolbar(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("tool-summary").is_some() || cx.debug_bounds("tool-console").is_some()
+}
+
 fn screen(view: &Entity<MainWindow>, cx: &mut VisualTestContext) -> String {
     view.read_with(cx, |w, cx| {
         w.active_serial()
@@ -69,9 +87,8 @@ fn the_serial_console_shows_the_guest_and_takes_typing(cx: &mut TestAppContext) 
         view.read_with(cx, |w, _| !w.hosts()[0].vms.is_empty())
     });
     view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
-    wait_until(cx, "toolbar", |cx| cx.debug_bounds("tool-serial").is_some());
-    let at = cx.debug_bounds("tool-serial").unwrap().center();
-    cx.simulate_click(at, Modifiers::none());
+    wait_until(cx, "toolbar", running_toolbar);
+    pick_serial_console(cx);
     wait_until(cx, "login prompt", |cx| {
         screen(&view, cx).contains("win11-dev login:")
     });
@@ -82,15 +99,37 @@ fn the_serial_console_shows_the_guest_and_takes_typing(cx: &mut TestAppContext) 
     cx.simulate_click(at, Modifiers::none());
     cx.simulate_keystrokes("r o o t enter");
     wait_until(cx, "echo", |cx| screen(&view, cx).contains("login: root"));
-    // Back to the graphical console.
-    let at = cx.debug_bounds("tool-serial").unwrap().center();
-    cx.simulate_click(at, Modifiers::none());
-    cx.run_until_parked();
+    // Back to the graphical console from the same menu item.
+    pick_serial_console(cx);
     assert!(view.read_with(cx, |w, _| w.active_serial()).is_none());
 }
 
 #[gpui::test]
-fn a_powered_off_vm_has_no_serial_console_button(cx: &mut TestAppContext) {
+fn the_toolbar_has_one_button_to_switch_views_and_none_for_serial(cx: &mut TestAppContext) {
+    // Will: "i dont like how it has both of these here. i kind of want, at
+    // most, something i can press to swtich between consoles".
+    let (view, cx) = window(cx);
+    wait_until(cx, "domains", |cx| {
+        view.read_with(cx, |w, _| !w.hosts()[0].vms.is_empty())
+    });
+    view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
+    wait_until(cx, "toolbar", running_toolbar);
+    assert!(cx.debug_bounds("tool-serial").is_none());
+    pick_serial_console(cx);
+    wait_until(cx, "login prompt", |cx| {
+        screen(&view, cx).contains("win11-dev login:")
+    });
+    // On the serial console the toolbar still offers one way back, and
+    // only one.
+    assert!(cx.debug_bounds("tool-serial").is_none());
+    assert!(cx.debug_bounds("tool-summary").is_none());
+    click(cx, "tool-console");
+    assert!(view.read_with(cx, |w, _| w.active_serial()).is_none());
+    assert!(cx.debug_bounds("serial-console").is_none());
+}
+
+#[gpui::test]
+fn a_powered_off_vm_has_no_serial_console_to_open(cx: &mut TestAppContext) {
     let (view, cx) = window(cx);
     wait_until(cx, "domains", |cx| {
         view.read_with(cx, |w, _| !w.hosts()[0].vms.is_empty())
@@ -98,6 +137,9 @@ fn a_powered_off_vm_has_no_serial_console_button(cx: &mut TestAppContext) {
     view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("tool-serial").is_none());
+    pick_serial_console(cx);
+    assert!(cx.debug_bounds("serial-connecting").is_none());
+    assert!(cx.debug_bounds("serial-console").is_none());
 }
 
 #[gpui::test]
@@ -109,9 +151,8 @@ fn powering_off_leaves_the_serial_console_for_the_summary(cx: &mut TestAppContex
         view.read_with(cx, |w, _| !w.hosts()[0].vms.is_empty())
     });
     view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
-    wait_until(cx, "toolbar", |cx| cx.debug_bounds("tool-serial").is_some());
-    let at = cx.debug_bounds("tool-serial").unwrap().center();
-    cx.simulate_click(at, Modifiers::none());
+    wait_until(cx, "toolbar", running_toolbar);
+    pick_serial_console(cx);
     wait_until(cx, "login prompt", |cx| {
         screen(&view, cx).contains("win11-dev login:")
     });
@@ -123,7 +164,7 @@ fn powering_off_leaves_the_serial_console_for_the_summary(cx: &mut TestAppContex
     assert!(cx.debug_bounds("serial-connecting").is_none());
     // Powered on again, it opens on its display, not a stale serial page.
     view.update(cx, |w, cx| w.power(vo_ui::main_window::Power::On, cx));
-    wait_until(cx, "running", |cx| cx.debug_bounds("tool-serial").is_some());
+    wait_until(cx, "running", running_toolbar);
     assert!(cx.debug_bounds("serial-connecting").is_none());
     assert!(view.read_with(cx, |w, _| w.active_serial()).is_none());
 }
@@ -140,14 +181,12 @@ fn a_vm_without_a_serial_port_has_its_serial_console_greyed_out(cx: &mut TestApp
         view.read_with(cx, |w, _| !w.hosts()[0].vms.is_empty())
     });
     view.update(cx, |w, cx| w.request_open(0, "no-serial", cx));
-    wait_until(cx, "toolbar", |cx| cx.debug_bounds("tool-serial").is_some());
+    wait_until(cx, "toolbar", running_toolbar);
     // Greyed out once its configuration shows it has no serial port.
     wait_until(cx, "greyed out", |cx| {
         !view.read_with(cx, |w, _| w.serial_available())
     });
-    let at = cx.debug_bounds("tool-serial").unwrap().center();
-    cx.simulate_click(at, Modifiers::none());
-    cx.run_until_parked();
+    pick_serial_console(cx);
     assert!(
         cx.debug_bounds("serial-connecting").is_none(),
         "nothing to open"

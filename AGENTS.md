@@ -119,6 +119,7 @@ each new one.
 | Wanted to know what QEMU sends for SPICE OpenGL before zero-copy (`--probe-gl`) | `the_gl_probe_reports_the_scanout_and_its_buffer`, `a_display_without_opengl_says_no_scanout_arrived`, `the_gl_probe_reports_a_spice_opengl_vms_scanout`, real stack `the_gl_probe_runs_against_real_qemu` |
 | Shared folders needed 9p too | `folders_can_be_shared_over_9p_without_shared_memory`, `a_bhyve_vm_shares_folders_over_9p_passthrough`, `nine_p_folders_made_elsewhere_are_listed`, `a_folder_can_be_shared_over_9p`, `bhyve_shares_folders_over_9p`, `settings_folders_page` snapshot, real stack `libvirt_accepts_shared_folders_over_9p_and_virtiofs` |
 | Memory couldn't be typed; wanted MiB/GiB/TiB, MB/GB/TB and sanity checks | `vo-core/tests/memory.rs`, `tests/settings_memory.rs` (`memory_can_be_typed_in_gib_mib_or_gb`, `what_isnt_memory_is_explained_and_not_saved`, `more_memory_than_the_host_has_is_cautioned_but_allowed`), `settings_memory_typed_error` and `settings_memory_over_host` snapshots, `resources_say_how_much_memory_the_host_has`, real stack `the_host_says_how_much_memory_it_has_and_typed_memory_is_taken` |
+| Console and Serial console buttons side by side; serial is for debugging, wanted it in the VM menu | `the_toolbar_has_one_button_to_switch_views_and_none_for_serial`, `the_serial_console_is_tucked_in_the_vm_menu_not_the_view_menu`, `main_window_vm_menu` snapshot |
 
 ## Checks
 

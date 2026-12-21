@@ -635,6 +635,7 @@ impl MainWindow {
             autostart: self.active_autostart(),
             tray: self.tray,
             serial: self.serial_available(),
+            serial_shown: self.active.is_some_and(|i| self.tabs[i].serial),
             popped_out: self.active.is_some_and(|i| {
                 self.popped
                     .contains_key(&(self.tabs[i].host, self.tabs[i].name.clone()))
@@ -3520,18 +3521,6 @@ impl MainWindow {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_console(cx)))
             }
         });
-        let serial = running.then(|| {
-            self.tool_button(
-                "tool-serial",
-                Icon::Terminal,
-                "Serial console",
-                None,
-                self.serial_available(),
-                None,
-                cx,
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_serial(cx)))
-        });
         let console_tools = console.then(|| {
             [
                 self.tool_button(
@@ -3599,7 +3588,6 @@ impl MainWindow {
                     .child(usb)
                     .when(view_toggle.is_some(), |d| d.child(sep()))
                     .children(view_toggle)
-                    .children(serial)
                     .children(console_tools.into_iter().flatten())
                     .children(pop),
             )

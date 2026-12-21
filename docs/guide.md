@@ -95,9 +95,10 @@ display** button on its Summary page.
 
 ### Serial console
 
-A running VM's serial console (toolbar terminal button, or View > Serial
-Console) shows the guest's first serial port as text. It's handy for servers
-without graphics, or when the display won't come up. Click in it to type.
+A running VM's serial console (VM > Serial Console) shows the guest's first
+serial port as text. It's handy for servers without graphics, or when the
+display won't come up. Click in it to type. Pick the menu item again, or the
+toolbar's **Console** button, to go back to the display.
 
 ### Not supported yet
 

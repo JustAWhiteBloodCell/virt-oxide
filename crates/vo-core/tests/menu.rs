@@ -17,6 +17,7 @@ fn ctx(state: Option<PowerState>) -> MenuContext {
         library_open: true,
         toolbar_labels: false,
         serial: true,
+        serial_shown: false,
         popped_out: false,
         autostart: false,
         tray: false,
@@ -99,6 +100,7 @@ fn the_vm_menu_follows_the_power_state() {
             "Send Ctrl+Alt+Del",
             "Send Key",
             "Type Text…",
+            "Serial Console",
             "Settings…",
             "Start with Host",
             "Snapshot Manager…",
@@ -133,7 +135,6 @@ fn view_switches_console_and_summary_only_for_a_running_vm() {
             "Show Toolbar Labels",
             "Console",
             "Summary",
-            "Serial Console",
             "Full Screen",
             "Open in New Window",
             "Switch Light/Dark Theme"
@@ -179,6 +180,7 @@ fn tabs_lists_home_and_every_open_tab_with_the_current_one_checked() {
         library_open: true,
         toolbar_labels: false,
         serial: true,
+        serial_shown: false,
         popped_out: false,
         autostart: false,
         tray: false,
@@ -316,7 +318,38 @@ fn serial_console_is_greyed_out_for_a_vm_without_a_serial_port() {
         ..ctx(Some(PowerState::Running))
     };
     let all = menus(&without);
-    assert!(!enabled(menu(&all, "View")).contains(&"Serial Console"));
+    assert!(!enabled(menu(&all, "VM")).contains(&"Serial Console"));
     let with = menus(&ctx(Some(PowerState::Running)));
-    assert!(enabled(menu(&with, "View")).contains(&"Serial Console"));
+    assert!(enabled(menu(&with, "VM")).contains(&"Serial Console"));
+}
+
+#[test]
+fn the_serial_console_is_tucked_in_the_vm_menu_not_the_view_menu() {
+    // Will: "i would never use serial console outside of debugging so
+    // maybe hide it in the VM tab".
+    let all = menus(&ctx(Some(PowerState::Running)));
+    assert!(
+        !menu(&all, "View")
+            .items
+            .iter()
+            .any(|i| i.command == Command::SerialConsole)
+    );
+    let item = |all: &[Menu]| {
+        menu(all, "VM")
+            .items
+            .iter()
+            .find(|i| i.command == Command::SerialConsole)
+            .cloned()
+            .expect("VM > Serial Console")
+    };
+    let serial = item(&all);
+    assert_eq!(serial.label, "Serial Console");
+    assert!(serial.enabled);
+    assert!(!serial.checked);
+    // Ticked while it shows, and picking it again goes back.
+    let shown = MenuContext {
+        serial_shown: true,
+        ..ctx(Some(PowerState::Running))
+    };
+    assert!(item(&menus(&shown)).checked);
 }
