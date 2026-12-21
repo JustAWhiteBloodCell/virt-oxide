@@ -134,10 +134,10 @@ pub fn display_address(live_xml: &str, wanted: &str) -> Result<(String, u16), Tu
     Ok((address.to_owned(), port as u16))
 }
 
-/// Arguments for `ssh` that forward its stdio to `address:port`.
-pub fn tunnel_args(t: &SshTarget, address: &str, port: u16) -> Vec<String> {
-    // No terminal to ask for a password on: keys or an agent only, like
-    // libvirt's own ssh transport in a GUI.
+/// The user, port and key of libvirt's connection, and no password
+/// prompts: there is no terminal to ask on, so keys or an agent only, like
+/// libvirt's own ssh transport in a GUI.
+fn ssh_options(t: &SshTarget) -> Vec<String> {
     let mut args = vec!["-o".to_owned(), "BatchMode=yes".to_owned()];
     if let Some(p) = t.port {
         args.extend(["-p".to_owned(), p.to_string()]);
@@ -145,6 +145,19 @@ pub fn tunnel_args(t: &SshTarget, address: &str, port: u16) -> Vec<String> {
     if let Some(k) = &t.keyfile {
         args.extend(["-i".to_owned(), k.clone()]);
     }
+    args
+}
+
+/// Arguments for `ssh` that run `command` on the host.
+pub fn exec_args(t: &SshTarget, command: &str) -> Vec<String> {
+    let mut args = ssh_options(t);
+    args.extend([t.destination(), command.to_owned()]);
+    args
+}
+
+/// Arguments for `ssh` that forward its stdio to `address:port`.
+pub fn tunnel_args(t: &SshTarget, address: &str, port: u16) -> Vec<String> {
+    let mut args = ssh_options(t);
     let target = if address.contains(':') {
         format!("[{address}]:{port}")
     } else {

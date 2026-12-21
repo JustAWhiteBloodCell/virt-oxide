@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use vo_model::{Domain, PowerState};
 
+pub mod freebsd;
 #[cfg(feature = "libvirt")]
 mod real;
 pub mod tunnel;

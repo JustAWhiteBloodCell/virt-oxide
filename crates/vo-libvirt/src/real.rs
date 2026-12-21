@@ -674,6 +674,12 @@ impl Hypervisor for LibvirtHypervisor {
     }
 
     fn host_nics(&self) -> Result<Vec<HostNic>> {
+        // bhyve has no node devices: ask the host's ifconfig.
+        if self.uri.starts_with("bhyve") {
+            return crate::freebsd::run_on_host(&self.uri, "ifconfig")
+                .map(|t| crate::freebsd::parse_ifconfig(&t))
+                .map_err(|e| HypervisorError::Libvirt(e.to_string()));
+        }
         let devs = self
             .conn
             .list_all_node_devices(virt::sys::VIR_CONNECT_LIST_NODE_DEVICES_CAP_NET)

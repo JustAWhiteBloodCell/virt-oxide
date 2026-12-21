@@ -789,7 +789,9 @@ impl NetworkEditor {
                 .child(mono(name.to_owned()))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_nic(&owned, cx)))
         });
-        let empty = if bridges {
+        let empty = if bridges && self.driver == Driver::Bhyve {
+            "No bridges on this host. Create one first: in /etc/rc.conf, cloned_interfaces=\"bridge0\" and ifconfig_bridge0=\"addm em0 up\" with your wired card for em0."
+        } else if bridges {
             "No bridges on this host. Create one (for example br0 on your wired card) first."
         } else {
             "No network cards found on this host."
