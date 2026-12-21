@@ -182,7 +182,7 @@ Typical path:
 1. **Installer disc image (ISO)**.
 2. **Browse…** the host's storage pools for ISOs.
 3. **Existing disk image**, to boot a disk you already have.
-4. **Import a VMware VM or appliance** (`.vmx`, `.ova`).
+4. **Import a VMware VM or appliance** (`.vmx`, `.ova`, `.ovf`).
 5. **What was detected** from the ISO, and the defaults that follow.
 6. **Help** explains the step you're on.
 7. **Next** step.
