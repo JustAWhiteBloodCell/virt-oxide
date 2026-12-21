@@ -69,6 +69,7 @@ fn file_and_edit_hold_the_app_commands() {
             "Command Palette…",
             "Virtual Network Editor",
             "Virtual Storage Manager",
+            "Set Up 3D Acceleration…",
             "Send System Keys to the VM"
         ]
     );

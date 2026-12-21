@@ -7,6 +7,7 @@ pub mod connections;
 pub mod console;
 pub mod desktop_entry;
 pub mod fixtures;
+pub mod host_3d;
 pub mod host_keys;
 pub mod icons;
 pub mod main_window;

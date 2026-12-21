@@ -22,6 +22,7 @@ use vo_model::{Domain, PowerState};
 use crate::connect::{ConnectDialog, ConnectEvent, TestStatus};
 use crate::connections::{ConnRow, ConnectionManager, ConnectionsEvent};
 use crate::console::{ConsoleView, ConsoleViewEvent};
+use crate::host_3d::{Host3dDialog, Host3dEvent};
 use crate::icons::{self, Icon};
 use crate::networks::{NetworkEditor, NetworkEditorEvent};
 use crate::palette::{CommandPalette, PaletteEvent};
@@ -208,6 +209,8 @@ pub struct MainWindow {
     customize_pending: Option<(VmKey, bool)>,
     /// Power on this VM when its Settings close.
     start_after_settings: Option<VmKey>,
+    /// Set Up 3D Acceleration, for this host.
+    host3d: Option<(usize, Entity<Host3dDialog>, Subscription)>,
     /// Checks whether QEMU can reach local images; `None` doesn't check.
     path_access: Option<Rc<dyn PathAccess>>,
     /// Asking how to let QEMU reach images, before going on with this.
@@ -331,6 +334,7 @@ impl MainWindow {
             customize_pending: None,
             start_after_settings: None,
             path_access: None,
+            host3d: None,
             path_fix: None,
             full_screen: false,
             delete_vm: None,
@@ -685,6 +689,20 @@ impl MainWindow {
                 Command::ConnectionManager => self.open_connections(window, cx),
                 Command::NetworkEditor => self.open_networks(window, cx),
                 Command::StorageManager => self.open_storage(window, cx),
+                Command::Setup3d => {
+                    let host = self
+                        .active
+                        .map(|i| self.tabs[i].host)
+                        .filter(|h| self.links[*h].is_some())
+                        .or_else(|| self.tool_host());
+                    match host {
+                        Some(h) => self.open_host_3d(h, None, cx),
+                        None => {
+                            self.notice = Some("Connect to a host to set up 3D on it.".into());
+                            cx.notify();
+                        }
+                    }
+                }
                 Command::ToggleTheme => self.toggle_theme(cx),
                 Command::PowerOn => self.power(Power::On, cx),
                 Command::Resume => self.power(Power::Resume, cx),
@@ -1325,6 +1343,10 @@ impl MainWindow {
                 this.open_browser(host, BrowseKind::Iso, BrowseFor::Settings, cx);
                 return;
             }
+            if *ev == SettingsEvent::Setup3d {
+                this.open_host_3d(host, None, cx);
+                return;
+            }
             if let SettingsEvent::Save {
                 xml,
                 snapshot_first,
@@ -1456,6 +1478,29 @@ impl MainWindow {
                 })
             })
             .or_else(|| (0..self.hosts.len()).find(|&h| self.links[h].is_some()))
+    }
+
+    /// Opens Set Up 3D Acceleration for `host`, and reads the host.
+    /// `reason`: why, when a VM couldn't power on.
+    pub fn open_host_3d(&mut self, host: usize, reason: Option<String>, cx: &mut Context<Self>) {
+        let label = host_label(&self.hosts[host]);
+        let local = self.hosts[host].kind != HostKind::Ssh;
+        let dialog = cx.new(|_| Host3dDialog::new(label, local, reason));
+        let sub = cx.subscribe(&dialog, move |this, _, ev: &Host3dEvent, cx| {
+            match ev {
+                Host3dEvent::Apply(script) => this.send(host, HostCommand::Setup3d(script.clone())),
+                Host3dEvent::Recheck => this.send(host, HostCommand::Probe3d),
+                Host3dEvent::Close => this.host3d = None,
+            }
+            cx.notify();
+        });
+        self.send(host, HostCommand::Probe3d);
+        self.host3d = Some((host, dialog, sub));
+        cx.notify();
+    }
+
+    pub fn host_3d_dialog(&self) -> Option<Entity<Host3dDialog>> {
+        self.host3d.as_ref().map(|(_, d, _)| d.clone())
     }
 
     /// Opens the Virtual Storage Manager for the same host the network
@@ -2715,6 +2760,20 @@ impl MainWindow {
                     m.update(cx, |m, cx| m.set_storage(view, cx));
                 }
             }
+            HostEvent::Host3d(probe) => {
+                if let Some((h, d, _)) = &self.host3d
+                    && *h == host
+                {
+                    d.update(cx, |d, cx| d.set_probe(probe, cx));
+                }
+            }
+            HostEvent::Host3dApplied(result) => {
+                if let Some((h, d, _)) = &self.host3d
+                    && *h == host
+                {
+                    d.update(cx, |d, cx| d.set_applied(result, cx));
+                }
+            }
             HostEvent::Networks { list, nics, notes } => {
                 if let Some((h, e, _)) = &self.networks
                     && *h == host
@@ -2887,6 +2946,17 @@ impl MainWindow {
                     m.update(cx, |m, cx| m.set_error(msg, cx));
                 }
                 self.notice = Some(format!("Could not {action} {name}: {error}"));
+                // The host isn't set up for the VM's 3D: offer to set it up.
+                if action == HostCommand::Start(String::new()).verb()
+                    && self.host3d.is_none()
+                    && vo_core::host_3d::is_3d_start_error(&error)
+                {
+                    let reason = format!(
+                        "{name} couldn't power on: this host isn't set up for its 3D acceleration. QEMU said: {}",
+                        error.trim()
+                    );
+                    self.open_host_3d(host, Some(reason), cx);
+                }
                 // QEMU couldn't open an image: offer to fix that and retry.
                 if action == HostCommand::Start(String::new()).verb()
                     && self.path_fix.is_none()
@@ -4784,7 +4854,9 @@ impl MainWindow {
     /// The open dialog, drawn as a modal layer over the window (VMware's
     /// dialogs are modal; a layer works the same on X11 and Wayland).
     fn modal(&self) -> Option<impl IntoElement> {
-        let (content, w, h) = if let Some((_, _, _, d, _)) = &self.path_fix {
+        let (content, w, h) = if let Some((_, d, _)) = &self.host3d {
+            (d.clone().into_any_element(), 760., 600.)
+        } else if let Some((_, _, _, d, _)) = &self.path_fix {
             (d.clone().into_any_element(), 640., 420.)
         } else if let Some((d, _)) = &self.wizard {
             (d.clone().into_any_element(), 920., 620.)

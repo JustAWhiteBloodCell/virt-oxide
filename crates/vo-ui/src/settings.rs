@@ -71,6 +71,8 @@ pub enum SettingsEvent {
     },
     /// Browse… for an ISO for the CD/DVD drive shown.
     BrowseIso,
+    /// Set Up 3D… on the Display page: check and fix the host for 3D.
+    Setup3d,
     /// Cancel, or OK with nothing changed.
     Close,
 }
@@ -2581,6 +2583,10 @@ impl SettingsDialog {
                 &passed,
             ));
         }
+        out.extend(vo_core::gpu::display_device_checks(
+            d3.accel,
+            self.resources.qemu_3d.as_ref(),
+        ));
         if d3.accel == Accel::Venus {
             out.extend(vo_core::gpu::venus_checks(
                 self.resources.hypervisor_version,
@@ -2865,9 +2871,22 @@ impl SettingsDialog {
                         .bg(t.panel)
                         .child(
                             div()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .flex()
+                                .items_center()
+                                .justify_between()
                                 .pb(px(4.))
-                                .child("Host checks"),
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Host checks"))
+                                .when(d3.accel != Accel::Basic, |d| {
+                                    d.child(
+                                        crate::widgets::button(&t, "Set Up 3D on Host…")
+                                            .id("settings-setup-3d")
+                                            .debug_selector(|| "settings-setup-3d".into())
+                                            .active(|s| s.opacity(0.75))
+                                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                                cx.emit(SettingsEvent::Setup3d)
+                                            })),
+                                    )
+                                }),
                         )
                         .children(checks.into_iter().map(|c| {
                             let (mark, color) = match c.level {

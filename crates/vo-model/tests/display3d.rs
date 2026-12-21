@@ -232,3 +232,34 @@ fn removing_a_pci_device_keeps_the_others() {
     assert_eq!(d.pci_hostdevs().len(), 1);
     assert!(d.to_xml().contains("keep-me"));
 }
+
+/// libvirt 12.6+ writes the virtio device it picked into the XML. A VM
+/// defined while the host's QEMU had no `virtio-vga-gl` keeps the 2D
+/// `virtio-vga` it fell back to, which then refuses `venus` ("Property
+/// 'virtio-vga.venus' not found"). Switching 3D lets libvirt pick again.
+#[test]
+fn switching_3d_lets_libvirt_pick_the_3d_display_device_again() {
+    let fell_back = "<domain type='kvm'>
+  <name>default-ubuntu-gpu-test</name>
+  <memory unit='KiB'>4194304</memory>
+  <devices>
+    <graphics type='vnc' port='-1' autoport='yes'/>
+    <video>
+      <model type='virtio' heads='1' primary='yes' device='virtio-vga'>
+        <acceleration accel3d='yes'/>
+      </model>
+    </video>
+  </devices>
+</domain>";
+    for accel in [Accel::Venus, Accel::Virgl, Accel::Basic] {
+        let mut d = Domain::parse(fell_back).unwrap();
+        d.set_display3d(&Display3d {
+            accel,
+            render_node: None,
+        });
+        let xml = d.to_xml();
+        assert!(!xml.contains("device=\"virtio-vga\""), "{accel:?}: {xml}");
+        // A '-gl' device without 3D is refused too.
+        assert!(!xml.contains("device="), "{accel:?}: {xml}");
+    }
+}

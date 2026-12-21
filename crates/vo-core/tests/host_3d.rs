@@ -1,0 +1,614 @@
+//! Set Up 3D Acceleration: reading what a host lacks for virgl and Venus
+//! (on made-up hosts: a Fedora with SELinux and an Ubuntu with AppArmor,
+//! as they come out of the box) and the root script that fixes it, run
+//! against those hosts with the package manager and friends stubbed out.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use vo_core::host_3d::{
+    Fix, PROBE_SCRIPT, Probe, RenderNode, State, Step, StepId, apparmor_rules, fix_script,
+    is_3d_start_error, steps,
+};
+
+/// A scratch directory for one test, empty.
+fn scratch(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("vo-host3d-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn write(root: &Path, path: &str, text: &str) {
+    let p = root.join(path.trim_start_matches('/'));
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, text).unwrap();
+}
+
+fn executable(root: &Path, path: &str, text: &str) -> PathBuf {
+    write(root, path, text);
+    let p = root.join(path.trim_start_matches('/'));
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// QEMU 8.2 as Ubuntu ships it: only the 2D virtio-vga until
+/// qemu-system-modules-opengl is installed.
+const HELP_2D_ONLY: &str = r#"Display devices:
+name "virtio-gpu-device", bus virtio-bus
+name "virtio-gpu-pci", bus PCI, alias "virtio-gpu"
+name "virtio-vga", bus PCI
+"#;
+
+/// QEMU with its GL display devices (and the virtio-mmio one, which isn't
+/// for a PC).
+const HELP_GL: &str = r#"Display devices:
+name "virtio-gpu-device", bus virtio-bus
+name "virtio-gpu-gl-device", bus virtio-bus
+name "virtio-gpu-gl-pci", bus PCI, alias "virtio-gpu-gl"
+name "virtio-gpu-pci", bus PCI, alias "virtio-gpu"
+name "virtio-vga", bus PCI
+name "virtio-vga-gl", bus PCI
+"#;
+
+/// A fake `qemu-system-x86_64` printing `help`; `gl_help` is what it says
+/// for `-device virtio-vga-gl,help`.
+fn fake_qemu(root: &Path, help: &str, gl_help: &str) -> String {
+    let p = executable(
+        root,
+        "/bin/qemu-system-x86_64",
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n  '-device help') cat <<'EOF'\n{help}EOF\n;;\n  '-device virtio-vga-gl,help'|'-device virtio-gpu-gl-pci,help') echo \"{gl_help}\" >&2; exit 1;;\nesac\n"
+        ),
+    );
+    p.display().to_string()
+}
+
+fn run_probe(root: &Path, qemu: &str) -> Probe {
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(PROBE_SCRIPT)
+        .env("ROOT", root)
+        .env("QEMU", qemu)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Probe::parse(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Fedora as installed: SELinux enforcing, QEMU without its GL devices,
+/// no render server, only lavapipe, a render node for the render group
+/// alone and libvirt's seccomp sandbox on (the default: no line for it).
+fn fedora(name: &str) -> (PathBuf, String) {
+    let root = scratch(name);
+    write(
+        &root,
+        "/etc/os-release",
+        "NAME=\"Fedora Linux\"\nID=fedora\nVERSION_ID=43\n",
+    );
+    write(
+        &root,
+        "/etc/passwd",
+        "root:x:0:0::/root:/bin/bash\nqemu:x:107:107:qemu user:/:/sbin/nologin\n",
+    );
+    write(
+        &root,
+        "/etc/group",
+        "root:x:0:\nkvm:x:36:qemu\nqemu:x:107:\n",
+    );
+    write(
+        &root,
+        "/etc/libvirt/qemu.conf",
+        "# The user for QEMU processes\n#user = \"qemu\"\n#seccomp_sandbox = 1\n",
+    );
+    write(&root, "/dev/dri/renderD128", "");
+    std::fs::set_permissions(
+        root.join("dev/dri/renderD128"),
+        std::fs::Permissions::from_mode(0o660),
+    )
+    .unwrap();
+    write(&root, "/sys/class/drm/renderD128/device/vendor", "0x1002\n");
+    write(&root, "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json", "{}");
+    write(&root, "/sys/fs/selinux/enforce", "1");
+    let qemu = fake_qemu(&root, HELP_2D_ONLY, "Device 'virtio-vga-gl' not found");
+    (root, qemu)
+}
+
+/// Ubuntu with everything but AppArmor's rules: GL devices whose
+/// properties can't be listed without a display (as on Ubuntu), a module
+/// that has Venus, the render server, RADV, an open render node and the
+/// sandbox off.
+fn ubuntu(name: &str) -> (PathBuf, String) {
+    let root = scratch(name);
+    write(
+        &root,
+        "/etc/os-release",
+        "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n",
+    );
+    write(
+        &root,
+        "/etc/passwd",
+        "root:x:0:0::/root:/bin/bash\nlibvirt-qemu:x:64055:994:Libvirt Qemu,,,:/var/lib/libvirt:/usr/sbin/nologin\n",
+    );
+    write(
+        &root,
+        "/etc/group",
+        "root:x:0:\nkvm:x:993:libvirt-qemu\nrender:x:992:\nlibvirt-qemu:x:994:\n",
+    );
+    write(&root, "/etc/libvirt/qemu.conf", "seccomp_sandbox = 0\n");
+    write(&root, "/dev/dri/renderD128", "");
+    std::fs::set_permissions(
+        root.join("dev/dri/renderD128"),
+        std::fs::Permissions::from_mode(0o666),
+    )
+    .unwrap();
+    write(&root, "/sys/class/drm/renderD128/device/vendor", "0x1002\n");
+    write(
+        &root,
+        "/usr/share/vulkan/icd.d/radeon_icd.x86_64.json",
+        "{}",
+    );
+    write(&root, "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json", "{}");
+    executable(&root, "/usr/libexec/virgl_render_server", "#!/bin/sh\n");
+    write(&root, "/sys/module/apparmor/parameters/enabled", "Y\n");
+    write(
+        &root,
+        "/etc/apparmor.d/abstractions/libvirt-qemu",
+        "  #include <abstractions/base>\n  include if exists <abstractions/libvirt-qemu.d>\n  include if exists <local/abstractions/libvirt-qemu>\n",
+    );
+    let so = "/usr/lib/x86_64-linux-gnu/qemu/hw-display-virtio-gpu-gl.so";
+    write(&root, so, "\x7fELF...venus...blob");
+    let module = root.join(so.trim_start_matches('/'));
+    let qemu = fake_qemu(
+        &root,
+        HELP_GL,
+        &format!(
+            "qemu-system-x86_64: -device virtio-vga-gl,help: failed to open module: {}: undefined symbol: qemu_egl_display",
+            module.display()
+        ),
+    );
+    (root, qemu)
+}
+
+fn step(steps: &[Step], id: StepId) -> &Step {
+    steps
+        .iter()
+        .find(|s| s.id == id)
+        .unwrap_or_else(|| panic!("{id:?} in {steps:#?}"))
+}
+
+#[test]
+fn a_fresh_fedora_lacks_the_gl_package_the_sandbox_and_selinux_room() {
+    let (root, qemu) = fedora("fedora");
+    let p = run_probe(&root, &qemu);
+    assert_eq!(p.os, "fedora");
+    assert_eq!(p.qemu.as_deref(), Some(qemu.as_str()));
+    assert!(p.gl_devices.is_empty(), "{p:?}");
+    assert!(!p.venus);
+    assert_eq!(p.seccomp, Some(true), "no line: libvirt's default, on");
+    assert_eq!(p.user.as_deref(), Some("qemu"));
+    assert_eq!(p.groups, ["kvm", "qemu"]);
+    assert_eq!(p.render_nodes.len(), 1);
+    assert_eq!(
+        (
+            p.render_nodes[0].path.as_str(),
+            p.render_nodes[0].mode,
+            p.render_nodes[0].vendor.as_str()
+        ),
+        ("/dev/dri/renderD128", 0o660, "0x1002")
+    );
+    assert_eq!(p.vulkan, ["lvp"]);
+    assert_eq!(p.selinux, Some(true));
+    assert!(!p.apparmor);
+
+    let s = steps(&p);
+    let gl = step(&s, StepId::GlDevices);
+    assert_eq!(gl.state, State::Needed);
+    assert_eq!(
+        gl.fix,
+        Some(Fix::Packages(vec![
+            "qemu-device-display-virtio-gpu-gl".into(),
+            "qemu-device-display-virtio-gpu-pci-gl".into(),
+            "qemu-device-display-virtio-vga-gl".into(),
+        ]))
+    );
+    assert_eq!(
+        step(&s, StepId::Venus).state,
+        State::Unknown,
+        "asked again once installed"
+    );
+    assert_eq!(
+        step(&s, StepId::RenderServer).fix,
+        Some(Fix::Packages(vec!["virglrenderer".into()]))
+    );
+    assert_eq!(
+        step(&s, StepId::Vulkan).fix,
+        Some(Fix::Packages(vec!["mesa-vulkan-drivers".into()]))
+    );
+    assert_eq!(step(&s, StepId::RenderAccess).state, State::Needed);
+    assert_eq!(step(&s, StepId::Seccomp).state, State::Needed);
+    assert_eq!(
+        step(&s, StepId::SeLinux).state,
+        State::Unknown,
+        "only root can list modules"
+    );
+    assert!(s.iter().all(|s| s.id != StepId::AppArmor), "{s:#?}");
+}
+
+#[test]
+fn an_ubuntu_with_venus_needs_only_apparmor_rules() {
+    let (root, qemu) = ubuntu("ubuntu");
+    let p = run_probe(&root, &qemu);
+    assert_eq!(p.gl_devices, ["virtio-gpu-gl-pci", "virtio-vga-gl"]);
+    assert!(p.venus, "found in the module QEMU couldn't load for help");
+    assert_eq!(
+        p.render_server.as_deref(),
+        Some("/usr/libexec/virgl_render_server")
+    );
+    assert_eq!(p.vulkan, ["lvp", "radeon"]);
+    assert_eq!(p.seccomp, Some(false));
+    assert_eq!(p.user.as_deref(), Some("libvirt-qemu"));
+    assert!(p.apparmor);
+    assert_eq!(
+        p.apparmor_file.as_deref(),
+        Some("/etc/apparmor.d/abstractions/libvirt-qemu.d/virt-oxide-venus")
+    );
+    let s = steps(&p);
+    let not_ready: Vec<StepId> = s
+        .iter()
+        .filter(|s| s.state != State::Ready)
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(not_ready, [StepId::AppArmor], "{s:#?}");
+    assert!(s.iter().all(|s| s.id != StepId::SeLinux));
+}
+
+/// Runs the fix script as the wizard would, but against `root`, with the
+/// commands that change the system (dnf, apt-get, usermod, semodule,
+/// systemctl) logging what they were asked instead.
+fn run_fix(root: &Path, script: &str) -> (String, String) {
+    let bin = root.join("stub-bin");
+    for cmd in ["dnf", "apt-get", "usermod", "semodule", "systemctl"] {
+        executable(
+            root,
+            &format!("/stub-bin/{cmd}"),
+            &format!("#!/bin/sh\necho \"{cmd} $*\" >> \"$ROOT/log\"\n"),
+        );
+    }
+    let mut child = Command::new("sh")
+        .arg("-s")
+        .env("ROOT", root)
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        std::fs::read_to_string(root.join("log")).unwrap_or_default(),
+    )
+}
+
+#[test]
+fn setup_fixes_fedora_and_reads_the_host_back() {
+    let (root, qemu) = fedora("fedora-fix");
+    let p = run_probe(&root, &qemu);
+    let script = fix_script(&p);
+    let (out, log) = run_fix(&root, &script);
+    assert!(
+        log.contains("dnf install -y qemu-device-display-virtio-gpu-gl qemu-device-display-virtio-gpu-pci-gl qemu-device-display-virtio-vga-gl virglrenderer mesa-vulkan-drivers"),
+        "{log}"
+    );
+    // The node's group (here the test's own; "render" in place of root).
+    let group = match p.render_nodes[0].group.as_str() {
+        "root" | "" => "render",
+        g => g,
+    };
+    assert!(
+        log.contains(&format!("usermod -a -G {group} qemu")),
+        "{log}"
+    );
+    assert!(log.contains("semodule -i "), "{log}");
+    assert!(
+        log.contains("systemctl try-restart virtqemud.service"),
+        "{log}"
+    );
+    let conf = std::fs::read_to_string(root.join("etc/libvirt/qemu.conf")).unwrap();
+    assert!(conf.contains("\nseccomp_sandbox = 0\n"), "{conf}");
+    assert!(
+        conf.contains("#user = \"qemu\""),
+        "the rest is left alone: {conf}"
+    );
+    assert!(root.join("etc/libvirt/qemu.conf.virt-oxide.bak").exists());
+    // The script's own probe is what the wizard shows after.
+    let after = Probe::parse(&out);
+    assert_eq!(after.seccomp, Some(false), "{out}");
+    assert_eq!(step(&steps(&after), StepId::Seccomp).state, State::Ready);
+}
+
+#[test]
+fn setup_adds_apparmor_rules_once() {
+    let (root, qemu) = ubuntu("ubuntu-fix");
+    let p = run_probe(&root, &qemu);
+    let script = fix_script(&p);
+    assert!(
+        !script.contains("apt-get install"),
+        "nothing to install: {script}"
+    );
+    assert!(
+        !script.contains("restart=1"),
+        "libvirt needn't restart: {script}"
+    );
+    run_fix(&root, &script);
+    let file = root.join("etc/apparmor.d/abstractions/libvirt-qemu.d/virt-oxide-venus");
+    let rules = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        rules.contains("/usr/libexec/virgl_render_server rix,"),
+        "{rules}"
+    );
+    assert!(rules.contains("/dev/dri/renderD* rw,"), "{rules}");
+    let after = run_probe(&root, &qemu);
+    assert!(after.apparmor_ours);
+    assert!(
+        steps(&after).iter().all(|s| s.state == State::Ready),
+        "{:#?}",
+        steps(&after)
+    );
+}
+
+#[test]
+fn apparmor_rules_go_after_the_admins_own_local_ones() {
+    let (root, qemu) = ubuntu("ubuntu-local");
+    write(
+        &root,
+        "/etc/apparmor.d/abstractions/libvirt-qemu",
+        "  include if exists <local/abstractions/libvirt-qemu>\n",
+    );
+    write(
+        &root,
+        "/etc/apparmor.d/local/abstractions/libvirt-qemu",
+        "/srv/isos/** r,\n",
+    );
+    let p = run_probe(&root, &qemu);
+    assert_eq!(
+        p.apparmor_file.as_deref(),
+        Some("/etc/apparmor.d/local/abstractions/libvirt-qemu")
+    );
+    let script = fix_script(&p);
+    run_fix(&root, &script);
+    run_fix(&root, &script);
+    let local =
+        std::fs::read_to_string(root.join("etc/apparmor.d/local/abstractions/libvirt-qemu"))
+            .unwrap();
+    assert!(local.starts_with("/srv/isos/** r,\n"), "{local}");
+    assert_eq!(local.matches("# virt-oxide venus 1").count(), 1, "{local}");
+}
+
+#[test]
+fn libvirts_seccomp_setting_is_read_as_libvirt_reads_it() {
+    let read = |conf: &str, root: bool| {
+        Probe::parse(&format!("uid={}\n{conf}", if root { 0 } else { 1000 })).seccomp
+    };
+    assert_eq!(
+        read("seccomp=", false),
+        Some(true),
+        "commented out: the default"
+    );
+    assert_eq!(read("seccomp=1", false), Some(true));
+    assert_eq!(read("seccomp=0", false), Some(false));
+    assert_eq!(
+        read("seccomp=-1", false),
+        Some(false),
+        "-1: QEMU's default, none"
+    );
+    assert_eq!(read("", false), None, "unreadable");
+    assert_eq!(
+        read("", true),
+        Some(true),
+        "root reads it: no line is the default"
+    );
+}
+
+#[test]
+fn qemu_joins_the_group_that_owns_the_render_node() {
+    let node = |mode, group: &str| RenderNode {
+        path: "/dev/dri/renderD128".into(),
+        mode,
+        group: group.into(),
+        vendor: "0x8086".into(),
+    };
+    let probe = |mode, groups: &[&str]| Probe {
+        user: Some("libvirt-qemu".into()),
+        groups: groups.iter().map(|g| (*g).to_owned()).collect(),
+        render_nodes: vec![node(mode, "render")],
+        ..Default::default()
+    };
+    let access = |p: &Probe| step(&steps(p), StepId::RenderAccess).clone();
+    let s = access(&probe(0o660, &["kvm"]));
+    assert_eq!(s.state, State::Needed);
+    assert_eq!(
+        s.fix,
+        Some(Fix::Shell("usermod -a -G render libvirt-qemu".into()))
+    );
+    assert_eq!(
+        access(&probe(0o660, &["kvm", "render"])).state,
+        State::Ready
+    );
+    assert_eq!(access(&probe(0o666, &["kvm"])).state, State::Ready);
+    let none = Probe::default();
+    assert_eq!(access(&none).state, State::Blocked, "no GPU driver loaded");
+}
+
+#[test]
+fn a_qemu_without_venus_is_said_plainly_and_not_fixed() {
+    let p = Probe {
+        qemu: Some("/usr/bin/qemu-system-x86_64".into()),
+        gl_devices: vec!["virtio-vga-gl".into()],
+        venus: false,
+        ..Default::default()
+    };
+    let v = step(&steps(&p), StepId::Venus).clone();
+    assert_eq!(v.state, State::Blocked);
+    assert!(v.detail.contains("9.2"), "{}", v.detail);
+    assert!(v.fix.is_none());
+}
+
+#[test]
+fn each_distro_gets_its_own_package_names() {
+    let gl = |os: &str, like: &str| {
+        let p = Probe {
+            os: os.into(),
+            os_like: like.split_whitespace().map(str::to_owned).collect(),
+            qemu: Some("/usr/bin/qemu-system-x86_64".into()),
+            ..Default::default()
+        };
+        fix_script(&p)
+    };
+    assert!(
+        gl("ubuntu", "debian")
+            .contains("apt-get install -y qemu-system-modules-opengl libvirglrenderer1")
+    );
+    assert!(gl("ubuntu", "debian").contains("apt-get update"));
+    assert!(
+        gl("arch", "").contains("pacman -S --needed --noconfirm qemu-hw-display-virtio-gpu-gl")
+    );
+    assert!(
+        gl("opensuse-tumbleweed", "opensuse suse")
+            .contains("zypper --non-interactive install qemu-hw-display-virtio-gpu ")
+    );
+    assert!(
+        gl("rocky", "rhel centos fedora")
+            .contains("dnf install -y qemu-device-display-virtio-gpu-gl ")
+    );
+    // Somewhere unknown: nothing is guessed.
+    let unknown = Probe {
+        os: "gentoo".into(),
+        qemu: Some("/usr/bin/qemu-system-x86_64".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        step(&steps(&unknown), StepId::GlDevices).state,
+        State::Blocked
+    );
+}
+
+/// Every script setup can make is valid shell.
+#[test]
+fn fix_scripts_are_valid_shell() {
+    for (name, (root, qemu)) in [("f", fedora("syntax-f")), ("u", ubuntu("syntax-u"))] {
+        let script = fix_script(&run_probe(&root, &qemu));
+        let out = Command::new("sh")
+            .arg("-n")
+            .arg("-c")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// The exact error Will got: QEMU 2D virtio-vga given `venus`.
+#[test]
+fn power_on_errors_about_3d_are_recognised() {
+    let error = "libvirt: internal error: QEMU unexpectedly closed the monitor (vm='default-ubuntu-gpu-test'): 2026-12-21T17:25:27.327969Z qemu-system-x86_64: -device {\"driver\":\"virtio-vga\",\"id\":\"ua-video0\",\"max_outputs\":1,\"blob\":true,\"bus\":\"pcie.0\",\"addr\":\"0x1\",\"venus\":true,\"hostmem\":4294967296}: Property 'virtio-vga.venus' not found";
+    assert!(is_3d_start_error(error));
+    assert!(is_3d_start_error(
+        "unsupported configuration: this QEMU doesn't support the 'virtio-vga-gl' virtio video device frontend"
+    ));
+    assert!(!is_3d_start_error(
+        "Cannot access storage file '/home/will/a.iso': Permission denied"
+    ));
+}
+
+#[test]
+fn qemus_gl_display_devices_are_read_from_its_device_list() {
+    assert!(vo_core::nic::gl_devices(HELP_2D_ONLY).is_empty());
+    assert_eq!(
+        vo_core::nic::gl_devices(HELP_GL),
+        ["virtio-gpu-gl-pci", "virtio-vga-gl"]
+    );
+}
+
+/// The rules compile inside libvirt's QEMU profile, as virt-aa-helper
+/// loads it for each VM. Needs `apparmor_parser` and libvirt's AppArmor
+/// files (CI's real-stack job has both).
+#[test]
+fn apparmor_takes_the_rules_in_libvirts_qemu_profile() {
+    let etc = Path::new("/etc/apparmor.d");
+    let parser = ["/usr/sbin/apparmor_parser", "/sbin/apparmor_parser"]
+        .into_iter()
+        .find(|p| Path::new(p).exists());
+    let (Some(parser), true) = (parser, etc.join("abstractions/libvirt-qemu").exists()) else {
+        assert!(
+            std::env::var("VO_REAL_LIBVIRT").is_err(),
+            "the real stack has AppArmor and libvirt's profiles"
+        );
+        eprintln!("no apparmor_parser or libvirt AppArmor files: skipped");
+        return;
+    };
+    let base = scratch("apparmor");
+    for dir in ["abi", "abstractions", "tunables"] {
+        let ok = Command::new("cp")
+            .arg("-r")
+            .arg(etc.join(dir))
+            .arg(&base)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+    let check = |rules: &str| {
+        write(
+            &base,
+            "/abstractions/libvirt-qemu.d/virt-oxide-venus",
+            rules,
+        );
+        write(
+            &base,
+            "/profile",
+            "#include <tunables/global>\nprofile LIBVIRT_TEMPLATE flags=(attach_disconnected) {\n  #include <abstractions/libvirt-qemu>\n}\n",
+        );
+        Command::new(parser)
+            .args(["-Q", "-K", "-T", "-o", "/dev/null", "-b"])
+            .arg(&base)
+            .arg(base.join("profile"))
+            .output()
+            .unwrap()
+    };
+    for server in [Some("/usr/libexec/virgl_render_server"), None] {
+        let out = check(&apparmor_rules(server));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    // And the check can fail.
+    assert!(!check("/foo bogus,\n").status.success());
+}

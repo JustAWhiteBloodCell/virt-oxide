@@ -5,7 +5,7 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use vo_core::gpu::Level;
 use vo_model::{Accel, Domain};
 use vo_snap::{SnapContext, assert_snapshot};
-use vo_ui::settings::{SettingsDialog, SettingsPage};
+use vo_ui::settings::{SettingsDialog, SettingsEvent, SettingsPage};
 use vo_ui::{fixtures, theme::UI_FONT};
 
 fn dialog(cx: &mut TestAppContext) -> (Entity<SettingsDialog>, &mut VisualTestContext) {
@@ -83,6 +83,73 @@ fn venus_is_virgl_plus_vulkan(cx: &mut TestAppContext) {
             "{checks:?}"
         );
     });
+}
+
+/// Ubuntu's QEMU without qemu-system-modules-opengl: libvirt would give
+/// the VM a 2D virtio-vga, which refuses `venus` at power on. Settings
+/// says so before then, and offers to set the host up.
+#[gpui::test]
+fn venus_on_a_qemu_without_its_3d_display_says_so_and_offers_setup(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let mut resources = fixtures::local_resources();
+    resources.qemu_3d = Some(vo_core::host::Qemu3d::default());
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_resources(resources)
+    });
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = events.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, ev: &SettingsEvent, _| {
+            seen.borrow_mut().push(ev.clone())
+        })
+        .detach()
+    });
+    click(cx, "hardware-display");
+    assert!(
+        cx.debug_bounds("settings-setup-3d").is_none(),
+        "nothing to set up for 2D"
+    );
+    click(cx, "settings-accel-venus");
+    view.read_with(cx, |d, _| {
+        let checks = d.gpu_checks();
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.level == Level::Fail && c.text.contains("virtio-vga-gl")),
+            "{checks:?}"
+        );
+    });
+    click(cx, "settings-setup-3d");
+    assert_eq!(*events.borrow(), [SettingsEvent::Setup3d]);
+}
+
+/// A QEMU with the GL display but older than 9.2: virgl yes, Venus no.
+#[gpui::test]
+fn venus_on_a_qemu_without_venus_is_refused_in_the_checks(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let mut resources = fixtures::local_resources();
+    resources.qemu_3d = Some(vo_core::host::Qemu3d {
+        gl: vec!["virtio-vga-gl".into()],
+        venus: false,
+    });
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_resources(resources)
+    });
+    click(cx, "hardware-display");
+    click(cx, "settings-accel-venus");
+    let fails = |view: &Entity<SettingsDialog>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |d, _| {
+            d.gpu_checks()
+                .into_iter()
+                .filter(|c| c.level == Level::Fail)
+                .count()
+        })
+    };
+    assert_eq!(fails(&view, cx), 1);
+    click(cx, "settings-accel-virgl");
+    assert_eq!(fails(&view, cx), 0, "virgl works");
 }
 
 #[gpui::test]

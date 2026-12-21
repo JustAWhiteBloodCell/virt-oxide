@@ -115,6 +115,10 @@ pub fn local_resources() -> vo_core::host::HostResources {
         hypervisor_version: Some(10_001_000),
         nic_models: Vec::new(),
         qemu_devices: Vec::new(),
+        qemu_3d: Some(vo_core::host::Qemu3d {
+            gl: vec!["virtio-gpu-gl-pci".into(), "virtio-vga-gl".into()],
+            venus: true,
+        }),
         vulkan: Some(vec!["radeon".into()]),
         memory_kib: Some(32 << 20),
     }

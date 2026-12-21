@@ -1,0 +1,859 @@
+//! Setting a host up for 3D (virgl and Venus). Out of the box most
+//! distributions can't run Venus under libvirt at all:
+//!
+//! - QEMU's OpenGL display devices (`virtio-vga-gl`, `virtio-gpu-gl-pci`)
+//!   are a separate package. Without them libvirt quietly gives a 3D VM a
+//!   2D `virtio-vga`, which then refuses `venus`.
+//! - Venus runs in virglrenderer's render server, a process QEMU starts.
+//!   libvirt's default seccomp sandbox (`spawn=deny`) forbids that, and
+//!   SELinux (`setpgid` for `svirt_t`) and AppArmor (the render server,
+//!   Vulkan drivers and `/dev/dri`) block it too.
+//! - The emulator's user needs the GPU's render node, which some
+//!   distributions give only to the `render` group.
+//!
+//! [`PROBE_SCRIPT`] reads what a host has (here, or over the connection's
+//! ssh), [`steps`] says what is missing and [`fix_script`] puts it right as
+//! root. The fix script ends by probing again, so what it did is read back.
+
+use std::fmt::Write as _;
+
+/// Where the fix script's own probe starts in its output.
+pub const PROBE_MARK: &str = "--- virt-oxide probe";
+
+/// A shell function: prints `venus=1` if `$QEMU`'s OpenGL display has the
+/// `venus` property. Some builds can't list a GL device's properties
+/// (`-device virtio-vga-gl,help` fails to load the module without a
+/// display: "undefined symbol: qemu_egl_display"), so then the module
+/// itself is searched for the property's name.
+macro_rules! venus_check {
+    () => {
+        r#"venus_check() {
+  for d in virtio-vga-gl virtio-gpu-gl-pci; do
+    h=$("$QEMU" -device "$d,help" 2>&1)
+    case "$h" in *venus=*) echo "venus=1"; return;; esac
+    m=$(echo "$h" | sed -n 's/.*failed to open module: \([^:]*\.so\):.*/\1/p')
+    if [ -n "$m" ] && grep -aq venus "$m"; then echo "venus=1"; return; fi
+  done
+}
+"#
+    };
+}
+
+/// Prints what Venus needs on this host, a `key=value` a line. Reads files
+/// under `$ROOT` (empty: `/`) so tests can give it a made-up host, and
+/// asks `$QEMU` (the emulator libvirt uses) which devices it has.
+pub const PROBE_SCRIPT: &str = concat!(
+    r#"# virt-oxide: what 3D (virgl, Venus) needs on this host.
+R="${ROOT:-}"
+"#,
+    venus_check!(),
+    r#"
+osf() { sed -n "s/^$1=//p" "$R/etc/os-release" 2>/dev/null | head -n 1 | tr -d "\"'"; }
+echo "os=$(osf ID)"
+echo "os_like=$(osf ID_LIKE)"
+echo "uid=$(id -u)"
+if [ -n "${QEMU:-}" ] && command -v "$QEMU" >/dev/null 2>&1; then
+  echo "qemu=$QEMU"
+  "$QEMU" -device help 2>/dev/null | sed -n 's/^name "\(virtio-[a-z-]*-gl\(-[a-z]*\)\{0,1\}\)", bus PCI.*/device=\1/p'
+  venus_check
+fi
+conf="$R/etc/libvirt/qemu.conf"
+conf_user=
+if [ -r "$conf" ]; then
+  echo "seccomp=$(sed -n 's/^[[:space:]]*seccomp_sandbox[[:space:]]*=[[:space:]]*\(-\{0,1\}[0-9]*\).*/\1/p' "$conf" | tail -n 1)"
+  conf_user=$(sed -n 's/^[[:space:]]*user[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$conf" | tail -n 1)
+fi
+for u in "$conf_user" qemu libvirt-qemu; do
+  [ -n "$u" ] || continue
+  line=$(grep "^$u:" "$R/etc/passwd" 2>/dev/null | head -n 1)
+  [ -n "$line" ] || continue
+  echo "user=$u"
+  gid=$(echo "$line" | cut -d: -f4)
+  awk -F: -v u="$u" -v g="$gid" '{ if ($3 == g) print "group=" $1; n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) print "group=" $1 }' "$R/etc/group" 2>/dev/null
+  break
+done
+for n in "$R"/dev/dri/renderD*; do
+  [ -e "$n" ] || continue
+  b=${n##*/}
+  echo "render=${n#"$R"} $(stat -L -c '%a %G' "$n") $(cat "$R/sys/class/drm/$b/device/vendor" 2>/dev/null)"
+done
+for p in "$R"/usr/libexec/virgl_render_server "$R"/usr/local/libexec/virgl_render_server \
+  "$R"/usr/lib/virgl_render_server "$R"/usr/lib64/virgl_render_server \
+  "$R"/usr/lib/*/virgl_render_server "$R"/usr/lib/*/*/virgl_render_server "$R"/usr/libexec/*/virgl_render_server; do
+  [ -x "$p" ] && echo "render_server=${p#"$R"}"
+done
+for d in "$R"/usr/share/vulkan/icd.d "$R"/etc/vulkan/icd.d "$R"/usr/local/share/vulkan/icd.d; do
+  for f in "$d"/*.json; do [ -e "$f" ] && echo "vulkan=${f##*/}"; done
+done
+if [ -r "$R/sys/fs/selinux/enforce" ]; then
+  echo "selinux=$(cat "$R/sys/fs/selinux/enforce")"
+  if [ -z "$R" ] && [ "$(id -u)" = 0 ] && command -v semodule >/dev/null 2>&1; then
+    if semodule -l 2>/dev/null | grep -q '^virt_oxide_venus'; then echo "se_module=1"; else echo "se_module=0"; fi
+  fi
+fi
+a="$R/etc/apparmor.d/abstractions/libvirt-qemu"
+if [ "$(cat "$R/sys/module/apparmor/parameters/enabled" 2>/dev/null)" = Y ] && [ -r "$a" ]; then
+  echo "apparmor=1"
+  if grep -q 'abstractions/libvirt-qemu\.d' "$a"; then
+    echo "aa_file=/etc/apparmor.d/abstractions/libvirt-qemu.d/virt-oxide-venus"
+  elif grep -q 'local/abstractions/libvirt-qemu' "$a"; then
+    echo "aa_file=/etc/apparmor.d/local/abstractions/libvirt-qemu"
+  fi
+  for f in "$R"/etc/apparmor.d/abstractions/libvirt-qemu.d/virt-oxide-venus "$R"/etc/apparmor.d/local/abstractions/libvirt-qemu; do
+    grep -qs '^# virt-oxide venus 1$' "$f" && echo "aa_ours=1"
+  done
+fi
+exit 0
+"#
+);
+
+/// Prints `venus=1` if `$QEMU`'s 3D display takes `venus`.
+pub const VENUS_CHECK: &str = concat!(venus_check!(), "venus_check\n");
+
+/// The SELinux module the fix installs, in CIL (so `semodule` takes it
+/// as it is, with no compiler to install).
+pub const SELINUX_MODULE: &str =
+    "; virt-oxide: lets QEMU (svirt_t) start virglrenderer's Venus render
+; server, which runs in a process group of its own.
+(allow svirt_t self (process (setpgid)))
+";
+
+/// A render node: `/dev/dri/renderD128`, its permission bits, group and
+/// PCI vendor (`0x1002`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RenderNode {
+    pub path: String,
+    pub mode: u32,
+    pub group: String,
+    pub vendor: String,
+}
+
+/// What the probe found. `None` where it couldn't tell (a file only root
+/// can read).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Probe {
+    /// `/etc/os-release`'s `ID` and `ID_LIKE`.
+    pub os: String,
+    pub os_like: Vec<String>,
+    /// Ran as root (the fix script's probe), so `None`s mean "not set".
+    pub root: bool,
+    /// The emulator, if it ran and listed its devices.
+    pub qemu: Option<String>,
+    /// Its OpenGL display devices (`virtio-vga-gl`, `virtio-gpu-gl-pci`).
+    pub gl_devices: Vec<String>,
+    /// One of them has the `venus` property (QEMU 9.2+, built for it).
+    pub venus: bool,
+    /// libvirt's seccomp sandbox is on (the default) or off; `None` if
+    /// qemu.conf can't be read.
+    pub seccomp: Option<bool>,
+    /// The user QEMU runs as and its groups.
+    pub user: Option<String>,
+    pub groups: Vec<String>,
+    pub render_nodes: Vec<RenderNode>,
+    /// virglrenderer's render server, which Venus runs in.
+    pub render_server: Option<String>,
+    /// Vulkan drivers, by ICD name (`radeon`, `intel`, `lvp`).
+    pub vulkan: Vec<String>,
+    /// SELinux: `Some(true)` enforcing, `Some(false)` permissive.
+    pub selinux: Option<bool>,
+    /// virt-oxide's SELinux module is installed; `None` unless root asked.
+    pub selinux_module: Option<bool>,
+    /// AppArmor confines VMs.
+    pub apparmor: bool,
+    /// Where VM profiles take extra rules from, if anywhere.
+    pub apparmor_file: Option<String>,
+    /// virt-oxide's rules are there.
+    pub apparmor_ours: bool,
+}
+
+/// `radeon` of `radeon_icd.x86_64.json`.
+pub fn icd_name(file: &str) -> String {
+    let stem = file.split('.').next().unwrap_or(file);
+    stem.strip_suffix("_icd").unwrap_or(stem).to_owned()
+}
+
+impl Probe {
+    /// Reads [`PROBE_SCRIPT`]'s output (or the part of the fix script's
+    /// after [`PROBE_MARK`]).
+    pub fn parse(text: &str) -> Self {
+        let text = text
+            .split_once(PROBE_MARK)
+            .map(|(_, after)| after)
+            .unwrap_or(text);
+        let mut p = Self::default();
+        for line in text.lines() {
+            let Some((k, v)) = line.trim().split_once('=') else {
+                continue;
+            };
+            let v = v.trim();
+            match k {
+                "os" => p.os = v.to_owned(),
+                "os_like" => p.os_like = v.split_whitespace().map(str::to_owned).collect(),
+                "uid" => p.root = v == "0",
+                "qemu" => p.qemu = Some(v.to_owned()),
+                "device" if !p.gl_devices.iter().any(|d| d == v) => p.gl_devices.push(v.into()),
+                "venus" => p.venus = v == "1",
+                // Unset is libvirt's default: on. 0 turns it off, -1
+                // leaves it to QEMU, which has none.
+                "seccomp" => p.seccomp = Some(!matches!(v, "0" | "-1")),
+                "user" => p.user = Some(v.to_owned()),
+                "group" if !p.groups.iter().any(|g| g == v) => p.groups.push(v.into()),
+                "render" => {
+                    let mut f = v.split_whitespace();
+                    if let (Some(path), Some(mode)) = (f.next(), f.next()) {
+                        p.render_nodes.push(RenderNode {
+                            path: path.into(),
+                            mode: u32::from_str_radix(mode, 8).unwrap_or(0),
+                            group: f.next().unwrap_or_default().into(),
+                            vendor: f.next().unwrap_or_default().into(),
+                        });
+                    }
+                }
+                "render_server" if p.render_server.is_none() => {
+                    p.render_server = Some(v.to_owned())
+                }
+                "vulkan" => {
+                    let n = icd_name(v);
+                    if !p.vulkan.contains(&n) {
+                        p.vulkan.push(n);
+                    }
+                }
+                "selinux" => p.selinux = Some(v == "1"),
+                "se_module" => p.selinux_module = Some(v == "1"),
+                "apparmor" => p.apparmor = v == "1",
+                "aa_file" => p.apparmor_file = Some(v.to_owned()),
+                "aa_ours" => p.apparmor_ours = v == "1",
+                _ => {}
+            }
+        }
+        p.vulkan.sort();
+        if p.root {
+            // Root reads qemu.conf; no line means the default.
+            p.seccomp.get_or_insert(true);
+        }
+        p
+    }
+
+    fn family(&self) -> Family {
+        let is = |id: &str| self.os == id || self.os_like.iter().any(|l| l == id);
+        if is("fedora") || is("rhel") || is("centos") {
+            Family::Fedora
+        } else if is("debian") || is("ubuntu") {
+            Family::Debian
+        } else if is("arch") {
+            Family::Arch
+        } else if is("suse") || is("opensuse") || self.os.starts_with("opensuse") {
+            Family::Suse
+        } else {
+            Family::Unknown
+        }
+    }
+
+    /// Whether QEMU's user can open `n`.
+    fn can_open(&self, n: &RenderNode) -> bool {
+        self.user.as_deref() == Some("root")
+            || n.mode & 0o006 == 0o006
+            || (n.mode & 0o060 == 0o060 && self.groups.contains(&n.group))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Fedora,
+    Debian,
+    Arch,
+    Suse,
+    Unknown,
+}
+
+impl Family {
+    fn install(self, packages: &[String]) -> String {
+        let p = packages.join(" ");
+        match self {
+            Family::Fedora => format!("dnf install -y {p}"),
+            Family::Debian => format!("DEBIAN_FRONTEND=noninteractive apt-get install -y {p}"),
+            Family::Arch => format!("pacman -S --needed --noconfirm {p}"),
+            Family::Suse => format!("zypper --non-interactive install {p}"),
+            Family::Unknown => String::new(),
+        }
+    }
+
+    fn gl_packages(self) -> &'static [&'static str] {
+        match self {
+            Family::Fedora => &[
+                "qemu-device-display-virtio-gpu-gl",
+                "qemu-device-display-virtio-gpu-pci-gl",
+                "qemu-device-display-virtio-vga-gl",
+            ],
+            Family::Debian => &["qemu-system-modules-opengl"],
+            Family::Arch => &[
+                "qemu-hw-display-virtio-gpu-gl",
+                "qemu-hw-display-virtio-gpu-pci-gl",
+                "qemu-hw-display-virtio-vga-gl",
+            ],
+            Family::Suse => &[
+                "qemu-hw-display-virtio-gpu",
+                "qemu-hw-display-virtio-gpu-pci",
+                "qemu-hw-display-virtio-vga",
+            ],
+            Family::Unknown => &[],
+        }
+    }
+
+    fn virglrenderer(self) -> &'static [&'static str] {
+        match self {
+            Family::Fedora | Family::Arch => &["virglrenderer"],
+            Family::Debian | Family::Suse => &["libvirglrenderer1"],
+            Family::Unknown => &[],
+        }
+    }
+
+    /// Vulkan drivers for GPUs from these PCI vendors.
+    fn vulkan(self, vendors: &[&str]) -> Vec<&'static str> {
+        match self {
+            Family::Fedora | Family::Debian => vec!["mesa-vulkan-drivers"],
+            Family::Arch | Family::Suse => {
+                let (amd, intel) = match self {
+                    Family::Arch => ("vulkan-radeon", "vulkan-intel"),
+                    _ => ("libvulkan_radeon", "libvulkan_intel"),
+                };
+                let mut out = Vec::new();
+                if vendors.contains(&"0x1002") {
+                    out.push(amd);
+                }
+                if vendors.contains(&"0x8086") {
+                    out.push(intel);
+                }
+                out
+            }
+            Family::Unknown => Vec::new(),
+        }
+    }
+}
+
+/// How far along a step is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Nothing to do.
+    Ready,
+    /// Missing; the fix sees to it.
+    Needed,
+    /// Can't be read without root; the fix makes sure (doing nothing if
+    /// it's already so).
+    Unknown,
+    /// Missing, and virt-oxide can't fix it.
+    Blocked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StepId {
+    GlDevices,
+    Venus,
+    RenderServer,
+    Vulkan,
+    RenderAccess,
+    Seccomp,
+    SeLinux,
+    AppArmor,
+}
+
+impl StepId {
+    /// For `debug_selector`s: `host3d-step-seccomp`.
+    pub fn slug(self) -> &'static str {
+        match self {
+            StepId::GlDevices => "gl-devices",
+            StepId::Venus => "venus",
+            StepId::RenderServer => "render-server",
+            StepId::Vulkan => "vulkan",
+            StepId::RenderAccess => "render-access",
+            StepId::Seccomp => "seccomp",
+            StepId::SeLinux => "selinux",
+            StepId::AppArmor => "apparmor",
+        }
+    }
+}
+
+/// What a step changes when it's fixed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fix {
+    /// Install these packages.
+    Packages(Vec<String>),
+    /// Run these shell lines as root.
+    Shell(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub id: StepId,
+    pub title: &'static str,
+    pub state: State,
+    /// What was found, or what's wrong, in a sentence or two.
+    pub detail: String,
+    pub fix: Option<Fix>,
+}
+
+impl Step {
+    fn new(id: StepId, title: &'static str, state: State, detail: impl Into<String>) -> Self {
+        Self {
+            id,
+            title,
+            state,
+            detail: detail.into(),
+            fix: None,
+        }
+    }
+
+    fn fix(mut self, fix: Option<Fix>) -> Self {
+        // A step with nothing to run can't be fixed here.
+        if fix.is_none() && self.state == State::Needed {
+            self.state = State::Blocked;
+        }
+        self.fix = fix;
+        self
+    }
+}
+
+fn packages(family: Family, names: &[&str]) -> Option<Fix> {
+    (family != Family::Unknown && !names.is_empty())
+        .then(|| Fix::Packages(names.iter().map(|s| (*s).to_owned()).collect()))
+}
+
+/// Everything 3D needs on the host, in the order it's set up. Only the
+/// security system the host has is listed.
+pub fn steps(p: &Probe) -> Vec<Step> {
+    let family = p.family();
+    let mut out = Vec::new();
+
+    out.push(if p.qemu.is_none() {
+        Step::new(
+            StepId::GlDevices,
+            "QEMU's 3D display devices",
+            State::Blocked,
+            "Couldn't run this host's QEMU to see which display devices it has.",
+        )
+    } else if p.gl_devices.is_empty() {
+        Step::new(
+            StepId::GlDevices,
+            "QEMU's 3D display devices",
+            State::Needed,
+            "QEMU has no virtio-vga-gl or virtio-gpu-gl-pci here: they come in a separate package. Without them libvirt gives a 3D VM a 2D virtio-vga, and Venus can't start.",
+        )
+        .fix(packages(family, family.gl_packages()))
+    } else {
+        Step::new(
+            StepId::GlDevices,
+            "QEMU's 3D display devices",
+            State::Ready,
+            format!("QEMU has {}.", p.gl_devices.join(" and ")),
+        )
+    });
+
+    out.push(if p.venus {
+        Step::new(
+            StepId::Venus,
+            "Venus in QEMU",
+            State::Ready,
+            "QEMU's 3D display can run Venus.",
+        )
+    } else if p.qemu.is_some() && p.gl_devices.is_empty() {
+        Step::new(
+            StepId::Venus,
+            "Venus in QEMU",
+            State::Unknown,
+            "Checked once QEMU's 3D display devices are installed.",
+        )
+    } else {
+        Step::new(
+            StepId::Venus,
+            "Venus in QEMU",
+            State::Blocked,
+            "This host's QEMU has no Venus: it needs QEMU 9.2 or newer built with virglrenderer 1.0 or newer. virgl (OpenGL) still works.",
+        )
+    });
+
+    out.push(match &p.render_server {
+        Some(path) => Step::new(
+            StepId::RenderServer,
+            "Venus render server",
+            State::Ready,
+            format!("virglrenderer's render server is at {path}."),
+        ),
+        None => Step::new(
+            StepId::RenderServer,
+            "Venus render server",
+            State::Needed,
+            "virglrenderer's render server (virgl_render_server) isn't installed. Venus runs in it.",
+        )
+        .fix(packages(family, family.virglrenderer())),
+    });
+
+    let vendors: Vec<&str> = p.render_nodes.iter().map(|n| n.vendor.as_str()).collect();
+    let hw: Vec<&str> = p
+        .vulkan
+        .iter()
+        .map(String::as_str)
+        .filter(|d| *d != "lvp")
+        .collect();
+    out.push(if hw.is_empty() {
+        Step::new(
+            StepId::Vulkan,
+            "Vulkan driver for the GPU",
+            State::Needed,
+            if p.vulkan.is_empty() {
+                "The host has no Vulkan driver. Venus hands the guest's Vulkan calls to it."
+            } else {
+                "The host has only the software Vulkan driver (lavapipe), so Venus would draw on the CPU."
+            },
+        )
+        .fix(packages(family, &family.vulkan(&vendors)))
+    } else {
+        Step::new(
+            StepId::Vulkan,
+            "Vulkan driver for the GPU",
+            State::Ready,
+            format!("Vulkan: {}.", hw.join(", ")),
+        )
+    });
+
+    let user = p.user.clone().unwrap_or_else(|| "qemu".into());
+    out.push(if p.render_nodes.is_empty() {
+        Step::new(
+            StepId::RenderAccess,
+            "GPU access for QEMU",
+            State::Blocked,
+            "The host has no render node (/dev/dri/renderD*): no GPU driver is loaded.",
+        )
+    } else if p.render_nodes.iter().any(|n| p.can_open(n)) {
+        Step::new(
+            StepId::RenderAccess,
+            "GPU access for QEMU",
+            State::Ready,
+            format!("The “{user}” user can open the render node."),
+        )
+    } else {
+        let n = &p.render_nodes[0];
+        let group = if n.group.is_empty() || n.group == "root" {
+            "render".to_owned()
+        } else {
+            n.group.clone()
+        };
+        Step::new(
+            StepId::RenderAccess,
+            "GPU access for QEMU",
+            State::Needed,
+            format!(
+                "Only the “{group}” group can open {}, and VMs run as “{user}”, which isn't in it.",
+                n.path
+            ),
+        )
+        .fix(Some(Fix::Shell(format!("usermod -a -G {group} {user}"))))
+    });
+
+    let seccomp_fix = Some(Fix::Shell(SECCOMP_FIX.into()));
+    out.push(match p.seccomp {
+        Some(false) => Step::new(
+            StepId::Seccomp,
+            "QEMU sandbox lets Venus start",
+            State::Ready,
+            "libvirt's seccomp sandbox is off, so QEMU can start the render server.",
+        ),
+        Some(true) => Step::new(
+            StepId::Seccomp,
+            "QEMU sandbox lets Venus start",
+            State::Needed,
+            "libvirt's seccomp sandbox stops QEMU starting processes, and Venus's render server is one. Turning it off (seccomp_sandbox = 0) applies to every VM on this host; SELinux or AppArmor still confine them.",
+        )
+        .fix(seccomp_fix),
+        None => Step::new(
+            StepId::Seccomp,
+            "QEMU sandbox lets Venus start",
+            State::Unknown,
+            "Only root can read /etc/libvirt/qemu.conf. Its seccomp sandbox, on unless turned off, stops QEMU starting Venus's render server; setup turns it off (for every VM on this host).",
+        )
+        .fix(seccomp_fix),
+    });
+
+    if let Some(enforcing) = p.selinux {
+        let fix = Some(Fix::Shell(selinux_fix()));
+        out.push(match (enforcing, p.selinux_module) {
+            (_, Some(true)) => Step::new(
+                StepId::SeLinux,
+                "SELinux lets Venus start",
+                State::Ready,
+                "virt-oxide's SELinux module is installed.",
+            ),
+            (false, _) => Step::new(
+                StepId::SeLinux,
+                "SELinux lets Venus start",
+                State::Ready,
+                "SELinux is permissive, so it blocks nothing.",
+            ),
+            (true, Some(false)) => Step::new(
+                StepId::SeLinux,
+                "SELinux lets Venus start",
+                State::Needed,
+                "SELinux stops QEMU (svirt_t) putting the render server in its own process group (setpgid). Setup adds a module allowing just that.",
+            )
+            .fix(fix),
+            (true, None) => Step::new(
+                StepId::SeLinux,
+                "SELinux lets Venus start",
+                State::Unknown,
+                "SELinux stops QEMU (svirt_t) putting the render server in its own process group (setpgid). Setup adds a module allowing just that, if it isn't there yet.",
+            )
+            .fix(fix),
+        });
+    }
+
+    if p.apparmor {
+        out.push(match (&p.apparmor_file, p.apparmor_ours) {
+            (_, true) => Step::new(
+                StepId::AppArmor,
+                "AppArmor lets Venus start",
+                State::Ready,
+                "virt-oxide's rules are in libvirt's QEMU profile.",
+            ),
+            (Some(file), false) => Step::new(
+                StepId::AppArmor,
+                "AppArmor lets Venus start",
+                State::Needed,
+                format!(
+                    "libvirt's AppArmor profile for VMs doesn't let QEMU run the render server or load Vulkan drivers. Setup adds rules for that to {file}."
+                ),
+            )
+            .fix(Some(Fix::Shell(apparmor_fix(file, p.render_server.as_deref())))),
+            (None, false) => Step::new(
+                StepId::AppArmor,
+                "AppArmor lets Venus start",
+                State::Blocked,
+                "libvirt's AppArmor profile for VMs (abstractions/libvirt-qemu) takes no local rules, so virt-oxide can't add the ones Venus needs.",
+            ),
+        });
+    }
+    out
+}
+
+/// Whether anything is left that setup can do.
+pub fn anything_to_fix(steps: &[Step]) -> bool {
+    steps
+        .iter()
+        .any(|s| s.fix.is_some() && matches!(s.state, State::Needed | State::Unknown))
+}
+
+const SECCOMP_FIX: &str = r#"conf="${ROOT:-}/etc/libvirt/qemu.conf"
+[ -e "$conf.virt-oxide.bak" ] || cp -p "$conf" "$conf.virt-oxide.bak"
+if grep -Eq '^[[:space:]]*#?[[:space:]]*seccomp_sandbox[[:space:]]*=' "$conf"; then
+  sed -i -E 's/^[[:space:]]*#?[[:space:]]*seccomp_sandbox[[:space:]]*=.*/seccomp_sandbox = 0/' "$conf"
+else
+  echo 'seccomp_sandbox = 0' >> "$conf"
+fi
+restart=1"#;
+
+fn selinux_fix() -> String {
+    format!(
+        "t=$(mktemp -d)\ncat > \"$t/virt_oxide_venus.cil\" <<'EOF'\n{SELINUX_MODULE}EOF\nsemodule -i \"$t/virt_oxide_venus.cil\"\nrm -rf \"$t\""
+    )
+}
+
+/// AppArmor rules for VMs: virglrenderer's render server (run in QEMU's
+/// profile), the Vulkan drivers it loads and the GPU it opens.
+pub fn apparmor_rules(render_server: Option<&str>) -> String {
+    let mut r = String::from(
+        "# virt-oxide venus 1
+# Venus (Vulkan in VMs with 3D): QEMU starts virglrenderer's render
+# server, which loads the host's Vulkan driver and opens the GPU.
+/dev/dri/ r,
+/dev/dri/renderD* rw,
+/dev/udmabuf rw,
+/sys/bus/pci/devices/ r,
+/sys/class/drm/ r,
+/sys/devices/** r,
+/etc/drirc r,
+/usr/share/drirc.d/{,*} r,
+/usr/share/vulkan/{,**} r,
+/etc/vulkan/{,**} r,
+/usr/local/share/vulkan/{,**} r,
+/usr/lib{,32,64}/**.so* mr,
+",
+    );
+    // Run in QEMU's own profile. Not installed yet: wherever the package
+    // puts it.
+    let server = render_server.unwrap_or("/usr/{lib,lib64,libexec}/{,**/}virgl_render_server");
+    let _ = writeln!(r, "{server} rix,");
+    r.push_str("# end virt-oxide venus\n");
+    r
+}
+
+fn apparmor_fix(file: &str, render_server: Option<&str>) -> String {
+    let rules = apparmor_rules(render_server);
+    if file.ends_with("/virt-oxide-venus") {
+        format!(
+            "f=\"${{ROOT:-}}{file}\"\nmkdir -p \"$(dirname \"$f\")\"\ncat > \"$f\" <<'EOF'\n{rules}EOF"
+        )
+    } else {
+        // A file of the admin's own: replace only our block.
+        format!(
+            "f=\"${{ROOT:-}}{file}\"\nmkdir -p \"$(dirname \"$f\")\"\ntouch \"$f\"\nsed -i '/^# virt-oxide venus 1$/,/^# end virt-oxide venus$/d' \"$f\"\ncat >> \"$f\" <<'EOF'\n{rules}EOF"
+        )
+    }
+}
+
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The root shell script that fixes every step of `p`'s that needs it,
+/// restarts libvirt if its settings changed, and probes again (after
+/// [`PROBE_MARK`]).
+pub fn fix_script(p: &Probe) -> String {
+    let steps = steps(p);
+    let todo: Vec<&Step> = steps
+        .iter()
+        .filter(|s| matches!(s.state, State::Needed | State::Unknown))
+        .filter(|s| s.fix.is_some())
+        .collect();
+    let mut packages: Vec<String> = Vec::new();
+    for s in &todo {
+        if let Some(Fix::Packages(names)) = &s.fix {
+            for n in names {
+                if !packages.contains(n) {
+                    packages.push(n.clone());
+                }
+            }
+        }
+    }
+    let mut out = String::from(
+        "#!/bin/sh\n# virt-oxide: set this host up for 3D (virgl and Venus).\nset -e\nrestart=0\n",
+    );
+    if !packages.is_empty() {
+        let _ = writeln!(out, "\necho '== Installing {}'", packages.join(", "));
+        if p.family() == Family::Debian {
+            out.push_str("apt-get update -q\n");
+        }
+        let _ = writeln!(out, "{}", p.family().install(&packages));
+        // libvirt reads QEMU's devices again when it restarts.
+        out.push_str("restart=1\n");
+    }
+    for s in &todo {
+        if let Some(Fix::Shell(sh)) = &s.fix {
+            let _ = writeln!(out, "\necho '== {}'\n{sh}", s.title);
+        }
+    }
+    out.push_str(
+        "\nif [ \"$restart\" = 1 ]; then\n  echo '== Restarting libvirt (running VMs keep running)'\n  for s in virtqemud.service libvirtd.service; do systemctl try-restart \"$s\" 2>/dev/null || true; done\nfi\n",
+    );
+    let _ = writeln!(out, "\necho '{PROBE_MARK}'");
+    if let Some(q) = &p.qemu {
+        let _ = writeln!(out, "QEMU={}", quote(q));
+    }
+    out.push_str("set +e\n");
+    out.push_str(PROBE_SCRIPT);
+    out
+}
+
+/// Runs `script` with `sh` on the host behind `uri`: here, or over the
+/// connection's ssh. `root`: as root, through pkexec here (which asks for
+/// the password) or `sudo -n` over ssh (which can't ask). Returns what it
+/// printed, or why it failed.
+pub fn run(uri: &str, script: &str, env: &[(&str, &str)], root: bool) -> Result<String, String> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let assign: Vec<String> = env
+        .iter()
+        .map(|(k, v)| format!("{k}={}", quote(v)))
+        .collect();
+    let mut cmd = if crate::host::is_local(uri) {
+        let mut c = if root {
+            let mut c = Command::new("pkexec");
+            c.arg("env").args(&assign).arg("sh");
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.envs(env.iter().copied());
+            c
+        };
+        c.arg("-s");
+        c
+    } else {
+        let t = vo_libvirt::tunnel::SshTarget::from_uri(uri)
+            .ok_or_else(|| "virt-oxide can only reach this host's files over ssh.".to_owned())?;
+        let remote = format!(
+            "{}{} sh -s",
+            if root { "sudo -n " } else { "" },
+            if assign.is_empty() {
+                String::new()
+            } else {
+                format!("env {}", assign.join(" "))
+            }
+        );
+        let mut args = vec!["-o".to_owned(), "ConnectTimeout=10".to_owned()];
+        args.extend(vo_libvirt::tunnel::exec_args(&t, &remote));
+        let mut c = Command::new("ssh");
+        c.args(args);
+        c
+    };
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Couldn't run {:?}: {e}", cmd.get_program()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(script.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    match out.status.code() {
+        Some(0) => Ok(stdout),
+        // pkexec: the password dialog was dismissed, or not allowed.
+        Some(126 | 127) if root && crate::host::is_local(uri) && !stdout.contains("== ") => {
+            Err("Setup needs an administrator's password, and none was given.".into())
+        }
+        _ if root && stderr.contains("password is required") => Err(
+            "sudo on this host asks for a password, which virt-oxide can't type over ssh. Run the commands on the host yourself.".into(),
+        ),
+        _ => {
+            let mut msg = String::from("Setup stopped with an error.");
+            for part in [stdout.trim(), stderr.trim()] {
+                if !part.is_empty() {
+                    msg.push_str("\n\n");
+                    msg.push_str(part);
+                }
+            }
+            Err(msg)
+        }
+    }
+}
+
+/// Probes the host behind `uri`, asking `qemu` about its devices.
+pub fn probe(uri: &str, qemu: Option<&str>) -> Result<Probe, String> {
+    let env: Vec<(&str, &str)> = qemu.map(|q| ("QEMU", q)).into_iter().collect();
+    run(uri, PROBE_SCRIPT, &env, false).map(|o| Probe::parse(&o))
+}
+
+/// Runs [`fix_script`] as root on the host behind `uri`, and reads back
+/// what it left.
+pub fn apply(uri: &str, script: &str) -> Result<Probe, String> {
+    run(uri, script, &[], true).map(|o| Probe::parse(&o))
+}
+
+/// Whether a power-on error is the host not being set up for the VM's 3D:
+/// QEMU without its GL display ("Property 'virtio-vga.venus' not found"),
+/// libvirt refusing 3D, or no render node.
+pub fn is_3d_start_error(error: &str) -> bool {
+    let e = error.to_lowercase();
+    [
+        ".venus' not found",
+        "virtio-vga-gl",
+        "virtio-gpu-gl",
+        "3d acceleration is not supported",
+        "suitable 'virtio' video device",
+        "virgl",
+        "rendernode",
+        "render node",
+        "egl-headless",
+    ]
+    .iter()
+    .any(|k| e.contains(k))
+}

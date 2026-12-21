@@ -626,3 +626,96 @@ fn libvirt_keeps_clipboard_sharing_off_and_the_vm_starts() {
         .expect("a VM with clipboard sharing off starts");
     c.0.destroy("vo-real-clipboard").unwrap();
 }
+
+/// Set Up 3D Acceleration on the real host (Ubuntu, AppArmor, QEMU
+/// without its GL package): the probe reads it as it is, the fix script
+/// runs as root (sudo, as over ssh) and leaves it set up, and VMs still
+/// start under libvirt's AppArmor profile with virt-oxide's rules in it.
+/// It changes the host, so it runs only where `VO_REAL_3D_SETUP` is set
+/// (CI's throwaway runner), never on a desk.
+#[test]
+fn setting_up_3d_on_the_real_host_leaves_it_ready_and_vms_starting() {
+    use vo_core::host_3d::{Probe, State, StepId, fix_script, steps};
+    let hv = real_or_skip!();
+    if std::env::var("VO_REAL_3D_SETUP").is_err() {
+        eprintln!("VO_REAL_3D_SETUP unset: skipped (it changes the host)");
+        return;
+    }
+    let uri = std::env::var("VO_REAL_LIBVIRT").unwrap();
+    let qemu = vo_core::nic::emulator_path(&hv.domain_capabilities().unwrap()).expect("emulator");
+    let before = vo_core::host_3d::probe(&uri, Some(&qemu)).expect("the probe runs");
+    assert_eq!(before.qemu.as_deref(), Some(qemu.as_str()));
+    let help = std::process::Command::new(&qemu)
+        .args(["-device", "help"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        before.gl_devices,
+        vo_core::nic::gl_devices(&String::from_utf8_lossy(&help.stdout)),
+        "the probe and the device list agree"
+    );
+    let apparmor = std::fs::read_to_string("/sys/module/apparmor/parameters/enabled")
+        .is_ok_and(|s| s.trim() == "Y");
+    assert_eq!(before.apparmor, apparmor);
+    drop(hv);
+
+    let script = fix_script(&before);
+    let mut child = std::process::Command::new("sudo")
+        .args(["-n", "sh", "-s"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{script}\n{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let after = Probe::parse(&stdout);
+    let s = steps(&after);
+    let state = |id| s.iter().find(|s| s.id == id).map(|s| s.state);
+    assert_eq!(state(StepId::GlDevices), Some(State::Ready), "{s:#?}");
+    assert_eq!(state(StepId::Seccomp), Some(State::Ready), "{s:#?}");
+    if apparmor {
+        assert_eq!(state(StepId::AppArmor), Some(State::Ready), "{s:#?}");
+    }
+
+    // libvirt restarted: let the runner back in, then a VM starts with the
+    // new rules in its AppArmor profile.
+    let _ = std::process::Command::new("sudo")
+        .args(["-n", "chmod", "666", "/var/run/libvirt/libvirt-sock"])
+        .status();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut hv = loop {
+        match LibvirtHypervisor::open(&uri) {
+            Ok(hv) => break hv,
+            Err(e) if Instant::now() > deadline => panic!("libvirt came back: {e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
+    };
+    let ty = domain_type(&hv);
+    let xml = format!(
+        "<domain type='{ty}'><name>vo-real-after-3d-setup</name><memory unit='MiB'>128</memory>\
+         <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+         <graphics type='vnc' autoport='yes'><listen type='address' address='127.0.0.1'/></graphics>\
+         <video><model type='vga'/></video></devices></domain>"
+    );
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(&xml).expect("defines");
+    c.0.start("vo-real-after-3d-setup")
+        .expect("starts after setup");
+    assert_eq!(
+        c.0.state("vo-real-after-3d-setup").unwrap(),
+        PowerState::Running
+    );
+}

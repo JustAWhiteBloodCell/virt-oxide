@@ -92,6 +92,24 @@ fn quoted_after<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     Some(&rest[..rest.find('"')?])
 }
 
+/// QEMU's OpenGL display devices in its `-device help` output
+/// (`virtio-vga-gl`, `virtio-gpu-gl-pci`), the ones that do 3D. Distros
+/// package them apart from QEMU, and without them libvirt quietly gives a
+/// 3D VM a 2D `virtio-vga`.
+pub fn gl_devices(help: &str) -> Vec<String> {
+    let mut out: Vec<String> = help
+        .lines()
+        .filter(|l| l.contains("bus PCI"))
+        .filter_map(|l| quoted_after(l, "name "))
+        .filter(|n| n.starts_with("virtio-") && n.split('-').any(|p| p == "gl"))
+        .filter(|n| !n.contains("vhost") && !n.contains("rutabaga"))
+        .map(str::to_owned)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The emulator binary in libvirt's domain capabilities (`<path>`).
 pub fn emulator_path(domcaps: &str) -> Option<String> {
     let root = xmltree::Element::parse(domcaps.as_bytes()).ok()?;

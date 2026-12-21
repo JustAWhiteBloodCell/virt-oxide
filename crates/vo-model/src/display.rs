@@ -109,6 +109,9 @@ impl Domain {
             }
             model.attributes.insert("type".into(), "virtio".into());
         }
+        // libvirt picks the 3D (-gl) device for 3D; one it recorded is for
+        // the old setting.
+        model.attributes.shift_remove("device");
         if venus {
             model.attributes.insert("blob".into(), "on".into());
         }
@@ -492,6 +495,15 @@ impl Domain {
                 match e.name.as_str() {
                     "video" => {
                         if let Some(m) = e.get_mut_child("model") {
+                            // The virtio device libvirt recorded (12.6+) went
+                            // with the 3D setting: a '-gl' one needs 3D, and a
+                            // 2D one picked for 3D (the host's QEMU had no GL
+                            // display then) refuses Venus. Let it pick again.
+                            let had_3d = m.get_child("acceleration").is_some()
+                                || attr(m, "device").is_some_and(|d| d.ends_with("-gl"));
+                            if had_3d {
+                                m.attributes.shift_remove("device");
+                            }
                             remove_children(m, "acceleration");
                             m.attributes.shift_remove("blob");
                         }

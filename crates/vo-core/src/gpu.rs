@@ -231,6 +231,32 @@ pub fn render_checks(
     out
 }
 
+/// Whether the host's QEMU has the display device 3D needs (`qemu`: what
+/// it listed, `None` if it couldn't be asked). Without `virtio-vga-gl`
+/// libvirt quietly gives a 3D VM a 2D `virtio-vga`, and QEMU then refuses
+/// `venus` ("Property 'virtio-vga.venus' not found").
+pub fn display_device_checks(accel: Accel, qemu: Option<&crate::host::Qemu3d>) -> Vec<Check> {
+    let Some(q) = qemu else {
+        return Vec::new();
+    };
+    if accel == Accel::Basic {
+        return Vec::new();
+    }
+    if q.gl.is_empty() {
+        return vec![Check::new(
+            Level::Fail,
+            "This host's QEMU has no 3D display device (virtio-vga-gl): it comes in a package of its own. Without it the VM gets a 2D display. Set up 3D on the host to install it.",
+        )];
+    }
+    if accel == Accel::Venus && !q.venus {
+        return vec![Check::new(
+            Level::Fail,
+            "This host's QEMU can't run Venus: it needs QEMU 9.2 or newer built with virglrenderer 1.0 or newer. virgl (OpenGL) works.",
+        )];
+    }
+    Vec::new()
+}
+
 /// What Venus needs beyond virgl: QEMU 9.2 or newer (libvirt's version
 /// number, `None` if unknown) and a Vulkan driver on the host (`None` if
 /// the host's files can't be read from here), plus Mesa in the guest,

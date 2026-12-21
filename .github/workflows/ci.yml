@@ -68,7 +68,9 @@ jobs:
       - name: Real-stack tests
         env:
           VO_REAL_LIBVIRT: qemu:///system
-        run: cargo test -p vo-core --test real_stack -- --test-threads=1
+          # Set Up 3D runs for real here: the runner is thrown away after.
+          VO_REAL_3D_SETUP: "1"
+        run: cargo test -p vo-core --test real_stack --test host_3d -- --test-threads=1
 
   rpm:
     # Builds the Fedora package the way Copr would: vendored crates, no

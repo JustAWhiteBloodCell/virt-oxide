@@ -308,6 +308,30 @@ whether the IOMMU is on, whether the card is alone in its IOMMU group (naming
 whatever shares it), which driver holds it now, and when it is the host's
 only GPU.
 
+### Set Up 3D Acceleration
+
+Out of the box most distributions can't run Venus under libvirt, and some
+can't run virgl either. **Set Up 3D on Host…** under the host checks (also
+Edit > Set Up 3D Acceleration…, and it opens by itself when a VM's 3D stops
+it powering on) checks the host and fixes what it can, in three steps:
+Check, Review (the commands, which run as root through a password prompt, or
+`sudo` over ssh for a remote host; Copy Commands to run them yourself) and
+Done (the host read again). It sees to:
+
+- QEMU's OpenGL display devices (`virtio-vga-gl`), a package of their own
+  (`qemu-device-display-*-gl` on Fedora, `qemu-system-modules-opengl` on
+  Debian and Ubuntu). Without them libvirt gives a 3D VM a 2D `virtio-vga`,
+  and QEMU refuses Venus ("Property 'virtio-vga.venus' not found").
+- Venus in QEMU (9.2+), virglrenderer's render server and a Vulkan driver.
+- The GPU's render node for QEMU's user (it joins the `render` group).
+- libvirt's seccomp sandbox, which stops QEMU starting the render server:
+  `seccomp_sandbox = 0` in `qemu.conf`, for every VM on the host (the old
+  file is kept as `qemu.conf.virt-oxide.bak`).
+- SELinux: a module letting `svirt_t` give the render server its own process
+  group (`setpgid`).
+- AppArmor: rules in libvirt's QEMU profile for the render server, Vulkan
+  drivers and `/dev/dri` (`abstractions/libvirt-qemu.d/virt-oxide-venus`).
+
 ## Snapshots
 
 ![The Snapshot Manager, numbered 1 to 5](images/snapshot_manager.png)

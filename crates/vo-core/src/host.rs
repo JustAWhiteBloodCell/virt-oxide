@@ -143,11 +143,17 @@ pub enum HostCommand {
         name: String,
         id: String,
     },
+    /// See what 3D (virgl, Venus) needs on the host; answered by
+    /// [`HostEvent::Host3d`].
+    Probe3d,
+    /// Run a [`crate::host_3d::fix_script`] as root; answered by
+    /// [`HostEvent::Host3dApplied`].
+    Setup3d(String),
 }
 
 /// Whether `uri` names a host on this computer (`qemu:///system`), whose
 /// files virt-oxide can read itself.
-fn is_local(uri: &str) -> bool {
+pub(crate) fn is_local(uri: &str) -> bool {
     uri.split_once("://")
         .is_some_and(|(scheme, rest)| !scheme.contains('+') && rest.starts_with('/'))
 }
@@ -206,11 +212,23 @@ pub struct HostResources {
     /// Every device the host's QEMU has, by `-device help` name (empty if
     /// it couldn't be asked).
     pub qemu_devices: Vec<String>,
+    /// QEMU's 3D display devices, if its devices could be listed.
+    pub qemu_3d: Option<Qemu3d>,
     /// Vulkan drivers on the host, if they can be read from here (a host
     /// on this computer).
     pub vulkan: Option<Vec<String>>,
     /// The host's physical memory in KiB, if known.
     pub memory_kib: Option<u64>,
+}
+
+/// The 3D display devices a host's QEMU has.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Qemu3d {
+    /// `virtio-vga-gl`, `virtio-gpu-gl-pci`: empty if the package with
+    /// them isn't installed.
+    pub gl: Vec<String>,
+    /// One of them takes `venus`.
+    pub venus: bool,
 }
 
 impl HostCommand {
@@ -224,6 +242,8 @@ impl HostCommand {
             | Self::ApplyNetwork(_)
             | Self::DeleteNetwork(_)
             | Self::FetchStorage
+            | Self::Probe3d
+            | Self::Setup3d(_)
             | Self::Storage(_) => None,
             Self::Screenshot(n)
             | Self::OpenConsole(n)
@@ -259,7 +279,9 @@ impl HostCommand {
         match self {
             Self::ApplyNetwork(p) => Some(p.name.clone()),
             Self::DeleteNetwork(n) => Some(n.clone()),
-            Self::FetchNetworks | Self::FetchStorage => Some("this host".into()),
+            Self::FetchNetworks | Self::FetchStorage | Self::Probe3d | Self::Setup3d(_) => {
+                Some("this host".into())
+            }
             Self::Storage(op) => Some(op.name().to_owned()),
             _ => self.domain(),
         }
@@ -303,6 +325,8 @@ impl HostCommand {
             Self::Storage(op) => op.verb(),
             Self::FetchXmlHistory(_) => "read the configuration history of",
             Self::RestoreXml { .. } => "restore an earlier configuration of",
+            Self::Probe3d => "check 3D on",
+            Self::Setup3d(_) => "set up 3D on",
         }
     }
 }
@@ -383,6 +407,10 @@ pub enum HostEvent {
     },
     /// The VM's saved definitions, newest first (empty when history is
     /// off or has nothing yet), and its definition now.
+    /// What 3D needs on the host, or why it couldn't be checked.
+    Host3d(std::result::Result<crate::host_3d::Probe, String>),
+    /// What 3D setup left on the host, or why it failed.
+    Host3dApplied(std::result::Result<crate::host_3d::Probe, String>),
     XmlHistory {
         name: String,
         versions: Vec<crate::xml_history::XmlVersion>,
@@ -506,6 +534,8 @@ struct Worker<C, E> {
     history_store: Option<XmlHistory>,
     /// The host QEMU's `-device help`, asked once per connection.
     device_help: std::cell::RefCell<Option<String>>,
+    /// The host QEMU's 3D display devices, asked once per connection.
+    qemu_3d: std::cell::RefCell<Option<Option<Qemu3d>>>,
     /// This host's part of it, once connected.
     history: Option<HostXmlHistory>,
 }
@@ -526,6 +556,7 @@ where
             gpu: HashMap::new(),
             history_store: None,
             device_help: Default::default(),
+            qemu_3d: Default::default(),
             history: None,
         }
     }
@@ -569,6 +600,7 @@ where
                 self.history = self.history_store.as_ref().map(|h| h.host(hv.uri()));
                 self.hv = Some(hv);
                 *self.device_help.borrow_mut() = None;
+                *self.qemu_3d.borrow_mut() = None;
                 self.last = None;
                 (self.emit)(HostEvent::Connected);
                 self.refresh();
@@ -717,6 +749,35 @@ where
                 Err(e) => Err(e),
             },
             HostCommand::FetchResources => {
+                self.resources();
+                Ok(())
+            }
+            HostCommand::Probe3d => {
+                let uri = self.uri();
+                let qemu = self.emulator();
+                (self.emit)(HostEvent::Host3d(crate::host_3d::probe(
+                    &uri,
+                    qemu.as_deref(),
+                )));
+                Ok(())
+            }
+            HostCommand::Setup3d(script) => {
+                let uri = self.uri();
+                let result = crate::host_3d::apply(&uri, script);
+                if result.is_ok() && script.contains("restart=1") {
+                    // libvirt may have restarted under the connection.
+                    self.hv = None;
+                    for _ in 0..10 {
+                        thread::sleep(Duration::from_millis(500));
+                        self.connect();
+                        if self.hv.is_some() {
+                            break;
+                        }
+                    }
+                }
+                *self.device_help.borrow_mut() = None;
+                *self.qemu_3d.borrow_mut() = None;
+                (self.emit)(HostEvent::Host3dApplied(result));
                 self.resources();
                 Ok(())
             }
@@ -870,6 +931,7 @@ where
                 | HostCommand::FetchStorage
                 | HostCommand::Storage(_)
                 | HostCommand::FetchXmlHistory(_)
+                | HostCommand::Probe3d
         ) {
             self.refresh();
         }
@@ -914,8 +976,48 @@ where
         text
     }
 
+    fn uri(&self) -> String {
+        self.hv
+            .as_deref()
+            .map(|h| h.uri().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// The QEMU binary libvirt runs on this host, from its domain
+    /// capabilities.
+    fn emulator(&self) -> Option<String> {
+        let hv = self.hv.as_deref()?;
+        (crate::connection::Driver::from_uri(hv.uri()) == Some(crate::connection::Driver::Qemu))
+            .then(|| hv.domain_capabilities().ok())
+            .flatten()
+            .and_then(|x| crate::nic::emulator_path(&x))
+    }
+
+    /// Whether the host's QEMU has its 3D display devices, and Venus
+    /// (from its `-device help`). Asked once per connection.
+    fn qemu_3d(&self, help: &str) -> Option<Qemu3d> {
+        if let Some(q) = self.qemu_3d.borrow().as_ref() {
+            return q.clone();
+        }
+        let found = self.emulator().filter(|_| !help.is_empty()).map(|path| {
+            let gl = crate::nic::gl_devices(help);
+            let venus = !gl.is_empty()
+                && crate::host_3d::run(
+                    &self.uri(),
+                    crate::host_3d::VENUS_CHECK,
+                    &[("QEMU", &path)],
+                    false,
+                )
+                .is_ok_and(|o| o.contains("venus=1"));
+            Qemu3d { gl, venus }
+        });
+        *self.qemu_3d.borrow_mut() = Some(found.clone());
+        found
+    }
+
     fn resources(&self) {
         let help = self.device_help();
+        let qemu_3d = self.qemu_3d(&help);
         let Some(hv) = self.hv.as_deref() else { return };
         (self.emit)(HostEvent::Resources(HostResources {
             networks: hv.networks().unwrap_or_default(),
@@ -925,6 +1027,7 @@ where
             hypervisor_version: hv.hypervisor_version().ok(),
             nic_models: crate::nic::parse_device_help(&help),
             qemu_devices: crate::nic::parse_device_names(&help),
+            qemu_3d,
             vulkan: is_local(hv.uri()).then(crate::gpu::vulkan_drivers),
             memory_kib: hv.host_memory_kib().ok(),
         }));

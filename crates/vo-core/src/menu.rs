@@ -110,6 +110,7 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                 MenuItem::new("Virtual Network Editor", None, Command::NetworkEditor)
                     .after_separator(),
                 MenuItem::new("Virtual Storage Manager", None, Command::StorageManager),
+                MenuItem::new("Set Up 3D Acceleration…", None, Command::Setup3d),
                 {
                     let mut keys = MenuItem::new(
                         "Send System Keys to the VM",

@@ -7,6 +7,7 @@ pub mod firmware;
 pub mod gl_probe;
 pub mod gpu;
 pub mod host;
+pub mod host_3d;
 pub mod library;
 pub mod memory;
 pub mod menu;

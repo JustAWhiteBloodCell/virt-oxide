@@ -19,6 +19,8 @@ pub enum Command {
     ConnectionManager,
     NetworkEditor,
     StorageManager,
+    /// Set Up 3D Acceleration on a host.
+    Setup3d,
     ToggleTheme,
     // The open VM's:
     PowerOn,
@@ -220,6 +222,11 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
         PaletteItem::command("Connection manager…", None, Command::ConnectionManager),
         PaletteItem::command("Virtual Network Editor", None, Command::NetworkEditor),
         PaletteItem::command("Virtual Storage Manager", None, Command::StorageManager),
+        PaletteItem::command(
+            "Set up 3D acceleration (Venus, virgl)…",
+            None,
+            Command::Setup3d,
+        ),
         PaletteItem::command(
             "Switch between light and dark theme",
             None,
