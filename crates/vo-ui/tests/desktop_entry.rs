@@ -28,6 +28,15 @@ fn a_build_outside_a_package_gets_an_entry_and_icon() {
     assert!(desktop.contains(&format!("\nIcon={APP_ID}\n")));
     let icon = home.join(format!("icons/hicolor/scalable/apps/{APP_ID}.svg"));
     assert!(std::fs::read_to_string(icon).unwrap().starts_with("<svg"));
+    // The tray's glyph goes where panels look up symbolic icons.
+    let glyph = home.join(format!(
+        "icons/hicolor/symbolic/apps/{}.svg",
+        vo_ui::TRAY_ICON
+    ));
+    assert_eq!(
+        std::fs::read_to_string(glyph).unwrap(),
+        vo_ui::desktop_entry::TRAY_GLYPH
+    );
     // Up to date: nothing to write next time.
     assert!(!install_for_user(&home, exe, &[]).unwrap());
     // A path with a space is quoted.

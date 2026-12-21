@@ -23,6 +23,7 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
 install -m755 target/release/virt-oxide "$APPDIR/usr/bin/virt-oxide"
 install -m644 "packaging/$ID.desktop" "$APPDIR/usr/share/applications/$ID.desktop"
 install -m644 "packaging/$ID.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/$ID.svg"
+install -Dm644 "packaging/$ID-symbolic.svg" "$APPDIR/usr/share/icons/hicolor/symbolic/apps/$ID-symbolic.svg"
 install -m644 "packaging/$ID.metainfo.xml" "$APPDIR/usr/share/metainfo/$ID.appdata.xml"
 
 LINUXDEPLOY=$TOOLS/linuxdeploy-x86_64.AppImage

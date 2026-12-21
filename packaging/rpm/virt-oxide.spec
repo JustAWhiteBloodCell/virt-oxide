@@ -85,6 +85,8 @@ install -Dpm 0644 packaging/%{app_id}.metainfo.xml \
     %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
 install -Dpm 0644 packaging/%{app_id}.svg \
     %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
+install -Dpm 0644 packaging/%{app_id}-symbolic.svg \
+    %{buildroot}%{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}.desktop

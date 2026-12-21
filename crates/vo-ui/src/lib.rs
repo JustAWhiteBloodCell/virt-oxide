@@ -51,6 +51,10 @@ actions!(
 /// The desktop file, icon and AppStream id (see `packaging/`).
 pub const APP_ID: &str = "io.github.justawhitebloodcell.VirtOxide";
 
+/// The tray's icon: the app icon as a one-colour (symbolic) glyph, which
+/// the panel recolours to match its other icons.
+pub const TRAY_ICON: &str = "io.github.justawhitebloodcell.VirtOxide-symbolic";
+
 /// Sets up gpui-component (text inputs) with virt-oxide's bundled fonts, so
 /// it never reaches for system fonts that may not be installed.
 pub fn init_components(cx: &mut App) {

@@ -46,3 +46,69 @@ fn without_a_tray_the_window_stays(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert_eq!(cx.windows().len(), 1, "nowhere to bring it back from");
 }
+
+/// The tray icon is a one-colour glyph like the panel's other icons, not
+/// the full-colour app icon, and it is drawn with fills alone: GNOME's
+/// symbolic recolouring paints every shape's fill, so a stroked outline
+/// would come out as a solid blob.
+#[test]
+fn the_tray_icon_is_a_monochrome_glyph_the_panel_can_recolour() {
+    use vo_ui::desktop_entry::TRAY_GLYPH;
+    assert_eq!(vo_ui::TRAY_ICON, format!("{}-symbolic", vo_ui::APP_ID));
+    for banned in ["Gradient", "stroke", "opacity", "<image", "<mask", "rgb("] {
+        assert!(!TRAY_GLYPH.contains(banned), "the glyph has {banned}");
+    }
+    // Its one colour is the panel's text colour: KDE's stylesheet class,
+    // with the default only in the stylesheet itself.
+    let body = TRAY_GLYPH
+        .split_once("</style>")
+        .expect("KDE colour-scheme stylesheet")
+        .1;
+    assert!(!body.contains('#'), "a fixed colour outside the stylesheet");
+    let shapes = body.matches("<path").count();
+    assert!(shapes > 0);
+    assert_eq!(body.matches("fill=\"currentColor\"").count(), shapes);
+    assert_eq!(body.matches("class=\"ColorScheme-Text\"").count(), shapes);
+    assert!(
+        TRAY_GLYPH.contains("viewBox=\"0 0 16 16\""),
+        "drawn on 16 px"
+    );
+}
+
+/// The glyph as panels show it: light on a dark panel, dark on a light
+/// one, at the sizes panels use.
+#[test]
+fn tray_glyph() {
+    use gpui::{IntoElement, ParentElement, Render, Styled, div, px, rgb};
+    use vo_ui::icons::{Icon, icon_element};
+
+    struct Panels;
+    impl Render for Panels {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let bar = |bg: u32, fg: u32| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .px(px(16.))
+                    .h(px(48.))
+                    .bg(rgb(bg))
+                    .children(
+                        [16., 22., 24., 32.]
+                            .map(|s| icon_element(Icon::TrayGlyph, s, rgb(fg).into())),
+                    )
+            };
+            div()
+                .size_full()
+                .child(bar(0x1e1e1e, 0xeeeeee))
+                .child(bar(0xf2f2f2, 0x232629))
+        }
+    }
+    let mut s = vo_snap::SnapContext::new(vo_ui::assets::fonts(), vo_ui::theme::UI_FONT);
+    let image = s.render_view(gpui::size(px(200.), px(96.)), |_, _| Panels);
+    vo_snap::assert_snapshot!("tray_glyph", image);
+}

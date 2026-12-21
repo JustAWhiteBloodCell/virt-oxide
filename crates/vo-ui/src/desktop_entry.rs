@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::APP_ID;
+use crate::{APP_ID, TRAY_ICON};
 
 const DESKTOP: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -15,8 +15,13 @@ const ICON: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../packaging/io.github.justawhitebloodcell.VirtOxide.svg"
 ));
+/// The tray's one-colour glyph, installed as [`TRAY_ICON`].
+pub const TRAY_GLYPH: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packaging/io.github.justawhitebloodcell.VirtOxide-symbolic.svg"
+));
 
-/// Writes the launcher entry (running `exe`) and icon under `data_home`
+/// Writes the launcher entry (running `exe`), icon and tray glyph under `data_home`
 /// (`~/.local/share`), unless a package installed them in one of
 /// `system_dirs`. Files already up to date are left alone. Whether
 /// anything was written.
@@ -47,6 +52,12 @@ pub fn install_for_user(
                 .join("icons/hicolor/scalable/apps")
                 .join(format!("{APP_ID}.svg")),
             ICON,
+        ),
+        (
+            data_home
+                .join("icons/hicolor/symbolic/apps")
+                .join(format!("{TRAY_ICON}.svg")),
+            TRAY_GLYPH,
         ),
     ] {
         if std::fs::read_to_string(&path).ok().as_deref() == Some(content) {

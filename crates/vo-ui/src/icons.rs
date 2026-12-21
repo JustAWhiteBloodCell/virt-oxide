@@ -32,6 +32,8 @@ pub enum Icon {
     Check,
     /// The app's own icon, in its own colours.
     Logo,
+    /// The app's icon as one colour, as the tray shows it.
+    TrayGlyph,
 }
 
 impl Icon {
@@ -68,6 +70,7 @@ impl Icon {
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../packaging/io.github.justawhitebloodcell.VirtOxide.svg"
             )),
+            Self::TrayGlyph => crate::desktop_entry::TRAY_GLYPH,
         }
     }
 }

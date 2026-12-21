@@ -41,8 +41,10 @@ impl ksni::Tray for Tray {
         "virt-oxide".into()
     }
 
+    /// A one-colour glyph, like the panel's other icons, not the
+    /// full-colour app icon.
     fn icon_name(&self) -> String {
-        vo_ui::APP_ID.into()
+        vo_ui::TRAY_ICON.into()
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
@@ -69,5 +71,16 @@ pub fn spawn() -> Option<(Handle<impl ksni::Tray>, Receiver<TrayRequest>)> {
             eprintln!("virt-oxide: no tray icon: {e}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tray_shows_the_monochrome_glyph() {
+        let (send, _recv) = channel();
+        assert_eq!(ksni::Tray::icon_name(&Tray { send }), vo_ui::TRAY_ICON);
     }
 }
