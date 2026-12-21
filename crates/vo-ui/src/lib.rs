@@ -31,6 +31,7 @@ actions!(
     [
         CloseTab,
         NewVm,
+        OpenVm,
         OpenSettings,
         PowerOn,
         ShutDown,
@@ -68,6 +69,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-w", CloseTab, ctx),
         KeyBinding::new("ctrl-n", NewVm, ctx),
+        KeyBinding::new("ctrl-o", OpenVm, ctx),
         KeyBinding::new("ctrl-b", PowerOn, ctx),
         KeyBinding::new("ctrl-d", OpenSettings, ctx),
         KeyBinding::new("ctrl-e", ShutDown, ctx),

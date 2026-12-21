@@ -47,10 +47,12 @@ fn file_and_edit_hold_the_app_commands() {
     let file = menu(&all, "File");
     assert_eq!(
         enabled(file),
-        ["New Virtual Machine…", "Connect to Host…", "Quit"]
+        ["New Virtual Machine…", "Open…", "Connect to Host…", "Quit"]
     );
     assert_eq!(file.items[0].shortcut, Some("Ctrl+N"));
     assert_eq!(file.items[0].command, Command::NewVm);
+    assert_eq!(file.items[1].shortcut, Some("Ctrl+O"));
+    assert_eq!(file.items[1].command, Command::OpenVm);
     let edit = menu(&all, "Edit");
     assert_eq!(
         enabled(edit),

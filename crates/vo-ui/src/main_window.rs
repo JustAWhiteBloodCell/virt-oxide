@@ -35,8 +35,8 @@ use crate::widgets::{button, caps_heading, dot, kv_row, mono};
 use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
 use crate::xml_history::{XmlHistoryDialog, XmlHistoryEvent};
 use crate::{
-    CloseTab, GrabConsole, NewVm, OpenPalette, OpenSettings, OpenSnapshots, Pause, PowerOff,
-    PowerOn, Quit, SendCtrlAltDel, ShutDown, ToggleFullScreen, ToggleLibrary,
+    CloseTab, GrabConsole, NewVm, OpenPalette, OpenSettings, OpenSnapshots, OpenVm, Pause,
+    PowerOff, PowerOn, Quit, SendCtrlAltDel, ShutDown, ToggleFullScreen, ToggleLibrary,
 };
 use vo_core::palette::{Command, PaletteAction};
 use vo_core::storage::BrowseKind;
@@ -623,6 +623,7 @@ impl MainWindow {
             PaletteAction::OpenVm { host, name } => self.request_open(host, &name, cx),
             PaletteAction::Run(c) => match c {
                 Command::NewVm => self.open_new_vm(cx),
+                Command::OpenVm => self.open_vm_file(window, cx),
                 Command::ConnectHost => self.open_connect(window, cx),
                 Command::NetworkEditor => self.open_networks(window, cx),
                 Command::StorageManager => self.open_storage(window, cx),
@@ -1284,6 +1285,80 @@ impl MainWindow {
 
     /// Opens the New Virtual Machine wizard on the active tab's host, or
     /// the first connected one.
+    /// VMware's File > Open: choose a VM on this computer. A .vmx or .ova
+    /// opens the New VM wizard to import it; a libvirt domain .xml is
+    /// defined as it is.
+    pub fn open_vm_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await
+                && let Some(p) = paths.first()
+            {
+                let p = p.to_string_lossy().into_owned();
+                this.update_in(cx, |w, window, cx| w.open_vm_path(&p, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the VM at `path` (see [`Self::open_vm_file`]).
+    pub fn open_vm_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        if !path.to_ascii_lowercase().ends_with(".xml") {
+            self.open_new_vm(cx);
+            if let Some(wizard) = self.new_vm_wizard() {
+                wizard.update(cx, |w, cx| w.set_vmx(path, window, cx));
+            }
+            return;
+        }
+        let read = std::fs::read_to_string(path).map_err(|e| e.to_string());
+        let domain = read.and_then(|x| {
+            let d = vo_model::Domain::parse(&x).map_err(|e| e.to_string())?;
+            if d.name().is_empty() {
+                return Err("it has no <name>".into());
+            }
+            Ok((d.name().to_owned(), x))
+        });
+        let host = self
+            .host_order
+            .iter()
+            .copied()
+            .filter(|&i| self.hosts[i].status == HostStatus::Connected && self.links[i].is_some())
+            .min_by_key(|&i| match self.hosts[i].kind {
+                HostKind::System => 0,
+                HostKind::Ssh => 2,
+                _ => 1,
+            });
+        match (domain, host) {
+            (Err(e), _) => {
+                self.notice = Some(format!("{file} isn't a virtual machine: {e}"));
+                cx.notify();
+            }
+            (Ok(_), None) => {
+                self.notice = Some("Connect to a host before opening a virtual machine".into());
+                cx.notify();
+            }
+            (Ok((name, xml)), Some(host)) => self.create_checked(
+                Creation {
+                    host,
+                    name,
+                    xml,
+                    volumes: Vec::new(),
+                    power_on: false,
+                    customize: false,
+                    unpack: None,
+                },
+                cx,
+            ),
+        }
+    }
+
     pub fn open_new_vm(&mut self, cx: &mut Context<Self>) {
         let hosts: Vec<WizardHost> = self
             .host_order
@@ -3987,7 +4062,15 @@ impl MainWindow {
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.open_new_vm(cx)),
                             ),
                     )
-                    .child(button(t, "Open a Virtual Machine"))
+                    .child(
+                        button(t, "Open a Virtual Machine")
+                            .id("home-open-vm")
+                            .active(|s| s.opacity(0.75))
+                            .debug_selector(|| "home-open-vm".into())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_vm_file(window, cx)
+                            })),
+                    )
                     .child(
                         button(t, "Virtual Network Editor")
                             .id("home-networks")
@@ -4335,6 +4418,7 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::close_active))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .on_action(cx.listener(|this, _: &NewVm, _, cx| this.open_new_vm(cx)))
+            .on_action(cx.listener(|this, _: &OpenVm, window, cx| this.open_vm_file(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSnapshots, window, cx| {
                 this.open_snapshots(false, window, cx)
             }))

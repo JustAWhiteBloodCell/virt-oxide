@@ -14,6 +14,7 @@ use crate::library::{HostNode, HostStatus};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     NewVm,
+    OpenVm,
     ConnectHost,
     NetworkEditor,
     StorageManager,
@@ -204,6 +205,7 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
     }
     out.extend([
         PaletteItem::command("New virtual machine…", Some("Ctrl+N"), Command::NewVm),
+        PaletteItem::command("Open a virtual machine…", Some("Ctrl+O"), Command::OpenVm),
         PaletteItem::command("Connect to host…", None, Command::ConnectHost),
         PaletteItem::command("Virtual Network Editor", None, Command::NetworkEditor),
         PaletteItem::command("Virtual Storage Manager", None, Command::StorageManager),

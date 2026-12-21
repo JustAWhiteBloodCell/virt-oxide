@@ -67,6 +67,7 @@ fn global_commands_are_always_there() {
     let all = items(&hosts(), None);
     for c in [
         Command::NewVm,
+        Command::OpenVm,
         Command::ConnectHost,
         Command::NetworkEditor,
         Command::StorageManager,

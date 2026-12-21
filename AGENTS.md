@@ -97,6 +97,7 @@ each new one.
 | openSUSE detected as Mageia | `opensuse_is_not_mistaken_for_mageia`, `the_most_specific_volume_pattern_wins` |
 | Detection checked on Will's 77-disc ISO collection | `tests/iso_collection.rs` (disc metadata in `tests/common/iso_corpus.rs`, osinfo-db snapshot in `tests/fixtures/osinfo-db`) |
 | (CI) Ubuntu QEMU without SPICE refused new VMs | `a_host_without_spice_gets_a_vnc_console`, real stack `libvirt_accepts_every_kind_of_new_vm` |
+| "Open a Virtual Machine" did nothing | `tests/open_vm.rs` (`open_a_virtual_machine_imports_the_vmx_you_pick`, `ctrl_o_and_the_file_menu_open_a_vm_too`) |
 
 ## Checks
 
