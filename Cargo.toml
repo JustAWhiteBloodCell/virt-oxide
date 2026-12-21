@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Patched upstream crates (see [patch.crates-io]); not ours to lint.
+exclude = ["third_party/virt"]
 
 [workspace.package]
 version = "0.1.0"
@@ -32,6 +34,11 @@ futures = "0.3"
 regex = "1"
 tar = { version = "0.4", default-features = false }
 libc = "0.2"
+
+# virt 0.5.0 with one line made portable so it builds on Windows
+# (third_party/virt/src/event.rs, marked "virt-oxide patch").
+[patch.crates-io]
+virt = { path = "third_party/virt" }
 
 # Test binaries link all of GPUI and gpui-component; full debug info makes
 # each one hundreds of MB and filled CI's disk. Keep line tables for our own
