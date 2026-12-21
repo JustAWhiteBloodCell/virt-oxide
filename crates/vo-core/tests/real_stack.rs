@@ -254,3 +254,47 @@ fn libvirt_starts_and_makes_the_pool_a_new_disk_goes_in() {
         .expect("a disk goes in it");
     let _ = hv.delete_volume(&name, "disk.qcow2");
 }
+
+/// The adapters offered are the ones the host's QEMU really has, read by
+/// the worker, and libvirt takes a VM with any of them.
+#[test]
+fn every_adapter_the_host_qemu_offers_is_one_libvirt_takes() {
+    let mut hv = real_or_skip!();
+    let uri = std::env::var("VO_REAL_LIBVIRT").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = vo_core::host::HostWorker::spawn(
+        move || {
+            LibvirtHypervisor::open(&uri).map(|h| Box::new(h) as Box<dyn vo_libvirt::Hypervisor>)
+        },
+        None,
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    worker.send(vo_core::host::HostCommand::FetchResources);
+    let models = loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(vo_core::host::HostEvent::Resources(r)) => break r.nic_models,
+            Ok(_) => continue,
+            Err(e) => panic!("no resources: {e}"),
+        }
+    };
+    let ids: Vec<&str> = models.iter().map(|m| m.model.as_str()).collect();
+    for m in ["virtio", "e1000e", "rtl8139"] {
+        assert!(ids.contains(&m), "{m} in {ids:?}");
+    }
+    let caps = caps(&hv);
+    let db = fixtures();
+    let mut c = Cleanup(&mut hv, Vec::new());
+    for (i, m) in models.iter().enumerate() {
+        let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps, &[]);
+        vm.name = format!("vo-real-nic-{i}");
+        vm.firmware = Firmware::Bios;
+        vm.tpm = false;
+        vm.disk_gib = 0;
+        vm.nic_model = m.model.clone();
+        let xml = vm.to_xml();
+        c.define(&xml)
+            .unwrap_or_else(|e| panic!("{}: libvirt refused it: {e}", m.model));
+    }
+}

@@ -937,3 +937,53 @@ fn a_host_without_pools_gets_a_default_one(cx: &mut TestAppContext) {
     );
     assert!(xml.contains("/var/lib/libvirt/images/"));
 }
+
+const QEMU_DEVICE_HELP: &str =
+    include_str!("../../vo-core/tests/fixtures/qemu/device-help-8.2.txt");
+
+#[gpui::test]
+fn every_adapter_the_hosts_qemu_has_can_be_picked(cx: &mut TestAppContext) {
+    // Will: "i need to be able to choose any available network adapter
+    // for my qemu-kvm version".
+    let mut host = local_host();
+    host.resources.nic_models = vo_core::nic::parse_device_help(QEMU_DEVICE_HELP);
+    let (view, cx, _) = wizard_with(cx, vec![host]);
+    type_into(cx, "iso-path", "/isos/Win11_24H2_English_x64.iso");
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Network);
+    for m in ["virtio", "e1000e", "igb", "pcnet", "ne2k_pci", "tulip"] {
+        let id = format!("wizard-nic-{m}");
+        assert!(
+            cx.debug_bounds(Box::leak(id.into_boxed_str())).is_some(),
+            "{m} offered"
+        );
+    }
+    click(cx, "wizard-nic-vmxnet3");
+    assert_eq!(
+        view.read_with(cx, |w, _| w.vm().nic_model.clone()),
+        "vmxnet3"
+    );
+    click(cx, "wizard-next");
+    click(cx, "wizard-finish");
+}
+
+#[test]
+fn wizard_network_all_adapters() {
+    let mut s = snap();
+    let image = s.render_view(size(px(920.), px(620.)), |window, cx| {
+        vo_ui::init_components(cx);
+        let mut host = local_host();
+        host.resources.nic_models = vo_core::nic::parse_device_help(QEMU_DEVICE_HELP);
+        let mut w = NewVmWizard::new(Arc::new(OsDb::builtin()), vec![host], 0, cx);
+        w.set_iso(
+            "/home/will/Downloads/Fedora-Workstation-Live-x86_64-41-1.4.iso",
+            window,
+            cx,
+        );
+        w.go_to(WizardStep::Network, cx);
+        w
+    });
+    assert_snapshot!("wizard_network_all_adapters", image);
+}

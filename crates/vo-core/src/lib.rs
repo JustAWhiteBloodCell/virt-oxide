@@ -10,6 +10,7 @@ pub mod library;
 pub mod menu;
 pub mod networks;
 pub mod new_vm;
+pub mod nic;
 pub mod osinfo;
 pub mod ova;
 pub mod palette;

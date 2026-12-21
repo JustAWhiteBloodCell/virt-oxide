@@ -192,6 +192,9 @@ pub struct HostResources {
     pub usb: Vec<vo_libvirt::UsbDevice>,
     /// The hypervisor's version (libvirt's numbering), if known.
     pub hypervisor_version: Option<u64>,
+    /// The network adapters the host's QEMU emulates (empty if it couldn't
+    /// be asked; see [`crate::nic::models_for`]).
+    pub nic_models: Vec<crate::nic::NicModel>,
     /// Vulkan drivers on the host, if they can be read from here (a host
     /// on this computer).
     pub vulkan: Option<Vec<String>>,
@@ -476,6 +479,8 @@ struct Worker<C, E> {
     /// for domains it hasn't seen.
     gpu: HashMap<String, bool>,
     history_store: Option<XmlHistory>,
+    /// The host QEMU's network adapters, asked once per connection.
+    nic_models: std::cell::RefCell<Option<Vec<crate::nic::NicModel>>>,
     /// This host's part of it, once connected.
     history: Option<HostXmlHistory>,
 }
@@ -495,6 +500,7 @@ where
             last: None,
             gpu: HashMap::new(),
             history_store: None,
+            nic_models: Default::default(),
             history: None,
         }
     }
@@ -537,6 +543,7 @@ where
                 }));
                 self.history = self.history_store.as_ref().map(|h| h.host(hv.uri()));
                 self.hv = Some(hv);
+                *self.nic_models.borrow_mut() = None;
                 self.last = None;
                 (self.emit)(HostEvent::Connected);
                 self.refresh();
@@ -821,6 +828,44 @@ where
     }
 
     /// Emits the networks and storage pools VM Settings offers.
+    /// The network adapters the host's QEMU has: its `-device help`, run
+    /// here or over the connection's ssh. Asked once; empty if it can't be.
+    fn nic_models(&self) -> Vec<crate::nic::NicModel> {
+        if let Some(m) = self.nic_models.borrow().as_ref() {
+            return m.clone();
+        }
+        let Some(hv) = self.hv.as_deref() else {
+            return Vec::new();
+        };
+        let uri = hv.uri();
+        let path = (crate::connection::Driver::from_uri(uri)
+            == Some(crate::connection::Driver::Qemu))
+        .then(|| hv.domain_capabilities().ok())
+        .flatten()
+        .and_then(|x| crate::nic::emulator_path(&x));
+        let output = path.and_then(|path| {
+            if is_local(uri) {
+                std::process::Command::new(&path)
+                    .args(["-device", "help"])
+                    .output()
+                    .ok()
+            } else {
+                let t = vo_libvirt::tunnel::SshTarget::from_uri(uri)?;
+                let mut args = vec!["-o".to_owned(), "ConnectTimeout=10".to_owned()];
+                args.extend(vo_libvirt::tunnel::exec_args(
+                    &t,
+                    &format!("{path} -device help"),
+                ));
+                std::process::Command::new("ssh").args(args).output().ok()
+            }
+        });
+        let models = output
+            .map(|o| crate::nic::parse_device_help(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or_default();
+        *self.nic_models.borrow_mut() = Some(models.clone());
+        models
+    }
+
     fn resources(&self) {
         let Some(hv) = self.hv.as_deref() else { return };
         (self.emit)(HostEvent::Resources(HostResources {
@@ -829,6 +874,7 @@ where
             pci: hv.host_pci_devices().unwrap_or_default(),
             usb: hv.host_usb_devices().unwrap_or_default(),
             hypervisor_version: hv.hypervisor_version().ok(),
+            nic_models: self.nic_models(),
             vulkan: is_local(hv.uri()).then(crate::gpu::vulkan_drivers),
         }));
     }

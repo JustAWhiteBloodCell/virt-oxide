@@ -818,39 +818,48 @@ impl SettingsDialog {
         let t = self.theme;
         div()
             .flex()
-            .items_center()
+            .items_start()
             .gap(px(6.))
             .child(
                 div()
                     .w(px(170.))
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
                     .flex_none()
                     .text_color(t.text_muted)
                     .child(label),
             )
-            .children(options.into_iter().map(|(v, name)| {
-                let id = format!("{slug}-{}", name.to_lowercase());
-                let sel = id.clone();
-                let on = &v == current;
+            .child(
                 div()
-                    .id(SharedString::from(id))
-                    .debug_selector(move || sel.clone())
-                    .h(px(28.))
-                    .px(px(12.))
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .rounded(px(14.))
-                    .border_1()
-                    .border_color(if on { t.accent } else { t.border_strong })
-                    .when(on, |d| d.bg(t.selection).text_color(gpui::white()))
-                    .when(!on, |d| d.text_color(t.text_body).hover(|d| d.bg(t.border)))
-                    .text_size(text_xs())
-                    .child(name)
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            on_pick(this, v.clone(), cx)
-                        }),
-                    )
-            }))
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(options.into_iter().map(|(v, name)| {
+                        let id = format!("{slug}-{}", name.to_lowercase());
+                        let sel = id.clone();
+                        let on = &v == current;
+                        div()
+                            .id(SharedString::from(id))
+                            .debug_selector(move || sel.clone())
+                            .h(px(28.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(14.))
+                            .border_1()
+                            .border_color(if on { t.accent } else { t.border_strong })
+                            .when(on, |d| d.bg(t.selection).text_color(gpui::white()))
+                            .when(!on, |d| d.text_color(t.text_body).hover(|d| d.bg(t.border)))
+                            .text_size(text_xs())
+                            .child(name)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                on_pick(this, v.clone(), cx)
+                            }))
+                    })),
+            )
     }
 
     /// The page's text field, remade when `key` (what it edits) changes.
@@ -1235,10 +1244,9 @@ impl SettingsDialog {
             );
             self.field("nic-name", label, input)
         });
-        let models: Vec<_> = driver
-            .nic_models()
-            .iter()
-            .map(|&(m, l)| (Some(m.to_owned()), l))
+        let models: Vec<_> = vo_core::nic::models_for(driver, &self.resources.nic_models)
+            .into_iter()
+            .map(|m| (Some(m.model.clone()), m.label()))
             .collect();
         let connected = nic.link_up;
         let nic3 = nic.clone();
@@ -1277,7 +1285,7 @@ impl SettingsDialog {
             .child(self.chips(
                 "nic-model",
                 "Adapter model",
-                models.into_iter().map(|(m, l)| (m, l.to_owned())).collect(),
+                models,
                 &nic.model,
                 |this, model, cx| {
                     if let Some(nic) = this.current_nic() {

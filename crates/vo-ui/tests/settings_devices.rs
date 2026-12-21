@@ -473,3 +473,23 @@ fn bhyve_adapters_offer_what_bhyve_has(cx: &mut TestAppContext) {
     assert_eq!(nic.source, NetSource::Bridge("bridge0".into()));
     assert_eq!(nic.model.as_deref(), Some("e1000"));
 }
+
+#[gpui::test]
+fn an_adapter_can_be_any_model_the_hosts_qemu_has(cx: &mut TestAppContext) {
+    let mut res = resources();
+    res.nic_models = vo_core::nic::parse_device_help(include_str!(
+        "../../vo-core/tests/fixtures/qemu/device-help-8.2.txt"
+    ));
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx).with_resources(res)
+    });
+    cx.run_until_parked();
+    click(cx, "hardware-network-0");
+    assert!(cx.debug_bounds("nic-model-igb").is_some());
+    click(cx, "nic-model-vmxnet3");
+    assert_eq!(
+        saved(&view, cx).interfaces()[0].model.as_deref(),
+        Some("vmxnet3")
+    );
+}

@@ -1516,7 +1516,7 @@ impl NewVmWizard {
             }
             _ => None,
         };
-        let models = driver.nic_models();
+        let models = vo_core::nic::models_for(driver, &self.hosts[self.host].resources.nic_models);
         div()
             .flex()
             .flex_col()
@@ -1528,16 +1528,28 @@ impl NewVmWizard {
                 d.child(
                     div()
                         .flex()
-                        .items_center()
+                        .items_start()
                         .gap(px(6.))
                         .child(self.label("Adapter"))
-                        .children(models.iter().map(|&(m, label)| {
-                            let on = self.vm.nic_model == m;
-                            self.chip(format!("wizard-nic-{m}"), label.into(), on)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.set_nic_model(m, cx)
-                                }))
-                        })),
+                        .child(
+                            // Every model the host's QEMU has: they wrap.
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(6.))
+                                .children(models.into_iter().map(|m| {
+                                    let on = self.vm.nic_model == m.model;
+                                    let model = m.model.clone();
+                                    self.chip(format!("wizard-nic-{}", m.model), m.label(), on)
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _, cx| {
+                                                this.set_nic_model(&model, cx)
+                                            },
+                                        ))
+                                })),
+                        ),
                 )
             })
     }

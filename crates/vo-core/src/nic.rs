@@ -1,0 +1,108 @@
+//! Network adapter models a host can emulate.
+//!
+//! QEMU lists its devices with `-device help`; the network ones on a PCI
+//! bus are what a libvirt `<model type='…'/>` can name (libvirt calls
+//! `virtio-net-pci` just `virtio`). Without that list, the driver's usual
+//! few.
+
+use crate::connection::Driver;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NicModel {
+    /// What libvirt's `<model type='…'/>` takes.
+    pub model: String,
+    /// QEMU's description, when it has one.
+    pub description: Option<String>,
+}
+
+impl NicModel {
+    fn new(model: &str, description: Option<&str>) -> Self {
+        Self {
+            model: model.to_owned(),
+            description: description.map(str::to_owned),
+        }
+    }
+
+    /// The short name shown on the adapter's button.
+    pub fn label(&self) -> String {
+        match self.model.as_str() {
+            "virtio" => "VirtIO".into(),
+            "virtio-transitional" => "VirtIO (transitional)".into(),
+            "virtio-non-transitional" => "VirtIO (non-transitional)".into(),
+            "rtl8139" => "RTL8139".into(),
+            other => other.into(),
+        }
+    }
+}
+
+/// The usual adapters, first and in this order.
+const COMMON: &[&str] = &["virtio", "e1000e", "e1000", "rtl8139"];
+
+/// Network devices that aren't adapters a VM's `<interface>` can be.
+const NOT_ADAPTERS: &[&str] = &["rocker"];
+
+/// The PCI network adapters in QEMU's `-device help` output.
+pub fn parse_device_help(text: &str) -> Vec<NicModel> {
+    let mut out: Vec<NicModel> = text
+        .lines()
+        .skip_while(|l| l.trim() != "Network devices:")
+        .skip(1)
+        .take_while(|l| !l.trim().is_empty())
+        .filter_map(|line| {
+            let name = quoted_after(line, "name ")?;
+            let bus = line.split(", ").find_map(|p| p.strip_prefix("bus "))?;
+            if bus.trim() != "PCI" || NOT_ADAPTERS.contains(&name) {
+                return None;
+            }
+            let model = match name {
+                "virtio-net-pci" => "virtio",
+                "virtio-net-pci-transitional" => "virtio-transitional",
+                "virtio-net-pci-non-transitional" => "virtio-non-transitional",
+                other => other,
+            };
+            Some(NicModel::new(model, quoted_after(line, "desc ")))
+        })
+        .collect();
+    out.sort_by_key(|m| {
+        (
+            COMMON
+                .iter()
+                .position(|c| *c == m.model)
+                .unwrap_or(COMMON.len()),
+            m.model.clone(),
+        )
+    });
+    out.dedup_by(|a, b| a.model == b.model);
+    out
+}
+
+/// The text in quotes after `key` in `line`.
+fn quoted_after<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let rest = &line[line.find(key)? + key.len()..];
+    let rest = rest.strip_prefix('"')?;
+    Some(&rest[..rest.find('"')?])
+}
+
+/// The emulator binary in libvirt's domain capabilities (`<path>`).
+pub fn emulator_path(domcaps: &str) -> Option<String> {
+    let root = xmltree::Element::parse(domcaps.as_bytes()).ok()?;
+    let path = root.get_child("path")?.get_text()?.trim().to_owned();
+    // It's run, over ssh too: a plain path only.
+    path.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/_.-+".contains(c))
+        .then_some(path)
+        .filter(|p| p.starts_with('/'))
+}
+
+/// What to offer on a host: QEMU's own list when it could be read, else the
+/// driver's usual few. bhyve emulates its own and ignores QEMU's.
+pub fn models_for(driver: Driver, probed: &[NicModel]) -> Vec<NicModel> {
+    if driver == Driver::Qemu && !probed.is_empty() {
+        return probed.to_vec();
+    }
+    driver
+        .nic_models()
+        .iter()
+        .map(|(m, _)| NicModel::new(m, None))
+        .collect()
+}
