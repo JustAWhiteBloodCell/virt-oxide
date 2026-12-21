@@ -523,6 +523,7 @@ impl StorageManager {
             .child(
                 div()
                     .id("sto-table")
+                    .debug_selector(|| "sto-table".into())
                     .flex_1()
                     .min_h_0()
                     .flex()

@@ -874,6 +874,7 @@ impl Render for SnapshotManager {
                     .child(
                         div()
                             .id("snap-tree")
+                            .debug_selector(|| "snap-tree".into())
                             .flex_1()
                             .min_w_0()
                             .bg(t.bg_sunken)

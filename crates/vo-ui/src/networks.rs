@@ -699,6 +699,7 @@ impl NetworkEditor {
             .child(
                 div()
                     .id("net-table")
+                    .debug_selector(|| "net-table".into())
                     .h(px(4. * 32.))
                     .overflow_y_scroll()
                     .children(rows)

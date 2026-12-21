@@ -9,6 +9,9 @@
 //!   (and `<name>.diff.png` with changed pixels in red) next to the baseline.
 //! - `UPDATE_SNAPSHOTS=1 cargo test` accepts the new images as baselines.
 //!
+//! [`SnapContext::render_marked`] draws numbered markers on the elements a
+//! user guide talks about, found by their `debug_selector`.
+//!
 //! Pixels are kept stable across machines by using only the fonts the caller
 //! bundles (no system fonts) and by pinning Vulkan to lavapipe unless
 //! `VO_SNAP_ANY_GPU=1` is set.
@@ -17,7 +20,10 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::{Arc, Once};
 
-use gpui::{App, AppContext, Entity, HeadlessAppContext, Pixels, Render, Size, Window};
+use gpui::{
+    App, AppContext, Bounds, Entity, HeadlessAppContext, Hsla, IntoElement, ParentElement, Pixels,
+    Render, Size, Styled, Window, WindowBounds, WindowOptions, div, point, px,
+};
 use image::{Rgba, RgbaImage};
 
 /// How different two images may be and still match.
@@ -85,6 +91,8 @@ pub fn compare(expected: &RgbaImage, actual: &RgbaImage, tol: Tolerance) -> Outc
 /// A headless GPUI app that renders views to images.
 pub struct SnapContext {
     cx: HeadlessAppContext,
+    fonts: Vec<Cow<'static, [u8]>>,
+    fallback: String,
 }
 
 impl SnapContext {
@@ -98,7 +106,7 @@ impl SnapContext {
             gpui_platform::current_headless_renderer()
         });
         cx.text_system()
-            .add_fonts(fonts)
+            .add_fonts(fonts.clone())
             .expect("bundled fonts load");
         // gpui-component probes for system fonts at init by resolving family
         // names, and GPUI panics when a name matches nothing and none of its
@@ -110,7 +118,11 @@ impl SnapContext {
                 include_bytes!("../fonts/DejaVuSans.ttf").as_slice(),
             )])
             .expect("DejaVu Sans loads");
-        Self { cx }
+        Self {
+            cx,
+            fonts,
+            fallback: fallback.to_owned(),
+        }
     }
 
     /// Runs `f` with the app, for setting globals such as a theme.
@@ -169,6 +181,232 @@ impl SnapContext {
         view: impl FnOnce(&mut Window, &mut gpui::Context<V>) -> V + 'static,
     ) -> RgbaImage {
         self.render(size, |window, cx| cx.new(|cx| view(window, cx)))
+    }
+}
+
+impl SnapContext {
+    /// Renders the view `build` makes, with a numbered marker on each
+    /// element in `markers` (by `debug_selector`), numbered from 1 in
+    /// order. For user-guide screenshots, where the text refers to the
+    /// numbers. Panics if a marked element isn't drawn, so the guide can't
+    /// point at something that has gone.
+    ///
+    /// The headless renderer keeps no element bounds, so the view is first
+    /// laid out in a test window with the same fonts, size and options to
+    /// find them, then built again and drawn with the markers on top.
+    pub fn render_marked<V: Render + 'static>(
+        &mut self,
+        size: Size<Pixels>,
+        build: impl Fn(&mut Window, &mut App) -> Entity<V> + 'static,
+        markers: &[Marker],
+    ) -> RgbaImage {
+        let build = std::rc::Rc::new(build);
+        let selectors: Vec<_> = markers.iter().map(|m| m.selector).collect();
+        let bounds = self.find_bounds(size, build.clone(), &selectors);
+        let marks: Vec<Mark> = bounds
+            .into_iter()
+            .zip(markers)
+            .enumerate()
+            .map(|(i, (bounds, m))| Mark {
+                number: i + 1,
+                bounds,
+                side: m.side,
+            })
+            .collect();
+        self.render(size, move |window, cx| {
+            let inner = build(window, cx);
+            cx.new(|_| Marked { inner, marks, size })
+        })
+    }
+
+    fn find_bounds<V: Render + 'static>(
+        &self,
+        size: Size<Pixels>,
+        build: std::rc::Rc<impl Fn(&mut Window, &mut App) -> Entity<V> + 'static>,
+        selectors: &[&'static str],
+    ) -> Vec<Bounds<Pixels>> {
+        let text = Arc::new(
+            gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts(&self.fallback),
+        );
+        let cx =
+            gpui::TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, text);
+        cx.text_system()
+            .add_fonts(self.fonts.clone())
+            .expect("bundled fonts load");
+        cx.text_system()
+            .add_fonts(vec![Cow::Borrowed(
+                include_bytes!("../fonts/DejaVuSans.ttf").as_slice(),
+            )])
+            .expect("DejaVu Sans loads");
+        cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size,
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let inner = build(window, cx);
+                    cx.new(|_| Marked {
+                        inner,
+                        marks: Vec::new(),
+                        size,
+                    })
+                },
+            )
+            .detach()
+        });
+        cx.run_until_parked();
+        let window = *cx.windows().first().expect("layout window opened");
+        let vcx = gpui::VisualTestContext::from_window(window, &cx).into_mut();
+        vcx.run_until_parked();
+        let found = selectors
+            .iter()
+            .map(|sel| {
+                vcx.debug_bounds(sel)
+                    .unwrap_or_else(|| panic!("marked element '{sel}' is not drawn"))
+            })
+            .collect();
+        cx.quit();
+        found
+    }
+}
+
+/// What [`SnapContext::render_marked`] marks: an element, by its
+/// `debug_selector`, and which side of it the number goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Marker {
+    pub selector: &'static str,
+    pub side: Side,
+}
+
+/// Where a marker's number sits, outside the element's outline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Side {
+    /// To the left, or the right when there's no room on the left.
+    #[default]
+    Auto,
+    Left,
+    Right,
+    Above,
+    Below,
+    /// On the outline's top-right corner, for buttons in a row.
+    Corner,
+    /// Inside the top-right corner, for large areas such as a console.
+    Inside,
+}
+
+/// Marks the element drawn with `selector`, its number on the left.
+pub fn mark(selector: &'static str) -> Marker {
+    Marker {
+        selector,
+        side: Side::Auto,
+    }
+}
+
+impl Marker {
+    /// Puts the number on `side`, where it covers nothing.
+    pub fn on(self, side: Side) -> Self {
+        Self { side, ..self }
+    }
+}
+
+/// A numbered marker on a guide screenshot.
+#[derive(Clone, Copy)]
+struct Mark {
+    number: usize,
+    bounds: Bounds<Pixels>,
+    side: Side,
+}
+
+/// The view, with its markers drawn on top.
+struct Marked<V> {
+    inner: Entity<V>,
+    marks: Vec<Mark>,
+    size: Size<Pixels>,
+}
+
+/// Marker colour: an orange the app itself doesn't use, so a marker never
+/// reads as part of the UI.
+const MARK: Hsla = Hsla {
+    h: 18. / 360.,
+    s: 0.95,
+    l: 0.55,
+    a: 1.,
+};
+const BADGE: f32 = 22.;
+
+impl<V: Render> Render for Marked<V> {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let size = self.size;
+        let marks = self.marks.clone();
+        div()
+            .size_full()
+            .relative()
+            .child(self.inner.clone())
+            .children(marks.into_iter().map(move |m| {
+                let b = m.bounds;
+                // The badge sits just outside the outline, beside the
+                // middle of the side asked for, kept inside the window.
+                let gap = px(BADGE + 5.);
+                let side = match m.side {
+                    Side::Auto if b.left() >= gap => Side::Left,
+                    Side::Auto => Side::Right,
+                    s => s,
+                };
+                let (left, top) = match side {
+                    Side::Left | Side::Auto => (b.left() - gap, b.center().y - px(BADGE / 2.)),
+                    Side::Right => (b.right() + px(5.), b.center().y - px(BADGE / 2.)),
+                    Side::Above => (b.center().x - px(BADGE / 2.), b.top() - gap),
+                    Side::Below => (b.center().x - px(BADGE / 2.), b.bottom() + px(5.)),
+                    Side::Corner => (b.right() - px(BADGE / 2.), b.top() - px(BADGE / 2.)),
+                    Side::Inside => (b.right() - px(BADGE + 10.), b.top() + px(10.)),
+                };
+                let left = left.max(px(1.)).min(size.width - px(BADGE + 1.));
+                let top = top.max(px(1.)).min(size.height - px(BADGE + 1.));
+                gpui::deferred(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .child(
+                            div()
+                                .absolute()
+                                .left(b.left() - px(2.))
+                                .top(b.top() - px(2.))
+                                .w(b.size.width + px(4.))
+                                .h(b.size.height + px(4.))
+                                .border_2()
+                                .border_color(MARK)
+                                .rounded(px(4.)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(left)
+                                .top(top)
+                                .size(px(BADGE))
+                                .rounded_full()
+                                .bg(MARK)
+                                .border_2()
+                                .border_color(gpui::white())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.))
+                                .line_height(px(12.))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(gpui::white())
+                                .child(m.number.to_string()),
+                        ),
+                )
+                .with_priority(10_000)
+            }))
     }
 }
 

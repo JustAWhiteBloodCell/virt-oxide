@@ -250,6 +250,7 @@ impl XmlHistoryDialog {
         });
         div()
             .id("xmlh-list")
+            .debug_selector(|| "xmlh-list".into())
             .w(px(280.))
             .flex_none()
             .flex()

@@ -121,6 +121,7 @@ each new one.
 | Memory couldn't be typed; wanted MiB/GiB/TiB, MB/GB/TB and sanity checks | `vo-core/tests/memory.rs`, `tests/settings_memory.rs` (`memory_can_be_typed_in_gib_mib_or_gb`, `what_isnt_memory_is_explained_and_not_saved`, `more_memory_than_the_host_has_is_cautioned_but_allowed`), `settings_memory_typed_error` and `settings_memory_over_host` snapshots, `resources_say_how_much_memory_the_host_has`, real stack `the_host_says_how_much_memory_it_has_and_typed_memory_is_taken` |
 | Console and Serial console buttons side by side; serial is for debugging, wanted it in the VM menu | `the_toolbar_has_one_button_to_switch_views_and_none_for_serial`, `the_serial_console_is_tucked_in_the_vm_menu_not_the_view_menu`, `main_window_vm_menu` snapshot |
 | Tray icon was the full-colour app icon; wanted a monochrome glyph | `the_tray_icon_is_a_monochrome_glyph_the_panel_can_recolour`, `the_tray_shows_the_monochrome_glyph`, `a_build_outside_a_package_gets_an_entry_and_icon`, `tray_glyph` snapshot |
+| User guide had no screenshots (wanted markers on them) | `tests/guide.rs` (`docs/images/`, numbered markers via `SnapContext::render_marked`), `a_marker_on_something_not_drawn_fails` |
 
 ## Checks
 
@@ -133,6 +134,12 @@ cargo test -q --workspace --all-features --no-fail-fast
 Accepting snapshots: run the tests with `UPDATE_SNAPSHOTS=1`, delete
 `crates/vo-ui/tests/snapshots/*.new.png` and `*.diff.png`, and restore
 `connect_dialog_*.png` with `git checkout` (they re-encode spuriously).
+
+The user guide's pictures (`docs/images/`) are screenshot tests too
+(`crates/vo-ui/tests/guide.rs`): numbered markers are drawn on elements by
+`debug_selector`, in the order of the guide's numbered list under each
+picture. When a UI change moves them, accept the new images the same way and
+check the guide's lists still match.
 
 ## Git
 

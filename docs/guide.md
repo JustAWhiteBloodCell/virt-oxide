@@ -4,6 +4,9 @@ The [README](../README.md) gets you installed and running. This guide covers
 each part of the app in detail. If you know VMware Workstation, most things
 are where you'd expect them.
 
+The numbers in the screenshots match the numbered lists under them.
+
+- [The main window](#the-main-window)
 - [Hosts](#hosts)
 - [The library and tabs](#the-library-and-tabs)
 - [Power](#power)
@@ -18,6 +21,35 @@ are where you'd expect them.
 - [Command palette and theme](#command-palette-and-theme)
 - [bhyve hosts (FreeBSD)](#bhyve-hosts-freebsd)
 - [Files virt-oxide keeps](#files-virt-oxide-keeps)
+- [The screenshots](#the-screenshots)
+
+## The main window
+
+![The main window, numbered 1 to 10](images/main_window.png)
+
+1. **Menu bar**: File, Edit, View, VM, Tabs and Help, as in VMware.
+2. **Toolbar**: power, snapshots, USB and pop-out for the open VM. Hover a
+   button for its name.
+3. **Search**: finds any VM, host or command (Ctrl+K). See
+   [Command palette](#command-palette-and-theme).
+4. **+ Host** adds a host to the library.
+5. **The library**: every host and its VMs. Click a VM to open it.
+6. **Tabs**: one per open VM, beside Home.
+7. **Power on** the VM.
+8. **Edit virtual machine settings** (Ctrl+D).
+9. **Configuration history**: every definition saved for this VM.
+10. **Start when the host boots** (libvirt's autostart).
+
+### Home
+
+![The Home tab, numbered 1 to 6](images/home.png)
+
+1. **Create a New Virtual Machine** (Ctrl+N).
+2. **Open a Virtual Machine**: import a VMware `.vmx` (Ctrl+O).
+3. **Virtual Network Editor**.
+4. **Virtual Storage Manager**.
+5. **Connect to a Host**.
+6. **Connection Manager**.
 
 ## Hosts
 
@@ -28,6 +60,16 @@ known_hosts). There is no password prompt, so use keys or an agent.
 
 Hosts can be reordered, removed and folded shut in the library, and
 virt-oxide remembers all of that.
+
+![The Connection Manager, numbered 1 to 3](images/connection_manager.png)
+
+The **Connection Manager** (Home) lists the saved hosts. This computer
+connects when virt-oxide starts; remote hosts wait until you connect them,
+so an unreachable one never holds anything up.
+
+1. **Connect** a host now (or click it in the library).
+2. **Connect at start**: connect this host whenever virt-oxide starts.
+3. **Add Connection…** opens Connect to a Host.
 
 Each host has its own worker thread that owns the libvirt connection, so the
 UI never blocks on a slow or dead host. The library follows power state live
@@ -68,10 +110,28 @@ Power on, pause/resume, shut down (ACPI) and power off (pull the plug) work
 from the toolbar, the Summary page, the VM menu and VMware's shortcuts. The VM
 menu (or right-clicking a VM in the library) also restarts and resets.
 
+![The VM menu, numbered 1 to 5](images/vm_menu.png)
+
+1. **Restart Guest** asks the guest to reboot; **Reset** is the reset button.
+2. **Send Key**: Ctrl+Alt+F1 to F12 and other combinations.
+3. **Type Text…** types text into the guest as key presses.
+4. **Serial Console** (greyed out when the VM has no serial port).
+5. **Settings…**, then Snapshot Manager and Configuration History. Rename,
+   Clone and Delete need the VM powered off.
+
 ## The console
 
 The console speaks VNC and SPICE. VMs that virt-manager made, such as
 Fedora's defaults, have only SPICE.
+
+![A running VM's console, numbered 1 to 6](images/console.png)
+
+1. **Shut down** (ACPI), beside power on, pause and power off.
+2. **Summary**: switch to the VM's Summary page and back.
+3. **Ctrl+Alt+Del** (or Ctrl+Alt+Insert).
+4. **Full screen** (Ctrl+Alt+Enter).
+5. **Pop out** into a window of its own.
+6. **The console**: point at it to type into the VM.
 
 - Point at the console (or click in it, or press Ctrl+G) to send keyboard and
   mouse to the VM. Ctrl+Alt gives them back.
@@ -100,15 +160,34 @@ serial port as text. It's handy for servers without graphics, or when the
 display won't come up. Click in it to type. Pick the menu item again, or the
 toolbar's **Console** button, to go back to the display.
 
+### Sound
+
+A SPICE console plays the guest's sound on this computer when the VM has a
+sound card (Guest integration in VM Settings).
+
 ### Not supported yet
 
-SPICE's TLS-only ports, OpenGL scanout (`gl enable='yes'`), audio and USB
-redirection over SPICE.
+SPICE's TLS-only ports and USB redirection, sound over VNC, the guest's
+microphone, and zero-copy OpenGL scanout (`gl enable='yes'`). VMs set up
+with SPICE OpenGL are offered a switch to off-screen 3D, which the console
+can show.
 
 ## Creating a VM
 
 **Create a New Virtual Machine** (Home tab, or Ctrl+N) follows VMware's
 Typical path:
+
+![The New Virtual Machine wizard, numbered 1 to 7](images/new_vm.png)
+
+1. **Installer disc image (ISO)**.
+2. **Browse…** the host's storage pools for ISOs.
+3. **Existing disk image**, to boot a disk you already have.
+4. **Import a VMware VM or appliance** (`.vmx`, `.ova`).
+5. **What was detected** from the ISO, and the defaults that follow.
+6. **Help** explains the step you're on.
+7. **Next** step.
+
+The steps:
 
 1. **Pick the installer ISO.** virt-oxide reads its volume ID and looks it up
    in libosinfo's osinfo-db (a built-in list of common installers when the
@@ -148,7 +227,20 @@ The wizard can also:
 ## VM Settings
 
 VM Settings (Ctrl+D) edits a VM against the host's real capabilities and saves
-through the host's worker. Pages:
+through the host's worker.
+
+![VM Settings on the Display and GPU page, numbered 1 to 7](images/settings.png)
+
+1. **The hardware list**: click a device for its page. Each row shows its
+   current setting.
+2. **Firmware**: BIOS or UEFI.
+3. **Virtual display**: Basic 2D, virgl or Venus.
+4. **PCI passthrough**: tick a card to pass it through.
+5. **Help** explains the page that's open.
+6. **XML** edits the VM's libvirt XML directly.
+7. **OK** saves.
+
+Pages:
 
 - **Memory** and **Processors.**
 - **Firmware**: switch between BIOS and UEFI. virt-oxide takes a snapshot
@@ -190,6 +282,14 @@ only GPU.
 
 ## Snapshots
 
+![The Snapshot Manager, numbered 1 to 5](images/snapshot_manager.png)
+
+1. **The snapshot tree**. Click a snapshot to select it.
+2. **You are here**: the state the VM is in now.
+3. **Go To** the selected snapshot.
+4. **Take Snapshot…**
+5. **Delete** the selected snapshot (or **Delete with children**).
+
 The **Snapshot Manager** (toolbar, or Ctrl+M) draws a VM's snapshots as a tree
 with "You are here", like VMware's. Take a snapshot (a running VM's memory is
 saved too), go to any snapshot, or delete one (its data is merged into what
@@ -217,6 +317,13 @@ virt-oxide saves for a VM: the one before and after each settings change,
 snapshot revert or restore, plus changes made outside virt-oxide that it
 notices on the next save.
 
+![Configuration history, numbered 1 to 4](images/xml_history.png)
+
+1. **Saved versions**, newest first.
+2. **What restoring changes**, as a line diff.
+3. **Restore This Version**.
+4. **Keep a history** of configuration changes (for every VM).
+
 Pick a version to see what restoring it would change as a line diff, then
 **Restore This Version**. The restore is kept too, so it can be undone the same
 way. A running VM picks it up at its next start.
@@ -224,6 +331,16 @@ way. A running VM picks it up at its next start.
 History is on by default; the switch in the dialog turns it off for every VM.
 
 ## Virtual Network Editor
+
+![The Virtual Network Editor, numbered 1 to 7](images/network_editor.png)
+
+1. **The host's networks**. Click one to edit it.
+2. **Add Network**.
+3. **Remove Network**.
+4. **Connection**: NAT, routed, host-only, bridged or macvtap.
+5. **Subnet**.
+6. **DHCP**, its range and reserved addresses.
+7. **OK** applies the changes and closes (Apply keeps it open).
 
 The **Virtual Network Editor** (Home) lists the host's libvirt networks like
 VMware's: type, external and host connection, DHCP and subnet. Add, remove or
@@ -239,6 +356,16 @@ and on. NAT and host-only networks need `dnsmasq` on the host.
 
 ## Virtual Storage Manager
 
+![The Virtual Storage Manager, numbered 1 to 7](images/storage_manager.png)
+
+1. **Storage pools**, with their free space.
+2. **The pool's disk images**, and the VMs that use them.
+3. **New Disk**.
+4. **Expand…**
+5. **Convert…** to qcow2 or raw.
+6. **Compact…**
+7. **Delete…**
+
 The **Virtual Storage Manager** (Home) shows the host's storage pools and
 their disk images, with the VMs that use each one, including the files a
 snapshot keeps. From there you can:
@@ -253,6 +380,11 @@ A disk that a running VM uses, or that a snapshot needs, is left alone, and the
 reason is shown.
 
 ## Command palette and theme
+
+![The command palette, numbered 1 and 2](images/palette.png)
+
+1. **Type** a few letters of a VM, host or command.
+2. **Pick** with the arrows and press Enter.
 
 The **command palette** (Ctrl+K, or the search box in the toolbar) finds any
 VM on any connected host and any command: type a few letters, pick with the
@@ -323,3 +455,10 @@ All of these are plain text or plain files you can edit or delete.
 | `~/.config/virt-oxide/hosts` | Saved hosts, one libvirt URI per line. |
 | `~/.config/virt-oxide/settings` | Preferences, such as `theme = light` and `xml-history = off`. |
 | `~/.local/share/virt-oxide/xml-history/` | Configuration history: 100 versions per VM, found by UUID so renames keep their history. |
+
+## The screenshots
+
+The screenshots in this guide are made by the test suite
+(`crates/vo-ui/tests/guide.rs`) from the app's own views, and the numbers are
+placed on the buttons they name. When the app changes, those tests fail until
+the pictures are redrawn, so the guide can't fall behind the app.
