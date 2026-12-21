@@ -910,3 +910,90 @@ fn main_window_console_spice_gl_note() {
     });
     assert_snapshot!("main_window_console_spice_gl_note", image);
 }
+
+/// Counts the host keyboard grabs that are held, in place of the desktop's.
+fn watch_host_keys(cx: &mut VisualTestContext) -> std::rc::Rc<std::cell::Cell<i32>> {
+    struct Held(std::rc::Rc<std::cell::Cell<i32>>);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() - 1);
+        }
+    }
+    let held = std::rc::Rc::new(std::cell::Cell::new(0));
+    let h = held.clone();
+    // The window is in front, as it is when Will clicks in it.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        vo_ui::host_keys::set_grabber(cx, move |_| {
+            h.set(h.get() + 1);
+            Some(vo_ui::host_keys::HostKeysGrab::new(Held(h.clone())))
+        })
+    });
+    held
+}
+
+#[gpui::test]
+fn the_desktops_shortcuts_go_to_the_guest_while_the_console_has_the_grab(cx: &mut TestAppContext) {
+    // Will: "when we are inside the console we should optionally
+    // (preference) suppress input into the host so that i dont open the
+    // start menu or w/e".
+    let (view, cx) = window(fixtures::local_system(), cx);
+    let held = watch_host_keys(cx);
+    open_console(&view, cx);
+    assert!(view.read_with(cx, |w, _| w.system_keys()), "on by default");
+    assert_eq!(held.get(), 0, "not before the console has the grab");
+
+    cx.simulate_keystrokes("ctrl-g");
+    assert_eq!(held.get(), 1, "Super and Alt+Tab are the guest's");
+
+    cx.simulate_modifiers_change(Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    });
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert_eq!(held.get(), 0, "Ctrl+Alt gives them back to the desktop");
+
+    // Another window coming to the front gives them back too.
+    cx.simulate_keystrokes("ctrl-g");
+    assert_eq!(held.get(), 1);
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert_eq!(
+        held.get(),
+        0,
+        "the desktop's again once the window is behind"
+    );
+}
+
+#[gpui::test]
+fn system_keys_can_be_left_with_the_desktop_and_that_is_remembered(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("vo-system-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let prefs = vo_core::prefs::Prefs::at(dir.join("settings"));
+    let (view, cx) = window(fixtures::local_system(), cx);
+    view.update(cx, |w, _| w.set_prefs(prefs.clone()));
+    let held = watch_host_keys(cx);
+    open_console(&view, cx);
+
+    view.update(cx, |w, cx| w.toggle_system_keys(cx));
+    assert!(!view.read_with(cx, |w, _| w.system_keys()));
+    assert_eq!(prefs.get("system_keys").as_deref(), Some("false"));
+    cx.simulate_keystrokes("ctrl-g");
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    assert_eq!(held.get(), 0, "the desktop keeps its shortcuts");
+
+    // Turning it back on takes them at once, without grabbing again.
+    view.update(cx, |w, cx| w.toggle_system_keys(cx));
+    cx.run_until_parked();
+    assert_eq!(held.get(), 1);
+    assert_eq!(prefs.get("system_keys").as_deref(), Some("true"));
+
+    // The next start reads the choice back.
+    prefs.set("system_keys", "false");
+    view.update(cx, |w, _| w.set_prefs(prefs.clone()));
+    assert!(!view.read_with(cx, |w, _| w.system_keys()));
+    let _ = std::fs::remove_dir_all(&dir);
+}

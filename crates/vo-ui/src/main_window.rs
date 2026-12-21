@@ -1,5 +1,6 @@
 //! The main window: menu bar, toolbar, Library, VM tabs, Summary, status bar.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -233,6 +234,9 @@ pub struct MainWindow {
     library_width: f32,
     /// Toolbar buttons show their names beside their icons.
     toolbar_labels: bool,
+    /// A grabbed console takes the desktop's shortcuts for the guest;
+    /// shared with every console.
+    system_keys: Rc<Cell<bool>>,
     /// The library's edge is being dragged.
     resizing_library: bool,
     /// Browse… over the wizard or Settings, for a host's images.
@@ -339,6 +343,7 @@ impl MainWindow {
             browser: None,
             library_open: true,
             toolbar_labels: false,
+            system_keys: Rc::new(Cell::new(true)),
             library_width: LIBRARY_WIDTH,
             resizing_library: false,
             prefs: None,
@@ -498,6 +503,8 @@ impl MainWindow {
             self.library_width = w.clamp(LIBRARY_MIN, LIBRARY_MAX);
         }
         self.toolbar_labels = prefs.get("toolbar_labels").as_deref() == Some("true");
+        self.system_keys
+            .set(prefs.get("system_keys").as_deref() != Some("false"));
         if let Some(open) = prefs.get("library_open") {
             self.library_open = open != "false";
         }
@@ -516,6 +523,26 @@ impl MainWindow {
 
     pub fn toolbar_labels(&self) -> bool {
         self.toolbar_labels
+    }
+
+    /// Whether a grabbed console takes the desktop's shortcuts (Super,
+    /// Alt+Tab) for the guest. On unless turned off, as in VMware.
+    pub fn system_keys(&self) -> bool {
+        self.system_keys.get()
+    }
+
+    pub fn toggle_system_keys(&mut self, cx: &mut Context<Self>) {
+        let on = !self.system_keys.get();
+        self.system_keys.set(on);
+        if let Some(p) = &self.prefs {
+            p.set("system_keys", if on { "true" } else { "false" });
+        }
+        // A grabbed console takes or gives back the keys at once, in a
+        // popped-out window too.
+        for (c, _) in self.consoles.values() {
+            c.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
     }
 
     pub fn toggle_toolbar_labels(&mut self, cx: &mut Context<Self>) {
@@ -632,6 +659,7 @@ impl MainWindow {
             active_tab: self.active,
             library_open: self.library_open,
             toolbar_labels: self.toolbar_labels,
+            system_keys: self.system_keys(),
             autostart: self.active_autostart(),
             tray: self.tray,
             serial: self.serial_available(),
@@ -675,6 +703,7 @@ impl MainWindow {
                 Command::ToggleAutostart => self.toggle_autostart(cx),
                 Command::ToggleLibrary => self.toggle_library(cx),
                 Command::ToggleToolbarLabels => self.toggle_toolbar_labels(cx),
+                Command::ToggleSystemKeys => self.toggle_system_keys(cx),
                 Command::Restart => self.send_to_active(HostCommand::Reboot),
                 Command::Reset => self.send_to_active(HostCommand::Reset),
                 Command::Rename => self.open_rename(window, cx),
@@ -2364,7 +2393,8 @@ impl MainWindow {
         if !open_tab || self.consoles.contains_key(&key) {
             return; // The tab closed meanwhile; dropping the socket hangs up.
         }
-        let view = cx.new(|cx| ConsoleView::new(&key.1, stream, cx));
+        let keys = self.system_keys.clone();
+        let view = cx.new(|cx| ConsoleView::new(&key.1, stream, cx).with_system_keys(keys));
         let k = key.clone();
         let sub = cx.subscribe(&view, move |this, _, ev: &ConsoleViewEvent, cx| {
             match ev {

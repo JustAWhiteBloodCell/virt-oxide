@@ -7292,6 +7292,7 @@ dependencies = [
  "gpui-component",
  "image",
  "libc",
+ "raw-window-handle",
  "tar",
  "vo-core",
  "vo-libvirt",
@@ -7299,6 +7300,10 @@ dependencies = [
  "vo-snap",
  "vo-spice",
  "vo-vnc",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "x11rb",
 ]
 
 [[package]]

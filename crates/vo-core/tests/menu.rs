@@ -21,6 +21,7 @@ fn ctx(state: Option<PowerState>) -> MenuContext {
         popped_out: false,
         autostart: false,
         tray: false,
+        system_keys: true,
     }
 }
 
@@ -67,7 +68,8 @@ fn file_and_edit_hold_the_app_commands() {
         [
             "Command Palette…",
             "Virtual Network Editor",
-            "Virtual Storage Manager"
+            "Virtual Storage Manager",
+            "Send System Keys to the VM"
         ]
     );
 }
@@ -184,6 +186,7 @@ fn tabs_lists_home_and_every_open_tab_with_the_current_one_checked() {
         popped_out: false,
         autostart: false,
         tray: false,
+        system_keys: true,
     };
     let all = menus(&c);
     let tabs = menu(&all, "Tabs");
@@ -352,4 +355,27 @@ fn the_serial_console_is_tucked_in_the_vm_menu_not_the_view_menu() {
         ..ctx(Some(PowerState::Running))
     };
     assert!(item(&menus(&shown)).checked);
+}
+
+#[test]
+fn edit_says_whether_system_keys_go_to_the_vm() {
+    // Will: "when we are inside the console we should optionally
+    // (preference) suppress input into the host so that i dont open the
+    // start menu".
+    let item = |system_keys| {
+        let all = menus(&MenuContext {
+            system_keys,
+            ..ctx(Some(PowerState::Running))
+        });
+        menu(&all, "Edit")
+            .items
+            .iter()
+            .find(|i| i.label == "Send System Keys to the VM")
+            .cloned()
+            .expect("Edit > Send System Keys to the VM")
+    };
+    let on = item(true);
+    assert!(on.checked && on.enabled && on.separator_before);
+    assert_eq!(on.command, Command::ToggleSystemKeys);
+    assert!(!item(false).checked);
 }

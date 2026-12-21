@@ -17,6 +17,15 @@ vo-libvirt = { workspace = true, default-features = false }
 futures.workspace = true
 vo-vnc.workspace = true
 image.workspace = true
+raw-window-handle = "0.6"
+
+# Taking the desktop's shortcuts while the console has the grab
+# (`host_keys`), through GPUI's own X11 and Wayland connections.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+x11rb = { version = "0.13", features = ["allow-unsafe-code"] }
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

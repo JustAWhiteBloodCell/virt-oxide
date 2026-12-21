@@ -29,6 +29,9 @@ pub struct MenuContext {
     pub serial: bool,
     /// The open VM's tab shows its serial console.
     pub serial_shown: bool,
+    /// While the console has the grab, the desktop's shortcuts (Super,
+    /// Alt+Tab) go to the guest, not the host.
+    pub system_keys: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +107,16 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                 MenuItem::new("Virtual Network Editor", None, Command::NetworkEditor)
                     .after_separator(),
                 MenuItem::new("Virtual Storage Manager", None, Command::StorageManager),
+                {
+                    let mut keys = MenuItem::new(
+                        "Send System Keys to the VM",
+                        None,
+                        Command::ToggleSystemKeys,
+                    )
+                    .after_separator();
+                    keys.checked = c.system_keys;
+                    keys
+                },
             ],
         },
         Menu {

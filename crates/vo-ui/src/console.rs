@@ -3,7 +3,9 @@
 //!
 //! Grabbing works like VMware Workstation: click in the console or press
 //! Ctrl+G to send input to the VM, press Ctrl+Alt to get it back. While the
-//! console has the grab every key goes to the guest, app shortcuts included.
+//! console has the grab every key goes to the guest, app shortcuts included,
+//! and (unless Edit > Send System Keys to the VM is off) the desktop's own
+//! shortcuts such as Super and Alt+Tab too (`host_keys`).
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -12,14 +14,16 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use gpui::{
-    Bounds, ClipboardItem, Context, Corners, EventEmitter, FocusHandle, KeyDownEvent, KeyUpEvent,
-    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, RenderImage, ScrollEvent, Window, canvas, div, point, prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, Corners, EventEmitter, FocusHandle, KeyDownEvent,
+    KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, RenderImage, ScrollEvent, Window, canvas, div, point, prelude::*,
+    px, size,
 };
 use vo_core::console::{Console, ConsoleEvent, Graphics};
 use vo_vnc::damage::Tile;
 use vo_vnc::keysym;
 
+use crate::host_keys::HostKeysGrab;
 use crate::theme::Theme;
 
 /// What the console tells the main window.
@@ -66,6 +70,11 @@ pub struct ConsoleView {
     resize: Option<gpui::Task<()>>,
     /// Text being typed into the guest (VM > Type Text…).
     typing: Option<gpui::Task<()>>,
+    /// Whether a grab takes the desktop's shortcuts too (the main
+    /// window's preference).
+    system_keys: Rc<Cell<bool>>,
+    /// The desktop's shortcuts, held for the guest while grabbed.
+    host_keys: Option<HostKeysGrab>,
 }
 
 impl EventEmitter<ConsoleViewEvent> for ConsoleView {}
@@ -103,6 +112,29 @@ impl ConsoleView {
             asked: None,
             resize: None,
             typing: None,
+            system_keys: Rc::new(Cell::new(true)),
+            host_keys: None,
+        }
+    }
+
+    /// Shares the preference saying whether a grab takes the desktop's
+    /// shortcuts (Super, Alt+Tab) for the guest.
+    pub fn with_system_keys(mut self, on: Rc<Cell<bool>>) -> Self {
+        self.system_keys = on;
+        self
+    }
+
+    /// Holds the desktop's shortcuts while the guest has the keyboard, the
+    /// preference is on and the window is in front; gives them back
+    /// otherwise.
+    fn sync_host_keys(&mut self, window: &Window, cx: &App) {
+        let want = self.grabbed && self.system_keys.get() && window.is_window_active();
+        if want != self.host_keys.is_some() {
+            self.host_keys = if want {
+                crate::host_keys::grab(window, cx)
+            } else {
+                None
+            };
         }
     }
 
@@ -164,6 +196,7 @@ impl ConsoleView {
             }
             ConsoleEvent::Closed(reason) => {
                 self.grabbed = false;
+                self.host_keys = None;
                 cx.emit(ConsoleViewEvent::Closed(reason));
             }
         }
@@ -181,6 +214,7 @@ impl ConsoleView {
             self.grabbed = true;
             // Modifiers already held (Ctrl of Ctrl+G) aren't the guest's.
             self.mods = window.modifiers();
+            self.sync_host_keys(window, cx);
             cx.emit(ConsoleViewEvent::Grab(true));
             cx.notify();
         }
@@ -199,6 +233,7 @@ impl ConsoleView {
             return;
         }
         self.grabbed = false;
+        self.host_keys = None;
         for (_, sym) in self.held.drain() {
             self.console.key(false, sym);
         }
@@ -515,6 +550,7 @@ impl Render for ConsoleView {
             // Focus went elsewhere (a dialog, a click in the Library).
             self.release(cx);
         }
+        self.sync_host_keys(window, cx);
         self.take_update();
         self.fit_guest(cx);
         for old in self.stale.drain(..) {

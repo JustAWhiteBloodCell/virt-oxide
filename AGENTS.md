@@ -122,6 +122,7 @@ each new one.
 | Console and Serial console buttons side by side; serial is for debugging, wanted it in the VM menu | `the_toolbar_has_one_button_to_switch_views_and_none_for_serial`, `the_serial_console_is_tucked_in_the_vm_menu_not_the_view_menu`, `main_window_vm_menu` snapshot |
 | Tray icon was the full-colour app icon; wanted a monochrome glyph | `the_tray_icon_is_a_monochrome_glyph_the_panel_can_recolour`, `the_tray_shows_the_monochrome_glyph`, `a_build_outside_a_package_gets_an_entry_and_icon`, `tray_glyph` snapshot |
 | User guide had no screenshots (wanted markers on them) | `tests/guide.rs` (`docs/images/`, numbered markers via `SnapContext::render_marked`), `a_marker_on_something_not_drawn_fails` |
+| Super/Alt+Tab went to the host while the console had the grab (wanted it optional) | `the_desktops_shortcuts_go_to_the_guest_while_the_console_has_the_grab`, `system_keys_can_be_left_with_the_desktop_and_that_is_remembered`, `edit_says_whether_system_keys_go_to_the_vm` |
 
 ## Checks
 

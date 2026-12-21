@@ -35,6 +35,9 @@ pub enum Command {
     ShowSummary,
     ToggleLibrary,
     ToggleToolbarLabels,
+    /// Sends the desktop's shortcuts (Super, Alt+Tab) to a grabbed console's
+    /// guest, or leaves them with the host.
+    ToggleSystemKeys,
     Restart,
     Reset,
     Rename,
