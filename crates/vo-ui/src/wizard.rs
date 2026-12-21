@@ -11,6 +11,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::input::{InputEvent, InputState};
+use gpui_component::scroll::ScrollableElement as _;
 use vo_core::firmware::FirmwareCaps;
 use vo_core::host::{HostResources, NewVolume};
 use vo_core::new_vm::{DiskFormat, NewVm, StorageChoice};
@@ -1994,7 +1995,7 @@ impl Render for NewVmWizard {
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .overflow_y_scroll()
+                                    .overflow_y_scrollbar()
                                     .px(px(28.))
                                     .py(px(24.))
                                     .when(self.help, |d| {

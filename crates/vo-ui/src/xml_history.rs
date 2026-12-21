@@ -6,6 +6,7 @@ use gpui::{
     ClickEvent, Context, Div, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
     SharedString, Styled, Window, div, prelude::*, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use vo_core::snapshots::format_taken;
 use vo_core::xml_history::{Change, DiffLine, XmlVersion, diff_hunks, same_definition};
 
@@ -191,7 +192,7 @@ impl XmlHistoryDialog {
         format_taken(secs, offset)
     }
 
-    fn list(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let rows = self.versions().iter().map(|v| {
             let selected = self.selected.as_deref() == Some(v.id.as_str());
@@ -259,7 +260,7 @@ impl XmlHistoryDialog {
             .p(px(8.))
             .border_r_1()
             .border_color(t.border)
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .children(rows)
     }
 
@@ -321,21 +322,30 @@ impl XmlHistoryDialog {
             .p(px(16.))
             .child(caps_heading(&t, "RESTORING THIS VERSION CHANGES"))
             .child(
+                // The frame stays put; the diff scrolls inside it.
                 div()
-                    .id("xmlh-diff")
                     .debug_selector(|| "xmlh-diff".into())
                     .flex_1()
                     .min_h_0()
-                    .py(px(8.))
+                    .flex()
+                    .flex_col()
                     .rounded(px(8.))
                     .border_1()
                     .border_color(t.border)
                     .bg(t.bg_sunken)
-                    .font_family(MONO_FONT)
-                    .text_size(px(12.))
-                    .line_height(px(19.))
-                    .overflow_scroll()
-                    .children(hunks),
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("xmlh-diff")
+                            .flex_1()
+                            .min_h_0()
+                            .py(px(8.))
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.))
+                            .line_height(px(19.))
+                            .overflow_scrollbar()
+                            .children(hunks),
+                    ),
             )
             .when(self.running, |d| {
                 d.child(

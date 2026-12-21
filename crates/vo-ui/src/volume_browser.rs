@@ -6,6 +6,7 @@ use gpui::{
     ClickEvent, Context, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
     SharedString, Styled, Window, div, prelude::*, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use vo_core::host::StorageView;
 use vo_core::storage::{BrowseKind, browsable, human_bytes};
 use vo_libvirt::VolumeInfo;
@@ -97,6 +98,11 @@ impl VolumeBrowser {
         cx.notify();
     }
 
+    /// The image picked so far, if any.
+    pub fn selected_path(&self) -> Option<String> {
+        self.selected.clone()
+    }
+
     pub fn select(&mut self, path: &str, cx: &mut Context<Self>) {
         self.selected = Some(path.to_owned());
         cx.notify();
@@ -175,7 +181,7 @@ impl Render for VolumeBrowser {
                             .gap(px(2.))
                             .flex()
                             .flex_col()
-                            .overflow_y_scroll()
+                            .overflow_y_scrollbar()
                             .border_r_1()
                             .border_color(t.border)
                             .child(
@@ -213,52 +219,62 @@ impl Render for VolumeBrowser {
                             })),
                     )
                     .child(
+                        // The list's viewport, which the scrollbar runs down.
                         div()
-                            .id("browse-volumes")
+                            .debug_selector(|| "browse-volumes".into())
                             .flex_1()
                             .min_w_0()
-                            .p(px(8.))
-                            .gap(px(2.))
                             .flex()
                             .flex_col()
-                            .overflow_y_scroll()
-                            .children(
-                                empty_note
-                                    .map(|n| div().p(px(12.)).text_color(t.text_muted).child(n)),
-                            )
-                            .children(listed.into_iter().enumerate().map(|(i, v)| {
-                                let sel = self.selected.as_deref() == Some(v.path.as_str());
-                                let id = format!("browse-vol-{i}");
-                                let path = v.path.clone();
+                            .child(
                                 div()
-                                    .id(i)
-                                    .debug_selector(move || id.clone())
+                                    .id("browse-volumes")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .p(px(8.))
+                                    .gap(px(2.))
                                     .flex()
-                                    .items_center()
-                                    .gap(px(12.))
-                                    .px(px(10.))
-                                    .py(px(6.))
-                                    .rounded(px(6.))
-                                    .when(sel, |d| d.bg(t.selection))
-                                    .when(!sel, |d| d.hover(|d| d.bg(t.surface)))
-                                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                                        this.select(&path, cx);
-                                        if ev.click_count() > 1 {
-                                            this.choose(cx);
-                                        }
+                                    .flex_col()
+                                    .overflow_y_scrollbar()
+                                    .children(empty_note.map(|n| {
+                                        div().p(px(12.)).text_color(t.text_muted).child(n)
                                     }))
-                                    .child(div().flex_1().min_w_0().child(v.name.clone()))
-                                    .child(
+                                    .children(listed.into_iter().enumerate().map(|(i, v)| {
+                                        let sel = self.selected.as_deref() == Some(v.path.as_str());
+                                        let id = format!("browse-vol-{i}");
+                                        let path = v.path.clone();
                                         div()
-                                            .text_size(text_xs())
-                                            .text_color(if sel {
-                                                t.selection_muted
-                                            } else {
-                                                t.text_muted
-                                            })
-                                            .child(human_bytes(v.capacity)),
-                                    )
-                            })),
+                                            .id(i)
+                                            .debug_selector(move || id.clone())
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(12.))
+                                            .px(px(10.))
+                                            .py(px(6.))
+                                            .rounded(px(6.))
+                                            .when(sel, |d| d.bg(t.selection))
+                                            .when(!sel, |d| d.hover(|d| d.bg(t.surface)))
+                                            .on_click(cx.listener(
+                                                move |this, ev: &ClickEvent, _, cx| {
+                                                    this.select(&path, cx);
+                                                    if ev.click_count() > 1 {
+                                                        this.choose(cx);
+                                                    }
+                                                },
+                                            ))
+                                            .child(div().flex_1().min_w_0().child(v.name.clone()))
+                                            .child(
+                                                div()
+                                                    .text_size(text_xs())
+                                                    .text_color(if sel {
+                                                        t.selection_muted
+                                                    } else {
+                                                        t.text_muted
+                                                    })
+                                                    .child(human_bytes(v.capacity)),
+                                            )
+                                    })),
+                            ),
                     ),
             )
             .child(

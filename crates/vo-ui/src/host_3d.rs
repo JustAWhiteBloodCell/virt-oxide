@@ -9,6 +9,7 @@ use gpui::{
     ClickEvent, ClipboardItem, Context, EventEmitter, FontWeight, IntoElement, ParentElement,
     Render, SharedString, Styled, Window, div, prelude::*, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use vo_core::host_3d::{Probe, State, Step, StepId, anything_to_fix, fix_script, steps};
 
 use crate::theme::{MONO_FONT, Theme, UI_FONT, text_sm, text_xs};
@@ -177,23 +178,32 @@ impl Host3dDialog {
 
     fn mono_box(&self, id: &'static str, text: String) -> impl IntoElement {
         let t = self.theme;
+        // The rounded box stays put; the text scrolls inside it.
         div()
-            .id(id)
             .debug_selector(move || id.to_owned())
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .px(px(12.))
-            .py(px(8.))
+            .flex()
+            .flex_col()
             .rounded(px(6.))
             .bg(t.bg_sunken)
-            .font_family(MONO_FONT)
-            .text_size(text_xs())
-            .whitespace_normal()
-            .children(
-                text.lines()
-                    .map(|l| div().min_h(px(14.)).child(l.to_owned()))
-                    .collect::<Vec<_>>(),
+            .overflow_hidden()
+            .child(
+                div()
+                    .id(id)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .font_family(MONO_FONT)
+                    .text_size(text_xs())
+                    .whitespace_normal()
+                    .children(
+                        text.lines()
+                            .map(|l| div().min_h(px(14.)).child(l.to_owned()))
+                            .collect::<Vec<_>>(),
+                    ),
             )
     }
 
@@ -221,7 +231,7 @@ impl Host3dDialog {
                 .id("host3d-steps")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 .flex()
                 .flex_col()
                 .gap(px(12.))
@@ -394,7 +404,7 @@ impl Host3dDialog {
                     .id("host3d-result")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .flex()
                     .flex_col()
                     .gap(px(12.))

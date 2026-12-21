@@ -57,7 +57,7 @@ pub const APP_ID: &str = "io.github.justawhitebloodcell.VirtOxide";
 /// the panel recolours to match its other icons.
 pub const TRAY_ICON: &str = "io.github.justawhitebloodcell.VirtOxide-symbolic";
 
-/// Sets up gpui-component (text inputs) with virt-oxide's bundled fonts, so
+/// Sets up gpui-component (text inputs, scrollbars) with virt-oxide's bundled fonts, so
 /// it never reaches for system fonts that may not be installed.
 pub fn init_components(cx: &mut App) {
     gpui_component::init(cx);
@@ -66,6 +66,9 @@ pub fn init_components(cx: &mut App) {
     gpui_component::Theme::update(cx, |t| {
         t.font_family = theme::UI_FONT.into();
         t.mono_font_family = theme::MONO_FONT.into();
+        // A list that runs past its box always shows a scrollbar, as
+        // VMware's do; one that fits shows none.
+        t.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Always;
     });
 }
 

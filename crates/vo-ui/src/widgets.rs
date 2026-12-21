@@ -5,6 +5,7 @@ use gpui::{
     prelude::*, px,
 };
 use gpui_component::input::InputState;
+use gpui_component::scroll::ScrollableElement as _;
 
 use crate::theme::{MONO_FONT, Theme, text_caps};
 
@@ -258,45 +259,47 @@ pub fn dropdown(
         .on_mouse_down_out(close)
         .child(face(format!("{id}-open"), t.accent).on_click(move |e, w, cx| shut(e, w, cx)))
         .child(
-            div()
-                .id(SharedString::from(list_id))
-                .debug_selector(move || sel.clone())
-                .w(px(360.))
-                .max_h(px(300.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .children(choices.into_iter().enumerate().map(|(i, c)| {
-                    let sel = c.id.clone();
-                    let pick = pick.clone();
-                    let detail = if c.on { gpui::white() } else { t.text_muted };
-                    div()
-                        .id(SharedString::from(c.id))
-                        .debug_selector(move || sel.clone())
-                        .flex_none()
-                        .h(px(28.))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .when(c.on, |d| d.bg(t.selection).text_color(gpui::white()))
-                        .when(!c.on, |d| d.text_color(t.text).hover(|d| d.bg(t.border)))
-                        .child(div().flex_none().child(c.label))
-                        .children(c.detail.map(|d| {
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(12.))
-                                .text_color(detail)
-                                .child(d)
-                        }))
-                        .on_click(move |_, w, cx| pick(&i, w, cx))
-                })),
+            // The list's viewport, which its scrollbar runs down.
+            div().debug_selector(move || sel.clone()).child(
+                div()
+                    .id(SharedString::from(list_id))
+                    .w(px(360.))
+                    .max_h(px(300.))
+                    .overflow_y_scrollbar()
+                    .flex()
+                    .flex_col()
+                    .children(choices.into_iter().enumerate().map(|(i, c)| {
+                        let sel = c.id.clone();
+                        let pick = pick.clone();
+                        let detail = if c.on { gpui::white() } else { t.text_muted };
+                        div()
+                            .id(SharedString::from(c.id))
+                            .debug_selector(move || sel.clone())
+                            .flex_none()
+                            .h(px(28.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .when(c.on, |d| d.bg(t.selection).text_color(gpui::white()))
+                            .when(!c.on, |d| d.text_color(t.text).hover(|d| d.bg(t.border)))
+                            .child(div().flex_none().child(c.label))
+                            .children(c.detail.map(|d| {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(12.))
+                                    .text_color(detail)
+                                    .child(d)
+                            }))
+                            .on_click(move |_, w, cx| pick(&i, w, cx))
+                    })),
+            ),
         );
     root.child(div().absolute().top_0().left_0().child(gpui::deferred(
         gpui::anchored().snap_to_window().child(list),

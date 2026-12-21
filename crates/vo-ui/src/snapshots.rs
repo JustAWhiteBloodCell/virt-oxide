@@ -8,6 +8,7 @@ use gpui::{
     Render, SharedString, Styled, Window, div, prelude::*, px,
 };
 use gpui_component::input::InputState;
+use gpui_component::scroll::ScrollableElement as _;
 use vo_core::snapshots::{NodeKind, SnapshotTree, format_taken};
 use vo_libvirt::SnapshotInfo;
 use vo_model::PowerState;
@@ -878,7 +879,7 @@ impl Render for SnapshotManager {
                             .flex_1()
                             .min_w_0()
                             .bg(t.bg_sunken)
-                            .overflow_scroll()
+                            .overflow_scrollbar()
                             .child(self.tree_view(cx)),
                     )
                     .child(panel),

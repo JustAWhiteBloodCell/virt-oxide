@@ -9,10 +9,12 @@ use std::net::Ipv4Addr;
 use vo_core::connection::Driver;
 
 use gpui::{
-    ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
-    SharedString, Stateful, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, IntoElement,
+    ParentElement, Render, SharedString, Stateful, Styled, Subscription, Window, div, prelude::*,
+    px,
 };
 use gpui_component::input::{InputEvent, InputState};
+use gpui_component::scroll::ScrollableElement as _;
 use vo_core::networks::{NetworkPlan, Wanted, plan, suggest_new, summary, validate};
 use vo_libvirt::{HostNic, NetworkDef};
 use vo_model::network::{DhcpHost, Ipv4Subnet, Network, NetworkMode};
@@ -701,7 +703,7 @@ impl NetworkEditor {
                     .id("net-table")
                     .debug_selector(|| "net-table".into())
                     .h(px(4. * 32.))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .children(rows)
                     .when(self.loaded && self.entries.is_empty(), |d| {
                         d.child(
@@ -860,7 +862,7 @@ impl NetworkEditor {
             .child(input_box(&t, id, self.input(field)))
     }
 
-    fn details(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn details(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let Some(i) = self.selected else {
             return div()
@@ -874,7 +876,8 @@ impl NetworkEditor {
                     "Add a network to get started."
                 } else {
                     ""
-                });
+                })
+                .into_any_element();
         };
         let e = &self.entries[i];
         let n = &e.net;
@@ -1082,11 +1085,12 @@ impl NetworkEditor {
             .id("net-details")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .flex()
             .gap(px(28.))
             .child(left)
             .child(right)
+            .into_any_element()
     }
 
     fn reservations(&self, n: &Network, cx: &mut Context<Self>) -> Div {

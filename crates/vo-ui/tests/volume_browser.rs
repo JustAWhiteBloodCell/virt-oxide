@@ -196,3 +196,114 @@ fn main_window_volume_browser() {
     });
     vo_snap::assert_snapshot!("main_window_volume_browser", image);
 }
+
+/// The `isos` pool holding `n` ISOs.
+fn many_isos(n: usize) -> StorageView {
+    isos_in("isos", n)
+}
+
+fn isos_in(pool: &str, n: usize) -> StorageView {
+    let mut s = storage();
+    s.volumes.insert(
+        pool.to_owned(),
+        (0..n)
+            .map(|i| VolumeInfo {
+                name: format!("disc-{i:02}.iso"),
+                path: format!("/srv/isos/disc-{i:02}.iso"),
+                format: "iso".into(),
+                capacity: 1 << 30,
+                allocation: 1 << 30,
+            })
+            .collect(),
+    );
+    s
+}
+
+/// Will: "need scrollbar when relevant (particularly in image selection
+/// screen)". A pool with more ISOs than fit has a scrollbar down the
+/// list's right edge, and dragging its thumb brings the last ones into view.
+#[gpui::test]
+fn a_long_iso_list_has_a_scrollbar_to_drag(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point, px};
+    let (view, cx, _) = window(cx);
+    view.update(cx, |w, cx| w.open_new_vm(cx));
+    click(cx, "iso-browse");
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Storage(many_isos(40)), cx)
+    });
+    click(cx, "browse-pool-isos");
+    let list = cx.debug_bounds("browse-volumes").expect("the list");
+    let last = cx.debug_bounds("browse-vol-39").expect("listed");
+    assert!(last.top() > list.bottom(), "40 ISOs run past the list");
+
+    // The thumb sits at the top of the track along the right edge.
+    let x = list.right() - px(8.);
+    cx.simulate_mouse_move(point(x, list.top() + px(10.)), None, Modifiers::none());
+    cx.simulate_mouse_down(
+        point(x, list.top() + px(10.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(
+        point(x, list.bottom() + px(200.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        point(x, list.bottom() + px(200.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    let last = cx.debug_bounds("browse-vol-39").expect("listed");
+    assert!(
+        last.bottom() <= list.bottom() && last.top() >= list.top(),
+        "dragged to the end: {last:?} in {list:?}"
+    );
+    let b = view
+        .read_with(cx, |w, _| w.volume_browser())
+        .expect("browser");
+    assert_eq!(
+        b.read_with(cx, |b, _| b.selected_path()),
+        None,
+        "dragging the scrollbar picks no ISO"
+    );
+}
+
+/// A list that fits has no scrollbar: the right end of a row, where the
+/// scrollbar's track would be, still picks the row.
+#[gpui::test]
+fn a_short_iso_list_has_no_scrollbar(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx);
+    view.update(cx, |w, cx| w.open_new_vm(cx));
+    click(cx, "iso-browse");
+    view.update(cx, |w, cx| w.apply(0, HostEvent::Storage(many_isos(3)), cx));
+    click(cx, "browse-pool-isos");
+    let row = cx.debug_bounds("browse-vol-0").expect("listed");
+    cx.simulate_click(
+        gpui::point(row.right() - gpui::px(4.), row.center().y),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    let b = view
+        .read_with(cx, |w, _| w.volume_browser())
+        .expect("browser");
+    assert_eq!(
+        b.read_with(cx, |b, _| b.selected_path()),
+        Some("/srv/isos/disc-00.iso".to_owned())
+    );
+}
+
+#[test]
+fn volume_browser_scrollbar() {
+    let mut s = vo_snap::SnapContext::new(vo_ui::assets::fonts(), vo_ui::theme::UI_FONT);
+    let image = s.render_view(gpui::size(gpui::px(1280.), gpui::px(800.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("arch-gpu", fixtures::ARCH_GPU_XML, cx);
+        w.browse_for_test(0, cx);
+        w.apply(0, HostEvent::Storage(isos_in("default", 40)), cx);
+        w
+    });
+    vo_snap::assert_snapshot!("volume_browser_scrollbar", image);
+}

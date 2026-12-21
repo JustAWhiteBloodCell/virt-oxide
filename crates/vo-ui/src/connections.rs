@@ -8,6 +8,7 @@
 use gpui::{
     ClickEvent, Context, EventEmitter, FontWeight, SharedString, Window, div, prelude::*, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use vo_core::library::HostStatus;
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
@@ -201,7 +202,7 @@ impl Render for ConnectionManager {
                     .id("conn-list")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .flex()
                     .flex_col()
                     .gap(px(6.))

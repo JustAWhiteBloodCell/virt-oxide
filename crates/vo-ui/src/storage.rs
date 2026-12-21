@@ -10,6 +10,7 @@ use gpui::{
     SharedString, Styled, Subscription, Window, div, prelude::*, px, relative,
 };
 use gpui_component::input::{InputEvent, InputState};
+use gpui_component::scroll::ScrollableElement as _;
 use vo_core::host::StorageView;
 use vo_core::storage::{
     DiskUser, StorageOp, check_compact, check_copy, check_delete, check_expand, check_new,
@@ -528,7 +529,7 @@ impl StorageManager {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .children(rows)
                     .when(empty, |d| {
                         d.child(

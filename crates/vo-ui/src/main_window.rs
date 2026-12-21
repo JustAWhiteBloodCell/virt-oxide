@@ -10,6 +10,7 @@ use gpui::{
     ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, ImageSource, ObjectFit,
     RenderImage, SharedString, StyledImage, Subscription, Window, div, img, prelude::*, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use vo_core::connection::Driver;
 use vo_core::connection::{HostsFile, SavedHost};
 use vo_core::firmware::FirmwareCaps;
@@ -3851,7 +3852,7 @@ impl MainWindow {
             .id("library")
             .w(px(self.library_width))
             .flex_none()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -4822,7 +4823,7 @@ impl MainWindow {
                         .id("notice-text")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar()
                         .font_family(crate::theme::MONO_FONT)
                         .text_size(text_xs())
                         .line_height(px(17.))

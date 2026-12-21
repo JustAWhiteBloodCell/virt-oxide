@@ -7,6 +7,7 @@ use gpui::{
     prelude::*, px,
 };
 use gpui_component::input::{Editor, EditorState, InputEvent, InputState};
+use gpui_component::scroll::ScrollableElement as _;
 use vo_core::connection::Driver;
 use vo_core::firmware::{FirmwareCaps, FirmwarePlan, PlanError, plan_firmware_switch};
 use vo_core::gpu::{
@@ -1841,7 +1842,7 @@ impl SettingsDialog {
         div()
             .id("settings-integration-page")
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -1992,7 +1993,7 @@ impl SettingsDialog {
         div()
             .id("settings-boot-page")
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -2282,7 +2283,7 @@ impl SettingsDialog {
         div()
             .id("settings-folders-page")
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .flex()
             .flex_col()
             .gap(px(16.))
@@ -2654,7 +2655,7 @@ impl SettingsDialog {
         div()
             .id("settings-usb-page")
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .flex()
             .flex_col()
             .gap(px(16.))
@@ -2946,7 +2947,7 @@ impl SettingsDialog {
         div()
             .id("settings-display-page")
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .flex()
             .flex_col()
             .gap(px(16.))
@@ -3282,7 +3283,7 @@ impl Render for SettingsDialog {
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .overflow_y_scroll()
+                                    .overflow_y_scrollbar()
                                     .px(px(24.))
                                     .py(px(20.))
                                     .when(self.help, |d| {

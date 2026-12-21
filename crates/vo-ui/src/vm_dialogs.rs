@@ -5,6 +5,7 @@ use gpui::{
     Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::scroll::ScrollableElement as _;
 use vo_core::vm_ops::{DiskChoice, delete_choices, rename_problem};
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
@@ -99,7 +100,7 @@ impl Render for DeleteVmDialog {
                 div()
                     .id("delete-disks")
                     .flex_1()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .flex()
                     .flex_col()
                     .gap(px(2.))
