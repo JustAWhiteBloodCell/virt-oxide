@@ -1,0 +1,101 @@
+<libosinfo version="0.0.1">
+<!-- Licensed under the GNU General Public License version 2 or later.
+     See http://www.gnu.org/licenses/ for a copy of the license text -->
+  <os id="http://fedoraproject.org/fedora/unknown">
+    <short-id>fedora-unknown</short-id>
+    <name>Fedora</name>
+    <version>unknown</version>
+    <vendor>Fedora Project</vendor>
+    <family>linux</family>
+    <distro>fedora</distro>
+    <upgrades id="http://fedoraproject.org/fedora/rawhide"/>
+    <derives-from id="http://fedoraproject.org/fedora/rawhide"/>
+    <release-status>prerelease</release-status>
+
+    <media arch="x86_64">
+      <iso>
+        <volume-id>Fedora-.*-dvd-x86_64-(4[6-9]|[5-9][0-9])</volume-id>
+      </iso>
+      <kernel>images/pxeboot/vmlinuz</kernel>
+      <initrd>images/pxeboot/initrd.img</initrd>
+    </media>
+
+    <media arch="aarch64">
+      <iso>
+        <volume-id>Fedora-.*-dvd-aarch64-(4[6-9]|[5-9][0-9])</volume-id>
+      </iso>
+      <kernel>images/pxeboot/vmlinuz</kernel>
+      <initrd>images/pxeboot/initrd.img</initrd>
+    </media>
+
+    <media arch="s390x">
+      <iso>
+        <volume-id>Fedora-.*-dvd-s390x-(4[6-9]|[5-9][0-9])</volume-id>
+      </iso>
+      <kernel>images/kernel.img</kernel>
+      <initrd>images/initrd.img</initrd>
+    </media>
+
+    <media arch="ppc64le">
+      <iso>
+        <volume-id>Fedora-.*-dvd-ppc64le-(4[6-9]|[5-9][0-9])</volume-id>
+      </iso>
+      <kernel>ppc/ppc64/vmlinuz</kernel>
+      <initrd>ppc/ppc64/initrd.img</initrd>
+    </media>
+
+    <media arch="x86_64" live="true">
+      <iso>
+        <volume-id>Fedora-.*-Live-(4[6-9]|[6-9][0-9]).*</volume-id>
+      </iso>
+      <kernel>images/pxeboot/vmlinuz</kernel>
+      <initrd>images/pxeboot/initrd.img</initrd>
+    </media>
+
+    <tree arch="x86_64">
+      <treeinfo>
+        <family>Fedora</family>
+        <version>(4[6-9]|[5-9][0-9])</version>
+        <arch>x86_64</arch>
+      </treeinfo>
+    </tree>
+
+    <tree arch="aarch64">
+      <treeinfo>
+        <family>Fedora</family>
+        <version>(4[6-9]|[5-9][0-9])</version>
+        <arch>aarch64</arch>
+      </treeinfo>
+    </tree>
+
+    <tree arch="s390x">
+      <treeinfo>
+        <family>Fedora</family>
+        <version>(4[6-9]|[5-9][0-9])</version>
+        <arch>s390x</arch>
+      </treeinfo>
+    </tree>
+
+    <tree arch="ppc64le">
+      <treeinfo>
+        <family>Fedora</family>
+        <version>(4[6-9]|[5-9][0-9])</version>
+        <arch>ppc64le</arch>
+      </treeinfo>
+    </tree>
+
+    <resources arch="all">
+      <minimum>
+        <n-cpus>1</n-cpus>
+        <cpu>2000000000</cpu>
+        <ram>2147483648</ram>
+        <storage>16106127360</storage>
+      </minimum>
+
+      <recommended>
+        <ram>4294967296</ram>
+        <storage>21474836480</storage>
+      </recommended>
+    </resources>
+  </os>
+</libosinfo>

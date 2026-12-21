@@ -1,0 +1,23 @@
+<libosinfo version="0.0.1">
+<!-- Licensed under the GNU General Public License version 2 or later.
+     See http://www.gnu.org/licenses/ for a copy of the license text -->
+  <os id="http://guix.gnu.org/guix-system/latest">
+    <short-id>guix-system-latest</short-id>
+    <name>Guix System (latest)</name>
+    <vendor>GNU Guix</vendor>
+    <family>linux</family>
+    <distro>guix-system</distro>
+    <upgrades id="http://guix.gnu.org/guix-system/1.4"/>
+    <derives-from id="http://guix.gnu.org/guix-system/1.4"/>
+
+    <media arch="x86_64" installer="true">
+      <iso>
+        <volume-id>GUIX_X86_64-LINUX_\w{7}</volume-id>
+      </iso>
+      <kernel>boot/bzImage</kernel>
+      <initrd>initrd/initrd.cpio.gz</initrd>
+    </media>
+
+    <resources arch='all' inherit='true'/>
+  </os>
+</libosinfo>

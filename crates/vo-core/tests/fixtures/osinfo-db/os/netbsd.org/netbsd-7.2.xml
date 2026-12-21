@@ -1,0 +1,59 @@
+<libosinfo version="0.0.1">
+
+  <os id="http://netbsd.org/netbsd/7.2">
+    <short-id>netbsd7.2</short-id>
+    <name>NetBSD 7.2</name>
+    <version>7.2</version>
+    <vendor>NetBSD Project</vendor>
+    <family>netbsd</family>
+    <distro>netbsd</distro>
+    <upgrades id="http://netbsd.org/netbsd/7.1"/>
+    <derives-from id="http://netbsd.org/netbsd/7.0"/>
+
+    <release-date>2018-08-29</release-date>
+    <eol-date>2020-06-30</eol-date>
+
+    <media arch="x86_64">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_72</volume-id>
+        <volume-size>407123968</volume-size>
+      </iso>
+    </media>
+    <media arch="x86_64">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_72</volume-id>
+        <volume-size>95248384</volume-size>
+      </iso>
+    </media>
+    <media arch="x86_64">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_72</volume-id>
+        <volume-size>95248384</volume-size>
+      </iso>
+    </media>
+    <media arch="i686">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_72</volume-id>
+        <volume-size>439273472</volume-size>
+      </iso>
+    </media>
+    <media arch="i686">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_72</volume-id>
+        <volume-size>100042752</volume-size>
+      </iso>
+    </media>
+    <media arch="i686">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_72</volume-id>
+        <volume-size>100042752</volume-size>
+      </iso>
+    </media>
+  </os>
+</libosinfo>

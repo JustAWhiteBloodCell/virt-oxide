@@ -1,0 +1,107 @@
+<libosinfo version="0.0.1">
+<!-- Licensed under the GNU General Public License version 2 or later.
+     See http://www.gnu.org/licenses/ for a copy of the license text -->
+  <os id="http://opensuse.org/opensuse/tumbleweed">
+    <short-id>opensusetumbleweed</short-id>
+    <name>openSUSE Tumbleweed</name>
+    <version>tumbleweed</version>
+    <vendor>openSUSE</vendor>
+    <family>linux</family>
+    <distro>opensuse</distro>
+    <upgrades id="http://opensuse.org/opensuse/16.0"/>
+    <derives-from id="http://opensuse.org/opensuse/16.0"/>
+
+    <variant id="netinst">
+      <name>openSUSE Tumbleweed</name>
+    </variant>
+    <variant id="kubic">
+      <name>openSUSE Tumbleweed (Kubic)</name>
+    </variant>
+
+    <!-- DVD Image -->
+    <media arch="i686">
+      <url>https://download.opensuse.org/ports/i586/tumbleweed/iso/openSUSE-Tumbleweed-LegacyX86-DVD-i586-Current.iso</url>
+      <iso>
+        <volume-id>openSUSE-Tumbleweed-DVD-i586*</volume-id>
+        <system-id>LINUX</system-id>
+        <publisher-id>SUSE (LINUX GmbH|LLC)</publisher-id>
+      </iso>
+      <kernel>boot/i386/loader/linux</kernel>
+      <initrd>boot/i386/loader/initrd</initrd>
+    </media>
+    <media arch="x86_64">
+      <url>https://download.opensuse.org/tumbleweed/iso/openSUSE-Tumbleweed-DVD-x86_64-Current.iso</url>
+      <iso>
+        <volume-id>openSUSE-Tumbleweed-DVD-x86_64*</volume-id>
+        <system-id>LINUX</system-id>
+        <publisher-id>SUSE (LINUX GmbH|LLC)</publisher-id>
+      </iso>
+      <kernel>boot/x86_64/loader/linux</kernel>
+      <initrd>boot/x86_64/loader/initrd</initrd>
+    </media>
+
+    <!-- Network Image -->
+    <media arch="i686">
+      <variant id="netinst"/>
+      <url>https://download.opensuse.org/ports/i586/tumbleweed/iso/openSUSE-Tumbleweed-LegacyX86-NET-i586-Current.iso</url>
+      <iso>
+        <volume-id>openSUSE-Tumbleweed-(NET-i586|LegacyX86-NE)*</volume-id>
+        <system-id>LINUX</system-id>
+        <publisher-id>SUSE (LINUX GmbH|LLC)</publisher-id>
+      </iso>
+      <kernel>boot/i386/loader/linux</kernel>
+      <initrd>boot/i386/loader/initrd</initrd>
+    </media>
+    <media arch="x86_64">
+      <variant id="netinst"/>
+      <url>https://download.opensuse.org/tumbleweed/iso/openSUSE-Tumbleweed-NET-x86_64-Current.iso</url>
+      <iso>
+        <volume-id>openSUSE-Tumbleweed-NET-x86_64*</volume-id>
+        <system-id>LINUX</system-id>
+        <publisher-id>SUSE (LINUX GmbH|LLC)</publisher-id>
+      </iso>
+      <kernel>boot/x86_64/loader/linux</kernel>
+      <initrd>boot/x86_64/loader/initrd</initrd>
+    </media>
+
+    <!-- Kubic -->
+    <media arch="x86_64">
+      <variant id="kubic"/>
+      <iso>
+        <volume-id>openSUSE-(Tumbleweed-)?Kubic-*</volume-id>
+        <system-id>LINUX</system-id>
+        <publisher-id>SUSE LINUX GmbH</publisher-id>
+      </iso>
+      <kernel>boot/x86_64/loader/linux</kernel>
+      <initrd>boot/x86_64/loader/initrd</initrd>
+    </media>
+
+    <tree arch="x86_64">
+      <url>https://download.opensuse.org/pub/opensuse/tumbleweed/repo/oss/</url>
+      <treeinfo>
+        <family>openSUSE Tumbleweed</family>
+        <arch>x86_64</arch>
+      </treeinfo>
+    </tree>
+
+    <resources arch="all">
+    <!-- http://en.opensuse.org/Hardware_requirements -->
+      <minimum>
+        <cpu>1600000000</cpu>
+        <n-cpus>1</n-cpus>
+        <ram>1073741824</ram>
+        <storage>4294967296</storage>
+      </minimum>
+      <recommended>
+        <cpu>2400000000</cpu>
+        <ram>2147483648</ram>
+        <storage>21474836480</storage>
+      </recommended>
+    </resources>
+
+    <installer>
+      <script id='http://opensuse.org/opensuse/autoyast/jeos'/>
+      <script id='http://opensuse.org/opensuse/autoyast/desktop'/>
+    </installer>
+  </os>
+</libosinfo>

@@ -1,0 +1,254 @@
+<libosinfo version="0.0.1">
+<!-- Licensed under the GNU General Public License version 2 or later.
+     See http://www.gnu.org/licenses/ for a copy of the license text -->
+  <os id="http://rockylinux.org/rocky/8">
+    <short-id>rocky8</short-id>
+    <name>Rocky Linux 8</name>
+    <version>8</version>
+    <vendor>Rocky Enterprise Software Foundation</vendor>
+    <family>linux</family>
+    <distro>rocky</distro>
+    <codename>Green Obsidian</codename>
+    <clones id="http://redhat.com/rhel/8.4"/>
+    <release-date>2021-06-21</release-date>
+    <eol-date>2029-05-31</eol-date>
+
+    <!-- All Standard Image Variants -->
+    <variant id="netinst">
+      <name>Rocky Linux 8</name>
+    </variant>
+
+    <variant id="minimal">
+      <name>Rocky Linux 8</name>
+    </variant>
+
+    <variant id="everything">
+      <name>Rocky Linux 8</name>
+    </variant>
+    <!-- End Standard Image Variants -->
+
+    <!-- All Live Image Variants -->
+    <variant id="workstation">
+      <name>Rocky Linux Workstation 8</name>
+    </variant>
+    <variant id="workstation-lite">
+      <name>Rocky Linux Workstation-Lite 8</name>
+    </variant>
+    <variant id="xfce">
+      <name>Rocky Linux XFCE 8</name>
+    </variant>
+    <!-- End Live Image Variants -->
+
+    <!-- Latest Images -->
+    <!-- x86_64 -->
+    <media arch="x86_64">
+      <variant id="netinst"/>
+      <url>https://dl.rockylinux.org/pub/rocky/8/isos/x86_64/Rocky-8-latest-x86_64-boot.iso</url>
+      <iso>
+        <volume-id>Rocky-8-([4-9]|[1-9][0-9])-x86_64-dvd$</volume-id>
+      </iso>
+      <kernel>isolinux/vmlinuz</kernel>
+      <initrd>isolinux/initrd.img</initrd>
+    </media>
+
+    <media arch="x86_64">
+      <variant id="minimal"/>
+      <url>https://dl.rockylinux.org/pub/rocky/8/isos/x86_64/Rocky-8-latest-x86_64-minimal.iso</url>
+      <iso>
+        <volume-id>Rocky-8-([4-9]|[1-9][0-9])-x86_64-dvd$</volume-id>
+      </iso>
+      <kernel>isolinux/vmlinuz</kernel>
+      <initrd>isolinux/initrd.img</initrd>
+    </media>
+
+    <media arch="x86_64">
+      <variant id="everything"/>
+      <url>https://dl.rockylinux.org/pub/rocky/8/isos/x86_64/Rocky-8-latest-x86_64-dvd1.iso</url>
+      <iso>
+        <volume-id>Rocky-8-([4-9]|[1-9][0-9])-x86_64-dvd$</volume-id>
+      </iso>
+      <kernel>isolinux/vmlinuz</kernel>
+      <initrd>isolinux/initrd.img</initrd>
+    </media>
+    <!-- x86_64 -->
+
+    <!-- aarch64 -->
+    <media arch="aarch64">
+      <variant id="netinst"/>
+      <url>https://dl.rockylinux.org/pub/rocky/8/isos/aarch64/Rocky-8-latest-aarch64-boot.iso</url>
+      <iso>
+        <volume-id>Rocky-8-([4-9]|[1-9][0-9])-aarch64-dvd$</volume-id>
+      </iso>
+      <kernel>images/pxeboot/vmlinuz</kernel>
+      <initrd>images/pxeboot/initrd.img</initrd>
+    </media>
+
+    <media arch="aarch64">
+      <variant id="minimal"/>
+      <url>https://dl.rockylinux.org/pub/rocky/8/isos/aarch64/Rocky-8-latest-aarch64-minimal.iso</url>
+      <iso>
+        <volume-id>Rocky-8-([4-9]|[1-9][0-9])-aarch64-dvd$</volume-id>
+      </iso>
+      <kernel>images/pxeboot/vmlinuz</kernel>
+      <initrd>images/pxeboot/initrd.img</initrd>
+    </media>
+
+    <media arch="aarch64">
+      <variant id="everything"/>
+      <url>https://dl.rockylinux.org/pub/rocky/8/isos/aarch64/Rocky-8-latest-aarch64-dvd1.iso</url>
+      <iso>
+        <volume-id>Rocky-8-([4-9]|[1-9][0-9])-aarch64-dvd$</volume-id>
+      </iso>
+      <kernel>images/pxeboot/vmlinuz</kernel>
+      <initrd>images/pxeboot/initrd.img</initrd>
+    </media>
+    <!-- aarch64 -->
+    <!-- End Latest Images -->
+
+    <!-- Live Image Media -->
+    <media arch="x86_64" live="true" installer-script="false">
+      <variant id="workstation"/>
+      <url>https://dl.rockylinux.org/pub/rocky/8/live/x86_64/Rocky-8-Workstation-x86_64-latest.iso</url>
+      <iso>
+        <volume-id>^Rocky-(Workstation-8[-]?([4-9]$|[1-9][0-9])?|8-([4-9]|[1-9][0-9])?-(Live-)?(Workstation)?$)</volume-id>
+      </iso>
+      <kernel>isolinux/vmlinuz</kernel>
+      <initrd>isolinux/initrd.img</initrd>
+    </media>
+
+    <media arch="x86_64" live="true" installer-script="false">
+      <variant id="workstation-lite"/>
+      <url>https://dl.rockylinux.org/pub/rocky/8/live/x86_64/Rocky-8-Workstation-Lite-x86_64-latest.iso</url>
+      <iso>
+        <volume-id>^Rocky-(Workstation-Lite-8[-]?([4-9]$|[1-9][0-9])?|8-([4-9]|[1-9][0-9])?-(Live-)?(Workstation-Lite)?$)</volume-id>
+      </iso>
+      <kernel>isolinux/vmlinuz</kernel>
+      <initrd>isolinux/initrd.img</initrd>
+    </media>
+
+    <media arch="x86_64" live="true" installer-script="false">
+      <variant id="xfce"/>
+      <url>https://dl.rockylinux.org/pub/rocky/8/live/x86_64/Rocky-8-XFCE-x86_64-latest.iso</url>
+      <iso>
+        <volume-id>^Rocky-(XFCE-8[-]?([4-9]$|[1-9][0-9])?|8-([4-9]|[1-9][0-9])?-(Live-)?(XFCE)?$)</volume-id>
+      </iso>
+      <kernel>isolinux/vmlinuz</kernel>
+      <initrd>isolinux/initrd.img</initrd>
+    </media>
+    <!-- End Live Image Media -->
+
+    <!-- Final catch -->
+    <media arch="x86_64">
+      <iso>
+        <system-id>LINUX</system-id>
+        <volume-id>Rocky-8-([4-9]|[1-9][0-9])-x86_64-.+$</volume-id>
+      </iso>
+      <kernel>isolinux/vmlinuz</kernel>
+      <initrd>isolinux/initrd.img</initrd>
+    </media>
+
+    <media arch="aarch64">
+      <iso>
+        <system-id>LINUX</system-id>
+        <volume-id>Rocky-8-([4-9]|[1-9][0-9])-aarch64-.+$</volume-id>
+      </iso>
+      <kernel>images/pxeboot/vmlinuz</kernel>
+      <initrd>images/pxeboot/initrd.img</initrd>
+    </media>
+    <!-- End final catch -->
+
+    <!-- treeinfo 
+         All Versions should be caught here -->
+    <tree arch="x86_64">
+      <url>https://download.rockylinux.org/pub/rocky/8/BaseOS/x86_64/os/</url>
+      <treeinfo>
+        <family>Rocky Linux</family>
+        <version>^8(.([4-9]|[1-9][0-9]))?$</version>
+        <arch>x86_64</arch>
+      </treeinfo>
+    </tree>
+
+    <tree arch="aarch64">
+      <url>https://download.rockylinux.org/pub/rocky/8/BaseOS/aarch64/os/</url>
+      <treeinfo>
+        <family>Rocky Linux</family>
+        <version>^8(.([4-9]|[1-9][0-9]))?$</version>
+        <arch>aarch64</arch>
+      </treeinfo>
+    </tree>
+    <!-- end treeinfo -->
+
+    <!-- Cloud Images -->
+    <image arch="x86_64" format="qcow2" cloud-init="true">
+      <url>https://download.rockylinux.org/pub/rocky/8/images/x86_64/Rocky-8-GenericCloud.latest.x86_64.qcow2</url>
+    </image>
+
+    <image arch="aarch64" format="qcow2" cloud-init="true">
+      <url>https://download.rockylinux.org/pub/rocky/8/images/aarch64/Rocky-8-GenericCloud.latest.aarch64.qcow2</url>
+    </image>
+
+    <cloud-image-username>rocky</cloud-image-username>
+    <!-- End Cloud Images -->
+
+    <!-- Default resources -->
+    <resources arch="x86_64">
+      <minimum>
+        <cpu>1000000000</cpu>
+        <ram>1610612736</ram>
+        <storage>10737418240</storage>
+      </minimum>
+
+      <recommended>
+        <cpu>1000000000</cpu>
+        <ram>1610612736</ram>
+        <storage>21474836480</storage>
+      </recommended>
+
+      <maximum>
+        <n-cpus>768</n-cpus>
+        <ram>26388279066624</ram>
+      </maximum>
+
+      <network-install>
+        <ram>3221225472</ram>
+      </network-install>
+    </resources>
+
+    <resources arch="aarch64">
+      <minimum>
+        <ram>2147483648</ram>
+        <storage>10737418240</storage>
+      </minimum>
+
+      <recommended>
+        <storage>21474836480</storage>
+      </recommended>
+
+      <maximum>
+        <n-cpus>256</n-cpus>
+        <ram>1649267441664</ram>
+      </maximum>
+    </resources>
+
+    <resources arch="all">
+      <minimum>
+        <n-cpus>1</n-cpus>
+        <cpu>1000000000</cpu>
+        <ram>1610612736</ram>
+        <storage>10737418240</storage>
+      </minimum>
+
+      <recommended>
+        <cpu>1000000000</cpu>
+        <ram>1610612736</ram>
+        <storage>21474836480</storage>
+      </recommended>
+    </resources>
+    <!-- End default resources -->
+
+    <installer>
+      <script id='http://redhat.com/rhel/kickstart/jeos'/>
+      <script id='http://redhat.com/rhel/kickstart/desktop'/>
+    </installer>
+  </os>
+</libosinfo>

@@ -1,0 +1,15 @@
+<libosinfo version="0.0.1">
+<!-- Licensed under the GNU General Public License version 2 or later.
+     See http://www.gnu.org/licenses/ for a copy of the license text -->
+  <os id="http://guix.gnu.org/guix-system/hurd-latest">
+    <short-id>guix-system-hurd-latest</short-id>
+    <name>Guix System on GNU Hurd (latest)</name>
+    <vendor>GNU Guix</vendor>
+    <family>hurd</family>
+    <distro>guix-system</distro>
+    <upgrades id="http://guix.gnu.org/guix-system/1.4"/>
+    <derives-from id="http://guix.gnu.org/guix-system/1.4"/>
+
+    <resources arch='all' inherit='true'/>
+  </os>
+</libosinfo>

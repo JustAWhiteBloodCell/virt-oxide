@@ -1,0 +1,59 @@
+<libosinfo version="0.0.1">
+
+  <os id="http://netbsd.org/netbsd/7.1.1">
+    <short-id>netbsd7.1.1</short-id>
+    <name>NetBSD 7.1.1</name>
+    <version>7.1.1</version>
+    <vendor>NetBSD Project</vendor>
+    <family>netbsd</family>
+    <distro>netbsd</distro>
+    <upgrades id="http://netbsd.org/netbsd/7.1"/>
+    <derives-from id="http://netbsd.org/netbsd/7.1"/>
+
+    <release-date>2017-12-22</release-date>
+    <eol-date>2020-06-30</eol-date>
+
+    <media arch="x86_64">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_711</volume-id>
+        <volume-size>393512960</volume-size>
+      </iso>
+    </media>
+    <media arch="x86_64">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_711</volume-id>
+        <volume-size>85925888</volume-size>
+      </iso>
+    </media>
+    <media arch="x86_64">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_711</volume-id>
+        <volume-size>85925888</volume-size>
+      </iso>
+    </media>
+    <media arch="i686">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_711</volume-id>
+        <volume-size>427722752</volume-size>
+      </iso>
+    </media>
+    <media arch="i686">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_711</volume-id>
+        <volume-size>90769408</volume-size>
+      </iso>
+    </media>
+    <media arch="i686">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_711</volume-id>
+        <volume-size>90769408</volume-size>
+      </iso>
+    </media>
+  </os>
+</libosinfo>

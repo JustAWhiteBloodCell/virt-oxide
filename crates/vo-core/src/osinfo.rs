@@ -269,14 +269,22 @@ impl OsDb {
             .flat_map(|t| split_letters_and_digits(t))
             .collect();
         tokens.extend(split);
+        // Ubuntu's flavours (Kubuntu, Xubuntu, Lubuntu) install as Ubuntu.
+        if tokens.iter().any(|t| t.len() > 6 && t.ends_with("ubuntu")) {
+            tokens.push("ubuntu");
+        }
         if let Some(os) = self.guess_from_product_name(&tokens) {
             return Some(os);
         }
+        // The distribution must be a whole word ("coreos" is not Endless
+        // OS's "eos"; "darwinx86" is not Windows). Windows' internal
+        // version numbers mean nothing in a name, so it needs its
+        // product name, matched above.
         let distro = self
             .oses
             .iter()
             .map(|os| os.distro.as_str())
-            .filter(|d| d.len() >= 3 && lower.contains(d))
+            .filter(|d| d.len() >= 3 && !d.starts_with("win") && tokens.contains(d))
             .max_by_key(|d| d.len())?;
         let numbers: Vec<&str> = lower
             .split(|c: char| !(c.is_ascii_digit() || c == '.'))
@@ -300,22 +308,88 @@ impl OsDb {
     /// Detects the OS on an ISO file: its volume ID when the file can be
     /// read, otherwise its name.
     pub fn detect_iso(&self, path: &Path) -> Option<&OsInfo> {
-        let tagged = File::open(path)
+        let info = File::open(path)
             .ok()
-            .and_then(|f| iso_root_names(f).ok())
-            .and_then(|names| self.detect_tag_files(&names));
-        if tagged.is_some() {
-            return tagged;
+            .and_then(|f| read_iso_info(f).ok().flatten());
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        self.detect_disc(info.as_ref(), name)
+    }
+
+    /// What a disc is, from what it says about itself, else its file name:
+    /// tag files first (old Windows), then the volume ID, then the file
+    /// name.
+    pub fn detect_disc(&self, info: Option<&IsoInfo>, file_name: &str) -> Option<&OsInfo> {
+        let by_name = self.guess_from_file_name(file_name);
+        let Some(info) = info else { return by_name };
+        if let Some(os) = self.detect_tag_files(&info.root) {
+            return Some(os);
         }
-        let from_contents = File::open(path)
-            .ok()
-            .and_then(|f| iso_volume_id(f).ok().flatten())
-            .and_then(|id| self.detect(&id));
-        from_contents.or_else(|| {
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| self.guess_from_file_name(n))
-        })
+        let volume = info.volume_id.as_str();
+        if let Some(os) = Some(volume)
+            .filter(|v| !v.is_empty())
+            .and_then(|v| self.detect(v))
+        {
+            // Windows 10 and 11 discs share a volume ID: the name decides
+            // between OSes the ID fits.
+            return Some(
+                by_name
+                    .filter(|n| self.media_matches(n, volume))
+                    .unwrap_or(os),
+            );
+        }
+        by_name
+            // What the disc calls itself: "OpenIndiana_Live_X86", or an
+            // openSUSE disc's publisher.
+            .or_else(|| self.guess_from_file_name(&format!("{volume} {}", info.publisher)))
+            .or_else(|| self.detect_family(info))
+    }
+
+    /// Whether one of `os`'s installer volume ID patterns fits `volume`.
+    fn media_matches(&self, os: &OsInfo, volume: &str) -> bool {
+        os.volume_ids.iter().any(|(re, _)| re.is_match(volume))
+    }
+
+    /// For discs osinfo-db doesn't know (Linux Mint, Kali, pfSense…): the
+    /// newest of their family, so they still get its defaults. FreeBSD
+    /// derivatives say so in their system ID; Linux discs by the layout
+    /// their installers use.
+    fn detect_family(&self, info: &IsoInfo) -> Option<&OsInfo> {
+        let newest = |f: &dyn Fn(&OsInfo) -> bool| {
+            self.oses
+                .iter()
+                .filter(|os| f(os))
+                .max_by_key(|os| self.recency(os))
+        };
+        if info.system_id.eq_ignore_ascii_case("FreeBSD") {
+            return newest(&|os| os.distro == "freebsd");
+        }
+        const LINUX_MARKERS: &[&str] = &[
+            "CASPER",
+            "LIVE",
+            "LIVEOS",
+            "DEBIAN",
+            "DISTS",
+            ".TREEINFO",
+            ".DISCINFO",
+            "ARCH",
+            "APKS",
+        ];
+        if info
+            .root
+            .iter()
+            .any(|n| LINUX_MARKERS.contains(&n.to_ascii_uppercase().as_str()))
+        {
+            // osinfo-db's "Generic Linux <year>" entries.
+            return newest(&|os| {
+                os.short_id
+                    .strip_prefix("linux")
+                    .is_some_and(|y| y.len() == 4 && y.chars().all(|c| c.is_ascii_digit()))
+            });
+        }
+        None
     }
 
     /// OSes whose name or short id contains every word of `query`, newest
@@ -613,7 +687,7 @@ pub fn iso_volume_id(mut reader: impl Read + Seek) -> io::Result<Option<String>>
     if pvd[0] != 1 || &pvd[1..6] != b"CD001" {
         return Ok(None);
     }
-    let id = String::from_utf8_lossy(&pvd[40..72]).trim().to_owned();
+    let id = pvd_text(&pvd[40..72]);
     Ok((!id.is_empty()).then_some(id))
 }
 
@@ -622,6 +696,47 @@ pub fn iso_volume_id(mut reader: impl Read + Seek) -> io::Result<Option<String>>
 /// Patterns that mean "anywhere" say so with a leading `.*`.
 fn volume_regex(pattern: &str) -> Option<Regex> {
     Regex::new(&format!("^(?:{pattern})")).ok()
+}
+
+/// What an ISO 9660 image says about itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IsoInfo {
+    pub volume_id: String,
+    pub system_id: String,
+    pub publisher: String,
+    /// Root directory names, upper-case, without `;1`.
+    pub root: Vec<String>,
+}
+
+/// Reads an ISO's primary volume descriptor and root directory; `None`
+/// when the data isn't ISO 9660 (HFS, UFS, a floppy image).
+pub fn read_iso_info(mut reader: impl Read + Seek) -> io::Result<Option<IsoInfo>> {
+    let mut pvd = vec![0u8; 2048];
+    reader.seek(SeekFrom::Start(0x8000))?;
+    match reader.read_exact(&mut pvd) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    if pvd[0] != 1 || &pvd[1..6] != b"CD001" {
+        return Ok(None);
+    }
+    let field = |r: std::ops::Range<usize>| pvd_text(&pvd[r]);
+    let info = IsoInfo {
+        volume_id: field(40..72),
+        system_id: field(8..40),
+        publisher: field(318..446),
+        root: Vec::new(),
+    };
+    let root = iso_root_names(&mut reader)?;
+    Ok(Some(IsoInfo { root, ..info }))
+}
+
+/// A PVD text field: space-padded, or NUL-padded by some tools.
+fn pvd_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+        .to_owned()
 }
 
 /// The names in an ISO 9660 image's root directory, upper-case and without

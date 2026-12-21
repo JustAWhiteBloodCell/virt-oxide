@@ -1,0 +1,81 @@
+<libosinfo version="0.0.1">
+<!-- Licensed under the GNU General Public License version 2 or later.
+     See http://www.gnu.org/licenses/ for a copy of the license text -->
+  <os id="http://freebsd.org/freebsd/15.2">
+    <short-id>freebsd15.2</short-id>
+    <name>FreeBSD 15.2</name>
+    <version>15.2</version>
+    <vendor>FreeBSD Project</vendor>
+    <family>freebsd</family>
+    <distro>freebsd</distro>
+    <upgrades id="http://freebsd.org/freebsd/15.1"/>
+    <derives-from id="http://freebsd.org/freebsd/15.1"/>
+
+    <release-date>2026-12-15</release-date>
+    <eol-date>2027-09-30</eol-date>
+
+    <media arch="x86_64">
+      <url>https://download.freebsd.org/releases/ISO-IMAGES/15.2/FreeBSD-15.2-RELEASE-amd64-dvd1.iso</url>
+      <iso>
+        <volume-id>15_2_RELEASE_AMD64_DVD</volume-id>
+        <system-id>FreeBSD</system-id>
+        <publisher-id>THE FREEBSD PROJECT.  HTTPS://WWW.FREEBSD.ORG/</publisher-id>
+        <volume-size>4629444608</volume-size>
+      </iso>
+    </media>
+    <media arch="x86_64">
+      <url>https://download.freebsd.org/releases/ISO-IMAGES/15.2/FreeBSD-15.2-RELEASE-amd64-disc1.iso</url>
+      <iso>
+        <volume-id>15_2_RELEASE_AMD64_CD</volume-id>
+        <system-id>FreeBSD</system-id>
+        <publisher-id>THE FREEBSD PROJECT.  HTTPS://WWW.FREEBSD.ORG/</publisher-id>
+        <volume-size>1343248384</volume-size>
+      </iso>
+    </media>
+    <media arch="aarch64">
+      <url>https://download.freebsd.org/releases/ISO-IMAGES/15.2/FreeBSD-15.2-RELEASE-arm64-aarch64-dvd1.iso</url>
+      <iso>
+        <volume-id>15_2_RELEASE_AARCH64_DVD</volume-id>
+        <system-id>FreeBSD</system-id>
+        <publisher-id>THE FREEBSD PROJECT.  HTTPS://WWW.FREEBSD.ORG/</publisher-id>
+        <volume-size>4317517824</volume-size>
+      </iso>
+    </media>
+    <media arch="aarch64">
+      <url>https://download.freebsd.org/releases/ISO-IMAGES/15.2/FreeBSD-15.2-RELEASE-arm64-aarch64-disc1.iso</url>
+      <iso>
+        <volume-id>15_2_RELEASE_AARCH64_CD</volume-id>
+        <system-id>FreeBSD</system-id>
+        <publisher-id>THE FREEBSD PROJECT.  HTTPS://WWW.FREEBSD.ORG/</publisher-id>
+        <volume-size>1181429760</volume-size>
+      </iso>
+    </media>
+    <media arch="ppc64">
+      <url>https://download.freebsd.org/releases/ISO-IMAGES/15.2/FreeBSD-15.2-RELEASE-powerpc-powerpc64-disc1.iso</url>
+      <iso>
+        <volume-id>15_2_RELEASE_POWERPC64_CD</volume-id>
+        <system-id>FreeBSD</system-id>
+        <publisher-id>THE FREEBSD PROJECT.  HTTPS://WWW.FREEBSD.ORG/</publisher-id>
+        <volume-size>1025140736</volume-size>
+      </iso>
+    </media>
+    <media arch="ppc64le">
+      <url>https://download.freebsd.org/releases/ISO-IMAGES/15.2/FreeBSD-15.2-RELEASE-powerpc-powerpc64le-disc1.iso</url>
+      <iso>
+        <volume-id>15_2_RELEASE_POWERPC64LE_CD</volume-id>
+        <system-id>FreeBSD</system-id>
+        <publisher-id>THE FREEBSD PROJECT.  HTTPS://WWW.FREEBSD.ORG/</publisher-id>
+        <volume-size>1014018048</volume-size>
+      </iso>
+    </media>
+    <media arch="riscv64">
+      <url>https://download.freebsd.org/releases/ISO-IMAGES/15.2/FreeBSD-15.2-RELEASE-riscv-riscv64-disc1.iso</url>
+      <iso>
+        <volume-id>15_2_RELEASE_RISCV64_CD</volume-id>
+        <system-id>FreeBSD</system-id>
+        <publisher-id>THE FREEBSD PROJECT.  HTTPS://WWW.FREEBSD.ORG/</publisher-id>
+        <volume-size>1205723136</volume-size>
+      </iso>
+    </media>
+  </os>
+</libosinfo>

@@ -1,0 +1,69 @@
+<libosinfo version="0.0.1">
+
+  <os id="http://netbsd.org/netbsd/9.0">
+    <short-id>netbsd9.0</short-id>
+    <name>NetBSD 9.0</name>
+    <version>9.0</version>
+    <vendor>NetBSD Project</vendor>
+    <family>netbsd</family>
+    <distro>netbsd</distro>
+    <upgrades id="http://netbsd.org/netbsd/8.0"/>
+    <derives-from id="http://netbsd.org/netbsd/8.0"/>
+
+    <variant id="netinst">
+      <name>NetBSD 9.0 Network Install</name>
+    </variant>
+    <variant id="netinst-serial-console">
+      <name>NetBSD 9.0 Network Install (Serial Console)</name>
+    </variant>
+
+    <release-date>2020-02-14</release-date>
+
+    <media arch="x86_64">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_90</volume-id>
+        <volume-size>488005632</volume-size>
+      </iso>
+    </media>
+    <media arch="x86_64">
+      <variant id="netinst"/>
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_90</volume-id>
+        <volume-size>225341440</volume-size>
+      </iso>
+    </media>
+    <media arch="x86_64">
+      <variant id="netinst-serial-console"/>
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_90</volume-id>
+        <volume-size>225341440</volume-size>
+      </iso>
+    </media>
+    <media arch="i686">
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_90</volume-id>
+        <volume-size>597424128</volume-size>
+      </iso>
+    </media>
+    <media arch="i686">
+      <variant id="netinst"/>
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_90</volume-id>
+        <volume-size>198309888</volume-size>
+      </iso>
+    </media>
+    <media arch="i686">
+      <variant id="netinst-serial-console"/>
+      <iso>
+        <system-id>NetBSD</system-id>
+        <volume-id>NETBSD_90</volume-id>
+        <volume-size>198309888</volume-size>
+      </iso>
+    </media>
+  </os>
+</libosinfo>
