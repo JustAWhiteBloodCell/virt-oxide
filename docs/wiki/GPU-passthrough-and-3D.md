@@ -28,6 +28,20 @@ What's needed:
 The VM renders off screen and the console shows the result over VNC or
 SPICE as usual, so it works on remote hosts too.
 
+### Why not SPICE OpenGL?
+
+virt-manager can make VMs whose SPICE display has OpenGL on
+(`<gl enable='yes'/>`). That display hands the client the guest's GPU
+buffers (dmabufs) instead of a picture, and virt-oxide's console, drawn with
+GPUI, can't show those on Linux yet. Opened in virt-oxide, such a VM shows a
+note over its console with a **Draw 3D off-screen** link. It keeps the VM's
+3D and render node and switches it to egl-headless at the next power on.
+
+The cost: QEMU reads each frame back from the GPU and the console copies the
+parts that changed, so a busy 3D guest uses some CPU that true zero-copy
+scanout wouldn't. This is a known gap. Closing it needs dmabuf import in
+GPUI's Linux renderer.
+
 Check from inside a Linux guest:
 
 ```sh
