@@ -373,8 +373,13 @@ fn define_round_trips_through_libvirt_test_driver() {
     d.set_memory_kib(2 * 1024 * 1024);
     d.set_vcpus(1);
     w.send(HostCommand::define(d.to_xml()));
-    let HostEvent::Xml { xml, .. } = next(&rx) else {
-        panic!("expected xml")
+    // The library may refresh in between; the saved XML still comes back.
+    let xml = loop {
+        match next(&rx) {
+            HostEvent::Xml { xml, .. } => break xml,
+            HostEvent::Failed { error, .. } => panic!("define failed: {error}"),
+            _ => {}
+        }
     };
     let stored = vo_model::Domain::parse(&xml).unwrap();
     assert_eq!(stored.vcpus(), 1);
