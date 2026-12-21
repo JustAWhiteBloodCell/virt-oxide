@@ -630,6 +630,7 @@ impl MainWindow {
             toolbar_labels: self.toolbar_labels,
             autostart: self.active_autostart(),
             tray: self.tray,
+            serial: self.serial_available(),
             popped_out: self.active.is_some_and(|i| {
                 self.popped
                     .contains_key(&(self.tabs[i].host, self.tabs[i].name.clone()))
@@ -2004,6 +2005,18 @@ impl MainWindow {
     /// unless its console closed while it kept running.
     fn sync_consoles(&mut self, cx: &mut Context<Self>) {
         let mut want = Vec::new();
+        for tab in self.tabs.iter_mut() {
+            if !matches!(
+                self.hosts
+                    .get(tab.host)
+                    .and_then(|h| h.vms.iter().find(|v| v.name == tab.name))
+                    .map(|v| v.state),
+                Some(PowerState::Running | PowerState::Paused)
+            ) {
+                // Powered off: back to Summary, not a dead serial page.
+                tab.serial = false;
+            }
+        }
         for tab in &self.tabs {
             let key = (tab.host, tab.name.clone());
             let running = matches!(
@@ -2058,6 +2071,9 @@ impl MainWindow {
             self.show_console(cx);
             return;
         }
+        if !self.serial_available() {
+            return;
+        }
         let key = (self.tabs[i].host, self.tabs[i].name.clone());
         self.tabs[i].serial = true;
         self.tabs[i].summary = false;
@@ -2065,6 +2081,26 @@ impl MainWindow {
             self.send(key.0, HostCommand::OpenSerial(key.1));
         }
         cx.notify();
+    }
+
+    /// The open VM has a serial port to open (assumed until its
+    /// configuration has loaded).
+    pub fn serial_available(&self) -> bool {
+        let Some(i) = self.active else {
+            return false;
+        };
+        match &self.tabs[i].config {
+            TabConfig::Loaded(d) => d.serial_port().is_some(),
+            _ => true,
+        }
+    }
+
+    /// The open VM's configuration, once it has loaded.
+    pub fn active_config(&self) -> Option<&Domain> {
+        match &self.tabs[self.active?].config {
+            TabConfig::Loaded(d) => Some(d),
+            _ => None,
+        }
     }
 
     /// The serial console the open tab shows, if it shows one.
@@ -2689,6 +2725,14 @@ impl MainWindow {
                     let key = (host, name.clone());
                     self.console_pending.remove(&key);
                     self.console_off.insert(key);
+                }
+                // The error says why; don't leave the tab on "Opening…".
+                if action == HostCommand::OpenSerial(String::new()).verb() {
+                    for tab in self.tabs.iter_mut() {
+                        if tab.host == host && tab.name == name {
+                            tab.serial = false;
+                        }
+                    }
                 }
                 if let Some(tab) = self
                     .tabs
@@ -3477,7 +3521,7 @@ impl MainWindow {
                 Icon::Terminal,
                 "Serial console",
                 None,
-                true,
+                self.serial_available(),
                 None,
                 cx,
             )
@@ -4689,6 +4733,7 @@ impl Render for MainWindow {
                 Some(s) => s.into_any_element(),
                 None => div()
                     .id("serial-connecting")
+                    .debug_selector(|| "serial-connecting".into())
                     .flex_1()
                     .size_full()
                     .flex()

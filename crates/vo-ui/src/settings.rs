@@ -38,6 +38,8 @@ pub enum SettingsPage {
     Display,
     /// Host USB devices passed through.
     Usb,
+    /// The serial console.
+    Serial,
     /// Host folders shared over virtiofs.
     Folders,
     /// Tablet, agents, entropy and sound.
@@ -703,6 +705,14 @@ impl SettingsDialog {
             "Guest integration".into(),
             format!("{extras} of {}", vo_model::Extra::ALL.len()),
             Some(SettingsPage::Integration),
+        ));
+        rows.push((
+            "Serial console".into(),
+            self.edited
+                .serial_port()
+                .map_or("None", vo_model::SerialPort::label)
+                .into(),
+            Some(SettingsPage::Serial),
         ));
         let usb = self.edited.usb_hostdevs().len();
         rows.push((
@@ -1888,6 +1898,83 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    fn serial_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use vo_model::SerialPort;
+        let t = self.theme;
+        let port = self.edited.serial_port();
+        // bhyve's ports are nmdm devices with names of their own: one can
+        // be changed but not made here.
+        let can_add = self.caps.driver != vo_core::connection::Driver::Bhyve;
+        div()
+            .id("settings-serial-page")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(page_title("Serial console"))
+            .child(
+                div()
+                    .id("serial-enabled")
+                    .group(crate::widgets::CHOICE)
+                    .debug_selector(|| "serial-enabled".into())
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .when(!can_add && port.is_none(), |d| d.opacity(0.5))
+                    .child(checkbox(&t, port.is_some()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Serial console"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(text_xs())
+                                    .text_color(t.text_muted)
+                                    .child(if can_add || port.is_some() {
+                                        "A serial port you can open from View > Serial Console while the VM runs."
+                                    } else {
+                                        "bhyve's serial ports are nmdm devices: add one in the XML editor."
+                                    }),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        match this.edited.serial_port() {
+                            Some(_) => this.edited.set_serial_port(None),
+                            None if can_add => this.edited.set_serial_port(Some(SerialPort::Isa)),
+                            None => {}
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when_some(port.filter(|_| can_add), |d, port| {
+                d.child(self.chips(
+                    "serial-type",
+                    "Port",
+                    SerialPort::ALL
+                        .into_iter()
+                        .map(|p| (p, format!("{p:?}").to_uppercase()))
+                        .collect(),
+                    &port,
+                    |this, p, cx| {
+                        this.edited.set_serial_port(Some(p));
+                        cx.notify();
+                    },
+                    cx,
+                ))
+            })
+    }
+
     fn usb_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let passed = self.edited.usb_hostdevs();
@@ -2428,6 +2515,7 @@ fn page_slug(p: SettingsPage) -> String {
         SettingsPage::Network(i) => format!("network-{i}"),
         SettingsPage::Display => "display".into(),
         SettingsPage::Usb => "usb".into(),
+        SettingsPage::Serial => "serial".into(),
         SettingsPage::Folders => "folders".into(),
         SettingsPage::Integration => "integration".into(),
         SettingsPage::Boot => "boot".into(),
@@ -2527,6 +2615,7 @@ impl Render for SettingsDialog {
                 SettingsPage::Network(i) => self.network_page(i, window, cx),
                 SettingsPage::Display => self.display_page(cx).into_any_element(),
                 SettingsPage::Usb => self.usb_page(cx).into_any_element(),
+                SettingsPage::Serial => self.serial_page(cx).into_any_element(),
                 SettingsPage::Folders => self.folders_page(window, cx).into_any_element(),
                 SettingsPage::Integration => self.integration_page(cx).into_any_element(),
                 SettingsPage::Boot => self.boot_page(cx).into_any_element(),
@@ -2683,6 +2772,10 @@ fn page_help(page: SettingsPage) -> (&'static str, &'static str) {
         SettingsPage::Display => (
             "Display",
             "The virtual graphics card and how its picture reaches you. 3D acceleration lets the guest use the host's GPU through virtio-gpu; the checks show whether this host can do it. PCI passthrough gives the VM a whole device, such as a second GPU.",
+        ),
+        SettingsPage::Serial => (
+            "Serial console",
+            "A serial port whose output you can read and type into from View > Serial Console, even when the guest has no display or its graphics fail. Linux shows a login on it once the guest runs a getty on ttyS0 (most installer and cloud images do). ISA (COM1) suits PCs; PCI and USB are for machines without one.",
         ),
         SettingsPage::Usb => (
             "USB",

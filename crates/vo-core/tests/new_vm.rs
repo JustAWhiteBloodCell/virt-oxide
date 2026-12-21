@@ -118,6 +118,19 @@ fn the_disk_is_created_in_the_pool() {
 }
 
 #[test]
+fn new_vms_have_a_serial_console() {
+    // As virt-manager makes them: VM > Serial Console has something to
+    // open.
+    let db = OsDb::builtin();
+    for os in ["fedora41", "win11"] {
+        let mut vm = NewVm::new(&db.profile(os).unwrap(), &caps(), &[]);
+        vm.storage = Some(pool());
+        let dom = Domain::parse(&vm.to_xml()).unwrap();
+        assert_eq!(dom.serial_port(), Some(vo_model::SerialPort::Isa), "{os}");
+    }
+}
+
+#[test]
 fn linux_definition_uses_virtio() {
     let db = OsDb::builtin();
     let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps(), &[]);

@@ -57,6 +57,10 @@ pub fn demo_hosts() -> Vec<HostNode> {
     ]
 }
 
+pub fn win11() -> Domain {
+    Domain::parse(WIN11_XML).expect("fixture parses")
+}
+
 pub fn arch_gpu() -> Domain {
     Domain::parse(ARCH_GPU_XML).unwrap()
 }

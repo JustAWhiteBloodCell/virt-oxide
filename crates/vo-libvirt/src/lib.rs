@@ -1167,6 +1167,13 @@ impl Hypervisor for FakeHypervisor {
         if !matches!(self.state(name)?, PowerState::Running | PowerState::Paused) {
             return Err(HypervisorError::NotRunning(name.to_owned()));
         }
+        // As libvirt answers a VM with no serial port or console.
+        let xml = self.domain_xml(name)?;
+        if !xml.contains("<serial") && !xml.contains("<console") {
+            return Err(HypervisorError::Libvirt(
+                "internal error: cannot find character device <null>".into(),
+            ));
+        }
         // A getty that echoes what's typed.
         let (ours, mut guest) =
             vo_vnc::socket::pair().map_err(|e| HypervisorError::Libvirt(e.to_string()))?;

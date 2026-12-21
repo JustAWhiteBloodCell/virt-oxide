@@ -16,6 +16,7 @@ fn ctx(state: Option<PowerState>) -> MenuContext {
         active_tab: state.map(|_| 0),
         library_open: true,
         toolbar_labels: false,
+        serial: true,
         popped_out: false,
         autostart: false,
         tray: false,
@@ -177,6 +178,7 @@ fn tabs_lists_home_and_every_open_tab_with_the_current_one_checked() {
         active_tab: Some(1),
         library_open: true,
         toolbar_labels: false,
+        serial: true,
         popped_out: false,
         autostart: false,
         tray: false,
@@ -304,4 +306,17 @@ fn pasted_text_is_typed_from_the_vm_menu() {
     assert!(item.enabled);
     let off = menus(&ctx(Some(PowerState::ShutOff)));
     assert!(!enabled(menu(&off, "VM")).contains(&"Type Text…"));
+}
+
+#[test]
+fn serial_console_is_greyed_out_for_a_vm_without_a_serial_port() {
+    // Will: "the button should be grayed out if we have no console".
+    let without = MenuContext {
+        serial: false,
+        ..ctx(Some(PowerState::Running))
+    };
+    let all = menus(&without);
+    assert!(!enabled(menu(&all, "View")).contains(&"Serial Console"));
+    let with = menus(&ctx(Some(PowerState::Running)));
+    assert!(enabled(menu(&with, "View")).contains(&"Serial Console"));
 }

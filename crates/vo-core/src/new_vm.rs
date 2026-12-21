@@ -375,6 +375,10 @@ impl NewVm {
         }
         xml += "    <input type=\"tablet\" bus=\"usb\"/>\n";
         xml += "    <channel type=\"unix\">\n      <target type=\"virtio\" name=\"org.qemu.guest_agent.0\"/>\n    </channel>\n";
+        // A serial console on COM1, as virt-manager adds: VM > Serial
+        // Console and `virsh console` open it.
+        xml += "    <serial type=\"pty\">\n      <target type=\"isa-serial\" port=\"0\"/>\n    </serial>\n";
+        xml += "    <console type=\"pty\">\n      <target type=\"serial\" port=\"0\"/>\n    </console>\n";
         if self.spice {
             // SPICE, as virt-manager does, with the agent's channel for
             // clipboard sharing and resizing.

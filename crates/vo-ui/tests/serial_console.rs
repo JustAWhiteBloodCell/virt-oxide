@@ -10,9 +10,15 @@ use vo_ui::fixtures;
 use vo_ui::main_window::MainWindow;
 
 fn window(cx: &mut TestAppContext) -> (Entity<MainWindow>, &mut VisualTestContext) {
+    window_on(fixtures::local_system(), cx)
+}
+
+fn window_on(
+    h: vo_libvirt::FakeHypervisor,
+    cx: &mut TestAppContext,
+) -> (Entity<MainWindow>, &mut VisualTestContext) {
     cx.executor().allow_parking();
     cx.update(vo_ui::bind_keys);
-    let h = fixtures::local_system();
     let (view, cx) = cx.add_window_view(move |_, cx| {
         let mut w = MainWindow::new(
             vec![HostNode::connecting("This computer", HostKind::System)],
@@ -92,6 +98,67 @@ fn a_powered_off_vm_has_no_serial_console_button(cx: &mut TestAppContext) {
     view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("tool-serial").is_none());
+}
+
+#[gpui::test]
+fn powering_off_leaves_the_serial_console_for_the_summary(cx: &mut TestAppContext) {
+    // Will: "when i powered off the vm it stayed on the serial console
+    // failed screen instead of going back to the summary".
+    let (view, cx) = window(cx);
+    wait_until(cx, "domains", |cx| {
+        view.read_with(cx, |w, _| !w.hosts()[0].vms.is_empty())
+    });
+    view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
+    wait_until(cx, "toolbar", |cx| cx.debug_bounds("tool-serial").is_some());
+    let at = cx.debug_bounds("tool-serial").unwrap().center();
+    cx.simulate_click(at, Modifiers::none());
+    wait_until(cx, "login prompt", |cx| {
+        screen(&view, cx).contains("win11-dev login:")
+    });
+    view.update(cx, |w, cx| w.power(vo_ui::main_window::Power::Off, cx));
+    wait_until(cx, "the summary", |cx| {
+        cx.debug_bounds("summary-primary").is_some()
+    });
+    assert!(cx.debug_bounds("serial-console").is_none());
+    assert!(cx.debug_bounds("serial-connecting").is_none());
+    // Powered on again, it opens on its display, not a stale serial page.
+    view.update(cx, |w, cx| w.power(vo_ui::main_window::Power::On, cx));
+    wait_until(cx, "running", |cx| cx.debug_bounds("tool-serial").is_some());
+    assert!(cx.debug_bounds("serial-connecting").is_none());
+    assert!(view.read_with(cx, |w, _| w.active_serial()).is_none());
+}
+
+#[gpui::test]
+fn a_vm_without_a_serial_port_has_its_serial_console_greyed_out(cx: &mut TestAppContext) {
+    // Will: "the button should be grayed out if we have no console".
+    let h = fixtures::local_system().with_domain(
+        &fixtures::minimal_domain("no-serial"),
+        vo_model::PowerState::Running,
+    );
+    let (view, cx) = window_on(h, cx);
+    wait_until(cx, "domains", |cx| {
+        view.read_with(cx, |w, _| !w.hosts()[0].vms.is_empty())
+    });
+    view.update(cx, |w, cx| w.request_open(0, "no-serial", cx));
+    wait_until(cx, "toolbar", |cx| cx.debug_bounds("tool-serial").is_some());
+    // Greyed out once its configuration shows it has no serial port.
+    wait_until(cx, "greyed out", |cx| {
+        !view.read_with(cx, |w, _| w.serial_available())
+    });
+    let at = cx.debug_bounds("tool-serial").unwrap().center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("serial-connecting").is_none(),
+        "nothing to open"
+    );
+    assert!(cx.debug_bounds("serial-console").is_none());
+    // win11-dev has one.
+    view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
+    wait_until(cx, "win11-dev's configuration", |cx| {
+        view.read_with(cx, |w, _| w.active_config().is_some())
+    });
+    assert!(view.read_with(cx, |w, _| w.serial_available()));
 }
 
 #[test]

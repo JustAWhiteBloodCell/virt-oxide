@@ -25,6 +25,8 @@ pub struct MenuContext {
     pub autostart: bool,
     /// The desktop shows virt-oxide's tray icon, so the window can hide.
     pub tray: bool,
+    /// The open VM has a serial port for Serial Console to open.
+    pub serial: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,7 +122,7 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                     .when(on)
                     .after_separator(),
                 MenuItem::new("Summary", None, Command::ShowSummary).when(on),
-                MenuItem::new("Serial Console", None, Command::SerialConsole).when(on),
+                MenuItem::new("Serial Console", None, Command::SerialConsole).when(on && c.serial),
                 MenuItem::new("Full Screen", Some("Ctrl+Alt+Enter"), Command::FullScreen).when(on),
                 MenuItem::new(
                     if c.popped_out {

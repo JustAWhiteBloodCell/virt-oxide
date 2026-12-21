@@ -558,3 +558,42 @@ fn the_adapter_model_is_an_alphabetical_dropdown(cx: &mut TestAppContext) {
     );
     assert!(cx.debug_bounds("nic-model-list").is_none());
 }
+
+#[gpui::test]
+fn a_serial_console_is_added_and_configured_in_settings(cx: &mut TestAppContext) {
+    // Will: "we should be able to configure serial console in the edit
+    // configuration".
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-serial");
+    assert!(cx.debug_bounds("serial-type-isa").is_none(), "none yet");
+    click(cx, "serial-enabled");
+    assert_eq!(
+        saved(&view, cx).serial_port(),
+        Some(vo_model::SerialPort::Isa)
+    );
+    click(cx, "serial-type-pci");
+    assert_eq!(
+        saved(&view, cx).serial_port(),
+        Some(vo_model::SerialPort::Pci)
+    );
+    click(cx, "serial-type-usb");
+    assert_eq!(
+        saved(&view, cx).serial_port(),
+        Some(vo_model::SerialPort::Usb)
+    );
+    // Off again: back to how it was, nothing to save.
+    click(cx, "serial-enabled");
+    assert!(view.read_with(cx, |d, _| d.pending_xml()).is_none());
+}
+
+#[test]
+fn settings_serial_page() {
+    let mut s = snap();
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(fixtures::win11(), fixtures::modern_caps(), cx);
+        d.show(SettingsPage::Serial, cx);
+        d
+    });
+    assert_snapshot!("settings_serial_page", image);
+}

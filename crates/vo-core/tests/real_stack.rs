@@ -298,3 +298,40 @@ fn every_adapter_the_host_qemu_offers_is_one_libvirt_takes() {
             .unwrap_or_else(|e| panic!("{}: libvirt refused it: {e}", m.model));
     }
 }
+
+/// Settings' serial console is one libvirt takes, of every kind, and Serial
+/// Console opens it on a running VM; without one, libvirt refuses, which
+/// is why the button is greyed out then.
+#[test]
+fn a_serial_console_from_settings_opens_on_the_real_vm() {
+    let mut hv = real_or_skip!();
+    let ty = domain_type(&hv);
+    let base = format!(
+        "<domain type='{ty}'><name>vo-real-serial</name><memory unit='MiB'>64</memory>\
+         <os><type arch='x86_64' machine='q35'>hvm</type></os><devices></devices></domain>"
+    );
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(&base).expect("the starting point is valid");
+    for port in vo_model::SerialPort::ALL {
+        let mut d = Domain::parse(&c.0.domain_xml("vo-real-serial").unwrap()).unwrap();
+        d.set_serial_port(Some(port));
+        c.define(&d.to_xml())
+            .unwrap_or_else(|e| panic!("{port:?}: libvirt refused it: {e}"));
+        let kept = Domain::parse(&c.0.domain_xml("vo-real-serial").unwrap()).unwrap();
+        assert_eq!(kept.serial_port(), Some(port));
+    }
+    let mut d = Domain::parse(&c.0.domain_xml("vo-real-serial").unwrap()).unwrap();
+    d.set_serial_port(Some(vo_model::SerialPort::Isa));
+    c.define(&d.to_xml()).unwrap();
+    c.0.start("vo-real-serial").expect("starts");
+    c.0.open_serial("vo-real-serial")
+        .expect("the serial console opens");
+    c.0.destroy("vo-real-serial").unwrap();
+    d.set_serial_port(None);
+    c.define(&d.to_xml()).unwrap();
+    c.0.start("vo-real-serial").expect("starts");
+    assert!(
+        c.0.open_serial("vo-real-serial").is_err(),
+        "libvirt has nothing to open"
+    );
+}

@@ -11,6 +11,8 @@ pub use boot::BootDevice;
 mod display;
 pub mod network;
 pub use display::{Accel, Display3d, Extra, SharedFolder, folder_tag};
+mod serial;
+pub use serial::SerialPort;
 mod power;
 pub use power::PowerState;
 
