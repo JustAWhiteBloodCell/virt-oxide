@@ -472,7 +472,8 @@ fn libvirt_accepts_shared_folders_over_9p_and_virtiofs() {
     );
     let mut c = Cleanup(&mut hv, Vec::new());
     c.define(&base).expect("the starting point is valid");
-    let mut d = Domain::parse(&base).unwrap();
+    // libvirt's copy, with the uuid it gave the VM.
+    let mut d = Domain::parse(&c.0.domain_xml("vo-real-folders").unwrap()).unwrap();
     d.add_shared_folder(&dir, "shared", vo_model::FolderDriver::Virtiofs);
     c.define(&d.to_xml())
         .unwrap_or_else(|e| panic!("virtiofs: libvirt refused it: {e}"));
