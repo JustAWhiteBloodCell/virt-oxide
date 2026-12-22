@@ -214,6 +214,8 @@ each new one.
 | (Real-host CI) New VM opened before the host reported its firmware made Windows 11 a BIOS VM | `firmware_the_host_reports_after_the_wizard_opens_is_used`, real host `new_vms_made_in_the_wizard_boot_on_this_hosts_firmware_and_storage` |
 | Typing with the pointer over the VM didn't take focus (wanted VMware's grab on key press; the first key reaches the VM, shortcuts included) | `typing_with_the_pointer_over_the_console_sends_the_keys_to_the_vm`, `the_grab_shortcut_over_the_console_grabs_without_typing_it`, `typing_in_a_dialog_over_the_console_stays_in_the_dialog`, `the_console_takes_nothing_until_a_click_captures_it` (pointing alone still takes nothing), `preferences_input_light` snapshot, real sessions `the_console_holds_the_pointer_only_for_a_relative_mouse_and_lets_go_as_vmware_does`, `docs/console-input.md` rule 3 |
 
+| Wanted the host pointer hidden over a tablet guest (both cursors showed with Haiku) | `with_the_option_on_a_tablet_console_hides_the_host_pointer_while_over_it`, `the_option_doesnt_hide_the_pointer_for_a_console_without_a_tablet_cursor`, `hiding_the_host_pointer_over_a_vm_is_off_until_ticked_and_remembered`, `preferences_input_light` snapshot, `docs/console-input.md` rule 8 |
+
 ## Checks
 
 ```

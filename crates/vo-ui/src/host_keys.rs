@@ -85,6 +85,36 @@ pub struct Hold {
     pub hide_cursor: bool,
 }
 
+/// The host pointer hidden over a console (Preferences > Input), never
+/// held: dropping it shows the pointer again.
+pub trait HiddenPointer {
+    /// Hides it again if something showed it meanwhile (the app changing
+    /// its cursor's shape, the pointer coming back into the window).
+    fn refresh(&mut self) {}
+}
+
+type Hider = Rc<dyn Fn(&Window) -> Option<Box<dyn HiddenPointer>>>;
+
+struct PointerHider(Hider);
+
+impl Global for PointerHider {}
+
+/// Replaces how the host pointer is hidden (tests watch it with this).
+pub fn set_pointer_hider(
+    cx: &mut App,
+    hide: impl Fn(&Window) -> Option<Box<dyn HiddenPointer>> + 'static,
+) {
+    cx.set_global(PointerHider(Rc::new(hide)));
+}
+
+/// Hides the host pointer while it is over `window`, without holding it.
+pub fn hide_pointer(window: &Window, cx: &App) -> Option<Box<dyn HiddenPointer>> {
+    match cx.try_global::<PointerHider>() {
+        Some(PointerHider(h)) => h.clone()(window),
+        None => platform::hide_pointer(window),
+    }
+}
+
 type Capturer = Rc<dyn Fn(&Window, Hold) -> Option<Box<dyn PointerCapture>>>;
 
 struct PointerCapturer(Capturer);
@@ -113,7 +143,7 @@ mod platform {
     use gpui::Window;
     use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
-    use super::{Hold, HostKeysGrab, PointerCapture};
+    use super::{HiddenPointer, Hold, HostKeysGrab, PointerCapture};
 
     enum Target {
         X11(*mut std::ffi::c_void, u32),
@@ -141,6 +171,13 @@ mod platform {
         }
     }
 
+    pub fn hide_pointer(window: &Window) -> Option<Box<dyn HiddenPointer>> {
+        match target(window)? {
+            Target::X11(c, w) => x11::hide_pointer(c, w),
+            Target::Wayland(d, s) => wayland::hide_pointer(d, s),
+        }
+    }
+
     pub fn capture_pointer(window: &Window, hold: Hold) -> Option<Box<dyn PointerCapture>> {
         match target(window)? {
             Target::X11(c, w) => x11::grab_pointer(c, w, window.scale_factor(), hold.hide_cursor),
@@ -156,7 +193,7 @@ mod platform {
         use x11rb::protocol::xproto::{ConnectionExt as _, EventMask, GrabMode, GrabStatus};
         use x11rb::xcb_ffi::XCBConnection;
 
-        use super::super::{HostKeysGrab, PointerCapture};
+        use super::super::{HiddenPointer, HostKeysGrab, PointerCapture};
 
         fn connection(ptr: *mut c_void) -> Option<XCBConnection> {
             // Safety: the pointer is GPUI's live xcb connection, which
@@ -220,6 +257,70 @@ mod platform {
                 }
                 let _ = self.conn.flush();
             }
+        }
+
+        /// The host pointer hidden over our window by giving the window an
+        /// empty cursor: nothing is grabbed, so the pointer moves freely.
+        struct Hidden {
+            conn: XCBConnection,
+            window: u32,
+            blank: u32,
+        }
+
+        impl Hidden {
+            fn set_cursor(&self, cursor: u32) {
+                use x11rb::protocol::xproto::ChangeWindowAttributesAux;
+                let _ = self.conn.change_window_attributes(
+                    self.window,
+                    &ChangeWindowAttributesAux::new().cursor(cursor),
+                );
+                let _ = self.conn.flush();
+            }
+        }
+
+        impl HiddenPointer for Hidden {
+            fn refresh(&mut self) {
+                self.set_cursor(self.blank);
+            }
+        }
+
+        impl Drop for Hidden {
+            fn drop(&mut self) {
+                // GPUI sets the window's cursor only when its shape changes,
+                // so put the theme's arrow back ourselves.
+                self.set_cursor(arrow(&self.conn, self.window).unwrap_or(x11rb::NONE));
+                let _ = self.conn.free_cursor(self.blank);
+                let _ = self.conn.flush();
+            }
+        }
+
+        /// The cursor theme's arrow, as GPUI loads it.
+        fn arrow(conn: &XCBConnection, window: u32) -> Option<u32> {
+            let root = conn.get_geometry(window).ok()?.reply().ok()?.root;
+            let screen = conn.setup().roots.iter().position(|s| s.root == root)?;
+            let db = x11rb::resource_manager::new_from_default(conn).ok()?;
+            let handle = x11rb::cursor::Handle::new(conn, screen, &db)
+                .ok()?
+                .reply()
+                .ok()?;
+            ["default", "left_ptr", "arrow"]
+                .into_iter()
+                .find_map(|name| handle.load_cursor(conn, name).ok().filter(|&c| c != 0))
+        }
+
+        pub fn hide_pointer(
+            connection_ptr: *mut c_void,
+            window: u32,
+        ) -> Option<Box<dyn HiddenPointer>> {
+            let conn = connection(connection_ptr)?;
+            let blank = blank_cursor(&conn, window)?;
+            let hidden = Hidden {
+                conn,
+                window,
+                blank,
+            };
+            hidden.set_cursor(blank);
+            Some(Box::new(hidden))
         }
 
         /// An empty cursor, so the guest's cursor is the only one showing.
@@ -302,7 +403,7 @@ mod platform {
             wp_cursor_shape_manager_v1::WpCursorShapeManagerV1 as ShapeManager,
         };
 
-        use super::super::{Hold, HostKeysGrab, PointerCapture};
+        use super::super::{HiddenPointer, Hold, HostKeysGrab, PointerCapture};
 
         /// Motion of a locked pointer, added up until taken.
         type Motion = Arc<Mutex<(f64, f64)>>;
@@ -447,6 +548,66 @@ mod platform {
             }
         }
 
+        /// Our own wl_pointer on the seat, made the first time it's needed.
+        fn pointer(s: &mut Session) -> Option<WlPointer> {
+            if let Some(p) = &s.state.pointer {
+                return Some(p.clone());
+            }
+            let qh = s.queue.handle();
+            let p = s.state.seat.as_ref()?.get_pointer(&qh, ());
+            s.state.shape_device = s.state.shapes.as_ref().map(|m| m.get_pointer(&p, &qh, ()));
+            s.state.pointer = Some(p.clone());
+            // The compositor says where the pointer is (its enter serial)
+            // to a new wl_pointer straight away.
+            let _ = s.queue.roundtrip(&mut s.state);
+            Some(p)
+        }
+
+        /// Hides the pointer over our surface: an empty cursor for the
+        /// latest time it entered. Nothing is confined or locked.
+        fn set_hidden(s: &mut Session) -> Option<()> {
+            let _ = s.queue.dispatch_pending(&mut s.state);
+            let p = pointer(s)?;
+            p.set_cursor(s.state.enter_serial?, None, 0, 0);
+            s.conn.flush().ok()
+        }
+
+        /// The host pointer hidden over our window (Preferences > Input).
+        struct Hidden;
+
+        impl HiddenPointer for Hidden {
+            fn refresh(&mut self) {
+                // GPUI sets the cursor again when the pointer enters the
+                // window or the app changes its shape.
+                SESSION.with_borrow_mut(|s| {
+                    if let Some(s) = s.as_mut() {
+                        set_hidden(s);
+                    }
+                });
+            }
+        }
+
+        impl Drop for Hidden {
+            fn drop(&mut self) {
+                show_cursor();
+                SESSION.with_borrow_mut(|s| {
+                    if let Some(s) = s.as_mut() {
+                        let _ = s.conn.flush();
+                    }
+                });
+            }
+        }
+
+        pub fn hide_pointer(
+            display: *mut c_void,
+            surface: *mut c_void,
+        ) -> Option<Box<dyn HiddenPointer>> {
+            with_session(display, surface, |s, _| {
+                set_hidden(s)?;
+                Some(Box::new(Hidden) as Box<dyn HiddenPointer>)
+            })
+        }
+
         /// Puts the default arrow back after the pointer was hidden. GPUI
         /// sets the cursor only when its style changes, which it hasn't.
         /// Needs cursor-shape-v1 (GNOME 46, KDE 6, wlroots); elsewhere it
@@ -474,19 +635,7 @@ mod platform {
             with_session(display, surface, |s, surface| {
                 let qh = s.queue.handle();
                 let constraints = s.state.constraints.clone()?;
-                let pointer = match &s.state.pointer {
-                    Some(p) => p.clone(),
-                    None => {
-                        let p = s.state.seat.as_ref()?.get_pointer(&qh, ());
-                        s.state.shape_device =
-                            s.state.shapes.as_ref().map(|m| m.get_pointer(&p, &qh, ()));
-                        s.state.pointer = Some(p.clone());
-                        // The compositor says where the pointer is (its
-                        // enter serial) to a new wl_pointer straight away.
-                        let _ = s.queue.roundtrip(&mut s.state);
-                        p
-                    }
-                };
+                let pointer = pointer(s)?;
                 let hidden = match s.state.enter_serial {
                     Some(serial) if hide_cursor => {
                         pointer.set_cursor(serial, None, 0, 0);
@@ -646,9 +795,13 @@ mod platform {
 
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 mod platform {
-    use super::{Hold, HostKeysGrab, PointerCapture};
+    use super::{HiddenPointer, Hold, HostKeysGrab, PointerCapture};
 
     pub fn grab(_: &gpui::Window) -> Option<HostKeysGrab> {
+        None
+    }
+
+    pub fn hide_pointer(_: &gpui::Window) -> Option<Box<dyn HiddenPointer>> {
         None
     }
 

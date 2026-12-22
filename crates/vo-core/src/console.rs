@@ -366,6 +366,14 @@ impl Console {
             .is_some_and(|s| !s.absolute_pointer() || s.guest_cursor_known())
     }
 
+    /// Whether a tablet guest's cursor still shows once the host pointer is
+    /// hidden over the console: SPICE draws it at the pointer once the
+    /// guest has sent its shape; a VNC guest draws its own in the picture
+    /// (no cursor pseudo-encoding is asked for).
+    pub fn guest_cursor_shows_without_host(&self) -> bool {
+        self.spice.as_ref().is_none_or(|s| s.guest_cursor_known())
+    }
+
     /// Draws a SPICE tablet guest's cursor where the pointer is, while the
     /// view hides the host pointer; or stops.
     pub fn draw_cursor_at_pointer(&self, on: bool) {

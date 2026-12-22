@@ -1889,3 +1889,149 @@ fn a_usb_tablet_never_traps_the_host_pointer(cx: &mut TestAppContext) {
     assert_eq!(positions(&h), after, "coming back needs a click again");
     assert!(captures.borrow().is_empty());
 }
+
+/// Counts how often the host pointer is hidden right now: +1 while a hide
+/// is held, back down when it is let go.
+fn watch_pointer_hiding(cx: &mut VisualTestContext) -> std::rc::Rc<std::cell::Cell<i32>> {
+    struct Hidden(std::rc::Rc<std::cell::Cell<i32>>);
+    impl vo_ui::host_keys::HiddenPointer for Hidden {}
+    impl Drop for Hidden {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() - 1);
+        }
+    }
+    let n = std::rc::Rc::new(std::cell::Cell::new(0));
+    let m = n.clone();
+    cx.update(|window, cx| {
+        window.activate_window();
+        vo_ui::host_keys::set_pointer_hider(cx, move |_| {
+            m.set(m.get() + 1);
+            Some(Box::new(Hidden(m.clone())) as Box<dyn vo_ui::host_keys::HiddenPointer>)
+        })
+    });
+    cx.run_until_parked();
+    n
+}
+
+/// Will: "can we also have an option to suppress host cursor icon when
+/// sending usb touchscreen position? like i can see both haiku and my
+/// hosts". With Preferences > Input's option on, a grabbed tablet console
+/// hides the host pointer while it is over the picture, so only the
+/// guest's shows. It is never held: leaving shows it again, as do the
+/// release keys, a click elsewhere and switching windows.
+#[gpui::test]
+fn with_the_option_on_a_tablet_console_hides_the_host_pointer_while_over_it(
+    cx: &mut TestAppContext,
+) {
+    let h = fixtures::local_system()
+        .with_domain(fixtures::ARCH_GPU_XML, PowerState::Running)
+        .with_guest_cursor();
+    let (view, cx) = window(h.clone(), cx);
+    let captures = watch_pointer_capture(cx);
+    let hidden = watch_pointer_hiding(cx);
+    wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    wait_until(&view, cx, "console picture", |w, cx| {
+        w.active_console().is_some_and(|c| c.read(cx).has_picture())
+    });
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    wait_until(&view, cx, "the guest's cursor shape", |_, cx| {
+        console.read(cx).shows_guest_cursor()
+    });
+    let b = cx.debug_bounds("console").unwrap();
+    let toolbar = cx.debug_bounds("tool-power-on").unwrap();
+
+    // Off unless asked for: today's behaviour.
+    assert!(!view.read_with(cx, |w, _| w.hide_host_pointer()));
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    assert_eq!(hidden.get(), 0, "off by default");
+    cx.simulate_modifiers_change(Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    });
+    cx.simulate_modifiers_change(Modifiers::none());
+
+    view.update(cx, |w, cx| w.set_hide_host_pointer(true, cx));
+    // Pointing alone hides nothing: the console doesn't have input.
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(hidden.get(), 0);
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(hidden.get(), 1, "hidden over a grabbed tablet console");
+    assert!(console.read_with(cx, |c, _| c.hides_host_pointer()));
+
+    // Out of the console it shows, and comes back hidden over it.
+    cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(hidden.get(), 0, "shown outside the console");
+    assert!(console.read_with(cx, |c, _| c.grabbed()), "keyboard kept");
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(hidden.get(), 1);
+
+    // The release keys show it.
+    cx.simulate_modifiers_change(Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    });
+    cx.simulate_modifiers_change(Modifiers::none());
+    cx.run_until_parked();
+    assert!(!console.read_with(cx, |c, _| c.grabbed()));
+    assert_eq!(hidden.get(), 0, "Ctrl+Alt shows it");
+
+    // So does a click elsewhere in the app.
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(hidden.get(), 1);
+    let row = cx.debug_bounds("library-vm-arch-gpu").unwrap();
+    cx.simulate_click(row.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(hidden.get(), 0, "a click elsewhere shows it");
+
+    // And another window coming to the front.
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    cx.run_until_parked();
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(hidden.get(), 1);
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert_eq!(hidden.get(), 0, "switching windows shows it");
+
+    assert!(
+        captures.borrow().is_empty(),
+        "the host pointer is never held for a tablet"
+    );
+}
+
+/// Hiding the host pointer when the guest's cursor isn't in the picture
+/// would leave no pointer at all, so the option waits for it.
+#[gpui::test]
+fn the_option_doesnt_hide_the_pointer_for_a_console_without_a_tablet_cursor(
+    cx: &mut TestAppContext,
+) {
+    // A SPICE tablet guest that hasn't sent its cursor shape.
+    let h = fixtures::local_system().with_domain(fixtures::ARCH_GPU_XML, PowerState::Running);
+    let (view, cx) = window(h.clone(), cx);
+    let hidden = watch_pointer_hiding(cx);
+    view.update(cx, |w, cx| w.set_hide_host_pointer(true, cx));
+    wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    wait_until(&view, cx, "console picture", |w, cx| {
+        w.active_console().is_some_and(|c| c.read(cx).has_picture())
+    });
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    assert!(!console.read_with(cx, |c, _| c.shows_guest_cursor()));
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    assert_eq!(hidden.get(), 0, "no guest cursor to show instead");
+}

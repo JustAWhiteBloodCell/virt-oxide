@@ -25,6 +25,8 @@ pub struct PrefValues {
     pub system_keys: bool,
     /// The pointer leaving a console takes the keyboard back.
     pub release_on_leave: bool,
+    /// A grabbed tablet console hides the host pointer over it.
+    pub hide_pointer: bool,
     pub hotkeys: Hotkeys,
 }
 
@@ -35,6 +37,7 @@ impl Default for PrefValues {
             toolbar_labels: false,
             system_keys: true,
             release_on_leave: false,
+            hide_pointer: false,
             hotkeys: Hotkeys::default(),
         }
     }
@@ -295,6 +298,7 @@ impl Preferences {
             .unwrap_or_else(|| "no shortcut".into());
         let on = self.values.system_keys;
         let leave = self.values.release_on_leave;
+        let hide = self.values.hide_pointer;
         div()
             .flex()
             .flex_col()
@@ -332,7 +336,17 @@ impl Preferences {
                     .child(hint(&t, format!(
                         "Otherwise the keyboard stays with the virtual machine until you press {}, click outside it or switch to another window.",
                         self.release_label()
-                    ))),
+                    )))
+                    .child(
+                        choice_row(&t, "prefs-hide-pointer".into(), "prefs-hide-pointer".into())
+                            .child(checkbox(&t, hide))
+                            .child("Hide the host pointer over a virtual machine that has input")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.values.hide_pointer = !this.values.hide_pointer;
+                                cx.notify();
+                            })),
+                    )
+                    .child(hint(&t, "With a tablet pointer only the guest's own pointer shows over its screen. Leave it off if the guest draws no pointer of its own.")),
             )
     }
 

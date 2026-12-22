@@ -253,6 +253,9 @@ pub struct MainWindow {
     /// "Ungrab when cursor leaves window"); off unless asked for. Shared
     /// with every console.
     release_on_leave: Rc<Cell<bool>>,
+    /// Preferences > Input: a grabbed tablet console hides the host
+    /// pointer over it.
+    hide_host_pointer: Rc<Cell<bool>>,
     /// The library's edge is being dragged.
     resizing_library: bool,
     /// Browse… over the wizard or Settings, for a host's images.
@@ -367,6 +370,7 @@ impl MainWindow {
             toolbar_labels: false,
             system_keys: Rc::new(Cell::new(true)),
             release_on_leave: Rc::new(Cell::new(false)),
+            hide_host_pointer: Rc::new(Cell::new(false)),
             library_width: LIBRARY_WIDTH,
             resizing_library: false,
             prefs: None,
@@ -531,6 +535,8 @@ impl MainWindow {
             .set(prefs.get("system_keys").as_deref() != Some("false"));
         self.release_on_leave
             .set(prefs.get("release_on_leave").as_deref() == Some("true"));
+        self.hide_host_pointer
+            .set(prefs.get("hide_host_pointer").as_deref() == Some("true"));
         if let Some(open) = prefs.get("library_open") {
             self.library_open = open != "false";
         }
@@ -1358,6 +1364,21 @@ impl MainWindow {
         self.release_on_leave.get()
     }
 
+    /// Whether a grabbed console with a tablet pointer hides the host
+    /// pointer while it is over the guest's screen, so only the guest's
+    /// cursor shows. Off by default.
+    pub fn hide_host_pointer(&self) -> bool {
+        self.hide_host_pointer.get()
+    }
+
+    pub fn set_hide_host_pointer(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.hide_host_pointer.set(on);
+        if let Some(p) = &self.prefs {
+            p.set("hide_host_pointer", if on { "true" } else { "false" });
+        }
+        cx.notify();
+    }
+
     pub fn set_release_on_leave(&mut self, on: bool, cx: &mut Context<Self>) {
         self.release_on_leave.set(on);
         if let Some(p) = &self.prefs {
@@ -1375,6 +1396,7 @@ impl MainWindow {
             toolbar_labels: self.toolbar_labels,
             system_keys: self.system_keys(),
             release_on_leave: self.release_on_leave(),
+            hide_pointer: self.hide_host_pointer(),
             hotkeys: crate::hotkeys::current(cx),
         };
         let dialog = cx.new(|cx| Preferences::new(values, cx));
@@ -1413,6 +1435,9 @@ impl MainWindow {
         }
         if v.release_on_leave != self.release_on_leave() {
             self.set_release_on_leave(v.release_on_leave, cx);
+        }
+        if v.hide_pointer != self.hide_host_pointer() {
+            self.set_hide_host_pointer(v.hide_pointer, cx);
         }
         if v.hotkeys != crate::hotkeys::current(cx) {
             if let Some(p) = &self.prefs {
@@ -2816,10 +2841,12 @@ impl MainWindow {
         }
         let keys = self.system_keys.clone();
         let leave = self.release_on_leave.clone();
+        let hide = self.hide_host_pointer.clone();
         let view = cx.new(|cx| {
             ConsoleView::new(&key.1, stream, cx)
                 .with_system_keys(keys)
                 .with_release_on_leave(leave)
+                .with_hide_pointer(hide)
         });
         let shared = self.clipboard_shared(&key);
         view.update(cx, |v, _| v.set_clipboard_shared(shared));

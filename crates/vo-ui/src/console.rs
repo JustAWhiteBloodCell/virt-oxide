@@ -96,6 +96,11 @@ pub struct ConsoleView {
     /// window"). Off: the keyboard stays until the release keys, a click
     /// elsewhere, or another window coming to the front.
     release_on_leave: Rc<Cell<bool>>,
+    /// Whether a grabbed tablet console hides the host pointer over its
+    /// picture (the main window's preference), so only the guest's shows.
+    hide_pointer: Rc<Cell<bool>>,
+    /// The host pointer, hidden (never held) while that is on.
+    hidden: Option<Box<dyn crate::host_keys::HiddenPointer>>,
     /// Whether the window was in front when last drawn: it going behind
     /// takes the keyboard back.
     was_active: bool,
@@ -155,6 +160,8 @@ impl ConsoleView {
             typing: None,
             system_keys: Rc::new(Cell::new(true)),
             release_on_leave: Rc::new(Cell::new(false)),
+            hide_pointer: Rc::new(Cell::new(false)),
+            hidden: None,
             was_active: false,
             host_keys: None,
             captured: None,
@@ -173,6 +180,45 @@ impl ConsoleView {
 
     /// Shares the preference saying whether the pointer leaving the
     /// console takes the keyboard back.
+    /// Shares the preference saying whether a grabbed tablet console hides
+    /// the host pointer over it.
+    pub fn with_hide_pointer(mut self, on: Rc<Cell<bool>>) -> Self {
+        self.hide_pointer = on;
+        self
+    }
+
+    /// Hides the host pointer while `over` the picture, if the preference
+    /// is on, the console has input, its pointer is a tablet's (a relative
+    /// one is hidden while locked already) and the guest's cursor shows
+    /// instead; shows it otherwise. Never holds it.
+    fn hide_host_pointer(&mut self, over: bool, window: &Window, cx: &mut Context<Self>) {
+        let want = over
+            && self.hide_pointer.get()
+            && self.grabbed
+            && !self.relative()
+            && window.is_window_active()
+            && self.console.guest_cursor_shows_without_host();
+        match (&mut self.hidden, want) {
+            (Some(h), true) => h.refresh(),
+            (None, true) => {
+                self.hidden = crate::host_keys::hide_pointer(window, cx);
+                if self.hidden.is_some() {
+                    log::info!("console: host pointer hidden");
+                    self.console.draw_cursor_at_pointer(true);
+                }
+            }
+            (Some(_), false) => self.show_host_pointer(),
+            (None, false) => {}
+        }
+    }
+
+    fn show_host_pointer(&mut self) {
+        if self.hidden.take().is_some() {
+            log::info!("console: host pointer shown");
+            self.console.draw_cursor_at_pointer(false);
+        }
+    }
+
     pub fn with_release_on_leave(mut self, on: Rc<Cell<bool>>) -> Self {
         self.release_on_leave = on;
         self
@@ -344,6 +390,12 @@ impl ConsoleView {
 
     /// Whether the guest's cursor shows in the picture, so the host
     /// pointer can be hidden while captured.
+    /// Whether the host pointer is hidden over the console now
+    /// (Preferences > Input).
+    pub fn hides_host_pointer(&self) -> bool {
+        self.hidden.is_some()
+    }
+
     pub fn shows_guest_cursor(&self) -> bool {
         self.console.can_draw_guest_cursor()
     }
@@ -367,6 +419,7 @@ impl ConsoleView {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
             ConsoleEvent::Closed(reason) => {
+                self.show_host_pointer();
                 self.grabbed = false;
                 self.host_keys = None;
                 self.captured = None;
@@ -418,6 +471,7 @@ impl ConsoleView {
         if self.captured.is_some() {
             log::info!("console: host pointer let go");
         }
+        self.show_host_pointer();
         self.grabbed = false;
         self.host_keys = None;
         self.captured = None;
@@ -506,6 +560,7 @@ impl ConsoleView {
         send_modifiers(&self.console, none, held);
         self.mods = held;
         self.press(k);
+        self.hide_host_pointer(true, window, cx);
     }
 
     /// Whether the pointer is over the guest's picture in `window`, with no
@@ -585,6 +640,7 @@ impl ConsoleView {
             // A click captures, as in VMware; the click itself goes to
             // the guest too.
             self.grab(window, cx);
+            self.hide_host_pointer(true, window, cx);
         }
         self.buttons |= button_bit(ev.button);
         if self.relative() {
@@ -619,12 +675,13 @@ impl ConsoleView {
     /// (`release_on_leave`); a relative one is held in the console and
     /// can't leave.
     fn pointer_left_window(&mut self, cx: &mut Context<Self>) {
+        self.show_host_pointer();
         if self.grabbed && self.release_on_leave.get() && !self.relative() && self.buttons == 0 {
             self.release(cx);
         }
     }
 
-    fn mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Pointing sends nothing: only a click (or Ctrl+G) captures.
         if !self.grabbed {
             return;
@@ -636,7 +693,9 @@ impl ConsoleView {
             // unless the preference says leaving lets go (VMware's
             // "Ungrab when cursor leaves window"). A drag that strays
             // outside keeps going, at the edge.
-            if !area.contains(&ev.position) && self.buttons == 0 {
+            let over = area.contains(&ev.position);
+            self.hide_host_pointer(over, window, cx);
+            if !over && self.buttons == 0 {
                 if self.release_on_leave.get() {
                     self.release(cx);
                 }

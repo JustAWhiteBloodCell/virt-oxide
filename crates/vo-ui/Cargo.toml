@@ -23,7 +23,7 @@ raw-window-handle = "0.6"
 # Taking the desktop's shortcuts while the console has the grab
 # (`host_keys`), through GPUI's own X11 and Wayland connections.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-x11rb = { version = "0.13", features = ["allow-unsafe-code"] }
+x11rb = { version = "0.13", features = ["allow-unsafe-code", "cursor", "resource_manager"] }
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }

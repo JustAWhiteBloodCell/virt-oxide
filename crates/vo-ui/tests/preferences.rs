@@ -203,6 +203,26 @@ fn leaving_the_console_releases_the_keyboard_only_when_ticked(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn hiding_the_host_pointer_over_a_vm_is_off_until_ticked_and_remembered(cx: &mut TestAppContext) {
+    // Will: "an option to suppress host cursor icon when sending usb
+    // touchscreen position". Off unless ticked.
+    let mut f = window(cx, "hide-pointer");
+    assert!(!f.view.read_with(f.cx, |w, _| w.hide_host_pointer()));
+    open(&mut f);
+    click(f.cx, "prefs-page-input");
+    click(f.cx, "prefs-hide-pointer");
+    click(f.cx, "prefs-ok");
+    assert!(f.view.read_with(f.cx, |w, _| w.hide_host_pointer()));
+    assert_eq!(f.prefs.get("hide_host_pointer").as_deref(), Some("true"));
+    open(&mut f);
+    click(f.cx, "prefs-page-input");
+    click(f.cx, "prefs-hide-pointer");
+    click(f.cx, "prefs-ok");
+    assert!(!f.view.read_with(f.cx, |w, _| w.hide_host_pointer()));
+    assert_eq!(f.prefs.get("hide_host_pointer").as_deref(), Some("false"));
+}
+
+#[gpui::test]
 fn a_shortcut_is_changed_by_pressing_the_new_keys(cx: &mut TestAppContext) {
     let mut f = window(cx, "record");
     f.view

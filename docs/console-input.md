@@ -65,7 +65,18 @@ CI's `console-session` job runs it.
    Ctrl+Alt.
    (`a_relative_mouse_is_captured_by_a_click_and_moves_by_what_the_hand_moves`;
    real sessions: the same session test)
-8. **A tablet (or vmmouse) counts as absolute only once the guest drives it.** QEMU
+8. **Hiding the host pointer is an option, off by default.** With
+   Preferences > Input's "Hide the host pointer over a virtual machine that
+   has input" ticked, a grabbed console with an absolute pointer hides the
+   host's cursor while it is over the guest's screen, so only the guest's
+   shows. Nothing is locked or confined. The cursor comes back on leaving
+   the screen, Ctrl+Alt, a click elsewhere, switching windows or the
+   console closing. It stays shown when the guest's cursor isn't in the
+   picture (a SPICE guest that hasn't sent its cursor shape).
+   (`with_the_option_on_a_tablet_console_hides_the_host_pointer_while_over_it`,
+   `the_option_doesnt_hide_the_pointer_for_a_console_without_a_tablet_cursor`,
+   `hiding_the_host_pointer_over_a_vm_is_off_until_ticked_and_remembered`)
+9. **A tablet (or vmmouse) counts as absolute only once the guest drives it.** QEMU
    makes a USB tablet the active mouse only when the guest's USB driver
    polls it. Until then (the BIOS, firmware menus, an installer's early
    boot, or a guest with no USB tablet driver, such as MINIX) QEMU uses the

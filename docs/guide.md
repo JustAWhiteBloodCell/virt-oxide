@@ -144,7 +144,10 @@ Fedora's defaults, have only SPICE.
   the pointer is never held: it moves in and out freely, and the keyboard
   stays with the VM until you press Ctrl+Alt, click outside the VM or switch
   to another window. (Preferences > Input can make moving the pointer out
-  give the keyboard back instead.) The status bar says what the
+  give the keyboard back instead.) Preferences > Input can also hide your
+  pointer over a VM with a tablet pointer while it has input, so only the
+  guest's pointer shows; it comes back as soon as you move out of the VM's
+  screen or take input back. The status bar says what the
   VM has right now: the keyboard, or mouse and keyboard, and Super and Alt+Tab
   while Edit > Send System Keys to the VM is on.
 - The toolbar's Summary/Console button switches views.
