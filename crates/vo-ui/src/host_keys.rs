@@ -14,11 +14,39 @@
 //!
 //! Both go through GPUI's own X11 or Wayland connection. Elsewhere, and
 //! for windows without a platform handle (tests), nothing is held.
+//!
+//! GPUI closes that connection when the app quits, before the process
+//! exits. Our objects on it are let go while it is still open ([`init`]),
+//! and anything of ours dropped later leaves the closed connection alone:
+//! touching it then crashed the app on exit (SIGSEGV in `wl_proxy_destroy`).
 
 use std::any::Any;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{App, Bounds, Global, Pixels, Point, Window};
+
+thread_local! {
+    /// Set once the app has quit: GPUI's display connection is closing.
+    static CLOSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the app has quit, so GPUI's connection must no longer be used.
+fn closed() -> bool {
+    CLOSED.with(Cell::get)
+}
+
+/// Lets go of what we hold on GPUI's display connection when the app
+/// quits, while that connection is still open.
+pub fn init(cx: &mut App) {
+    cx.on_app_quit(|_| async {
+        // Runs after GPUI has closed the windows (dropping any grab while
+        // the connection still works) and before the connection goes.
+        platform::close();
+        CLOSED.with(|c| c.set(true));
+    })
+    .detach();
+}
 
 /// Holds the host's keyboard while it lives; dropping it gives the
 /// shortcuts back to the desktop.
@@ -165,6 +193,9 @@ mod platform {
     }
 
     pub fn grab(window: &Window) -> Option<HostKeysGrab> {
+        if super::closed() {
+            return None;
+        }
         match target(window)? {
             Target::X11(c, w) => x11::grab_keys(c, w),
             Target::Wayland(d, s) => wayland::inhibit_shortcuts(d, s),
@@ -172,13 +203,23 @@ mod platform {
     }
 
     pub fn hide_pointer(window: &Window) -> Option<Box<dyn HiddenPointer>> {
+        if super::closed() {
+            return None;
+        }
         match target(window)? {
             Target::X11(c, w) => x11::hide_pointer(c, w),
             Target::Wayland(d, s) => wayland::hide_pointer(d, s),
         }
     }
 
+    pub fn close() {
+        wayland::close();
+    }
+
     pub fn capture_pointer(window: &Window, hold: Hold) -> Option<Box<dyn PointerCapture>> {
+        if super::closed() {
+            return None;
+        }
         match target(window)? {
             Target::X11(c, w) => x11::grab_pointer(c, w, window.scale_factor(), hold.hide_cursor),
             Target::Wayland(d, s) => wayland::constrain_pointer(d, s, hold),
@@ -208,6 +249,9 @@ mod platform {
 
         impl Drop for Keys {
             fn drop(&mut self) {
+                if super::super::closed() {
+                    return;
+                }
                 let _ = self.conn.ungrab_keyboard(x11rb::CURRENT_TIME);
                 let _ = self.conn.flush();
             }
@@ -251,6 +295,9 @@ mod platform {
 
         impl Drop for Pointer {
             fn drop(&mut self) {
+                if super::super::closed() {
+                    return;
+                }
                 let _ = self.conn.ungrab_pointer(x11rb::CURRENT_TIME);
                 if self.cursor != x11rb::NONE {
                     let _ = self.conn.free_cursor(self.cursor);
@@ -286,6 +333,9 @@ mod platform {
 
         impl Drop for Hidden {
             fn drop(&mut self) {
+                if super::super::closed() {
+                    return;
+                }
                 // GPUI sets the window's cursor only when its shape changes,
                 // so put the theme's arrow back ourselves.
                 self.set_cursor(arrow(&self.conn, self.window).unwrap_or(x11rb::NONE));
@@ -380,10 +430,14 @@ mod platform {
 
         use wayland_client::backend::{Backend, ObjectId};
         use wayland_client::protocol::{
-            wl_compositor::WlCompositor, wl_pointer::WlPointer, wl_region::WlRegion, wl_registry,
-            wl_seat::WlSeat, wl_surface::WlSurface,
+            wl_compositor::WlCompositor,
+            wl_pointer::WlPointer,
+            wl_region::WlRegion,
+            wl_registry,
+            wl_seat::{self, WlSeat},
+            wl_surface::WlSurface,
         };
-        use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+        use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
         use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
             zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1 as InhibitManager,
             zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1 as Inhibitor,
@@ -415,6 +469,10 @@ mod platform {
             relative: Option<RelativeManager>,
             compositor: Option<WlCompositor>,
             seat: Option<WlSeat>,
+            /// Whether the seat has a pointer. Asking a seat without one
+            /// for its pointer is a protocol error, which ends GPUI's
+            /// connection too.
+            seat_has_pointer: bool,
             pointer: Option<WlPointer>,
             shapes: Option<ShapeManager>,
             shape_device: Option<ShapeDevice>,
@@ -432,8 +490,48 @@ mod platform {
             state: State,
         }
 
+        /// The session, which is never torn down at thread exit: by then
+        /// GPUI may have closed the display it lives on.
+        struct Slot(Option<Session>);
+
+        impl Drop for Slot {
+            fn drop(&mut self) {
+                std::mem::forget(self.0.take());
+            }
+        }
+
+        impl std::ops::Deref for Slot {
+            type Target = Option<Session>;
+            fn deref(&self) -> &Option<Session> {
+                &self.0
+            }
+        }
+
+        impl std::ops::DerefMut for Slot {
+            fn deref_mut(&mut self) -> &mut Option<Session> {
+                &mut self.0
+            }
+        }
+
         thread_local! {
-            static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+            static SESSION: RefCell<Slot> = const { RefCell::new(Slot(None)) };
+        }
+
+        /// Tears the session down while GPUI's display is still open.
+        pub fn close() {
+            let session = SESSION.with_borrow_mut(|s| s.take());
+            drop(session);
+        }
+
+        /// Leaves a closed display alone: keeps `conn` from ever tearing
+        /// down its objects (the process is exiting; the compositor drops
+        /// them with the connection).
+        fn let_go_after_close(conn: &Connection) -> bool {
+            if super::super::closed() {
+                std::mem::forget(conn.clone());
+                return true;
+            }
+            false
         }
 
         fn session(display: *mut c_void) -> Option<Session> {
@@ -445,6 +543,8 @@ mod platform {
             let qh = queue.handle();
             conn.display().get_registry(&qh, ());
             let mut state = State::default();
+            queue.roundtrip(&mut state).ok()?;
+            // The seat says what it has once bound.
             queue.roundtrip(&mut state).ok()?;
             Some(Session {
                 display,
@@ -463,7 +563,10 @@ mod platform {
         ) -> Option<T> {
             SESSION.with_borrow_mut(|s| {
                 if s.as_ref().is_none_or(|s| s.display != display) {
-                    *s = session(display);
+                    // A session for another display is left as it is: that
+                    // display may be gone.
+                    std::mem::forget(s.take());
+                    **s = session(display);
                 }
                 let s = s.as_mut()?;
                 let _ = s.queue.dispatch_pending(&mut s.state);
@@ -482,6 +585,9 @@ mod platform {
 
         impl Drop for Shortcuts {
             fn drop(&mut self) {
+                if let_go_after_close(&self.conn) {
+                    return;
+                }
                 self.inhibitor.destroy();
                 let _ = self.conn.flush();
             }
@@ -534,6 +640,9 @@ mod platform {
 
         impl Drop for Held {
             fn drop(&mut self) {
+                if let_go_after_close(&self.conn) {
+                    return;
+                }
                 match &self.constraint {
                     Constraint::Confined(c) => c.destroy(),
                     Constraint::Locked(l, r, _) => {
@@ -552,6 +661,9 @@ mod platform {
         fn pointer(s: &mut Session) -> Option<WlPointer> {
             if let Some(p) = &s.state.pointer {
                 return Some(p.clone());
+            }
+            if !s.state.seat_has_pointer {
+                return None;
             }
             let qh = s.queue.handle();
             let p = s.state.seat.as_ref()?.get_pointer(&qh, ());
@@ -745,6 +857,24 @@ mod platform {
             }
         }
 
+        impl Dispatch<WlSeat, ()> for State {
+            fn event(
+                state: &mut Self,
+                _: &WlSeat,
+                event: wl_seat::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                if let wl_seat::Event::Capabilities {
+                    capabilities: WEnum::Value(c),
+                } = event
+                {
+                    state.seat_has_pointer = c.contains(wl_seat::Capability::Pointer);
+                }
+            }
+        }
+
         impl Dispatch<WlPointer, ()> for State {
             fn event(
                 state: &mut Self,
@@ -778,7 +908,6 @@ mod platform {
         }
 
         ignore_events!(
-            WlSeat,
             WlCompositor,
             ShapeManager,
             ShapeDevice,
@@ -796,6 +925,8 @@ mod platform {
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 mod platform {
     use super::{HiddenPointer, Hold, HostKeysGrab, PointerCapture};
+
+    pub fn close() {}
 
     pub fn grab(_: &gpui::Window) -> Option<HostKeysGrab> {
         None

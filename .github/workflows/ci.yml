@@ -30,7 +30,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libvirt-dev libasound2-dev pkg-config clang \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libvulkan-dev mesa-vulkan-drivers libfontconfig-dev
+            libvulkan-dev mesa-vulkan-drivers libfontconfig-dev \
+            sway  # tests/wayland_exit.rs runs the app in a headless sway
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2

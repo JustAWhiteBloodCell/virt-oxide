@@ -28,3 +28,8 @@ wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 xkbcommon = "0.8"
+
+# Runs the app in a headless sway, so it has its own main.
+[[test]]
+name = "wayland_exit"
+harness = false

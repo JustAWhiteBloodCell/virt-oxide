@@ -68,6 +68,7 @@ pub const TRAY_ICON: &str = "io.github.justawhitebloodcell.VirtOxide-symbolic";
 /// it never reaches for system fonts that may not be installed.
 pub fn init_components(cx: &mut App) {
     gpui_component::init(cx);
+    host_keys::init(cx);
     // `Theme::update` (not a direct write) also syncs gpui-base's typography,
     // which is what the text input actually reads.
     gpui_component::Theme::update(cx, |t| {
