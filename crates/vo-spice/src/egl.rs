@@ -57,11 +57,25 @@ pub struct Egl {
     image_target: ImageTargetTexture,
     gl: glow::Context,
     framebuffer: glow::Framebuffer,
-    /// The buffer being shown: its EGL image and the texture over it.
-    image: Option<(Ptr, glow::Texture)>,
+    /// Buffers imported lately, the one shown first: QEMU passes the same
+    /// few buffers over and over (a new scanout for nearly every frame),
+    /// so each is imported once.
+    images: Vec<Imported>,
     /// The GPU, by render node, for messages.
     pub node: String,
 }
+
+/// A buffer imported into the GPU: its EGL image and the texture over it.
+struct Imported {
+    /// The dmabuf (device and inode, which the kernel never reuses while
+    /// it lives) and how it was described.
+    key: (u64, u64, u32, u32, u32, u32),
+    image: Ptr,
+    texture: glow::Texture,
+}
+
+/// How many buffers stay imported.
+const KEEP: usize = 4;
 
 // SAFETY: used only from the display thread, made current before each use.
 unsafe impl Send for Egl {}
@@ -216,7 +230,7 @@ impl Egl {
             make_current,
             gl,
             framebuffer,
-            image: None,
+            images: Vec::new(),
             node: render,
         })
     }
@@ -230,7 +244,13 @@ impl Egl {
     /// Shows `buffer` from now on, in place of the one before.
     pub fn import(&mut self, b: &Buffer) -> Result<(), String> {
         self.current();
-        self.release();
+        let st = device_and_inode(b.fd)?;
+        let key = (st.0, st.1, b.width, b.height, b.stride, b.fourcc);
+        if let Some(i) = self.images.iter().position(|m| m.key == key) {
+            let m = self.images.remove(i);
+            self.images.insert(0, m);
+            return self.attach();
+        }
         let attrs = [
             EGL_WIDTH,
             b.width as EglInt,
@@ -266,7 +286,7 @@ impl Egl {
             ));
         }
         // SAFETY: a texture of our own over the image, on our context.
-        unsafe {
+        let texture = unsafe {
             let gl = &self.gl;
             let tex = gl.create_texture()?;
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
@@ -281,18 +301,41 @@ impl Egl {
                 glow::NEAREST as i32,
             );
             (self.image_target)(glow::TEXTURE_2D, image);
+            tex
+        };
+        self.images.insert(
+            0,
+            Imported {
+                key,
+                image,
+                texture,
+            },
+        );
+        while self.images.len() > KEEP {
+            let old = self.images.pop().expect("more than KEEP");
+            self.free(old);
+        }
+        self.attach()
+    }
+
+    /// Points the framebuffer we read from at the buffer shown.
+    fn attach(&mut self) -> Result<(), String> {
+        let tex = self.images.first().map(|m| m.texture);
+        // SAFETY: our framebuffer and texture, on our context.
+        unsafe {
+            let gl = &self.gl;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
             gl.framebuffer_texture_2d(
                 glow::FRAMEBUFFER,
                 glow::COLOR_ATTACHMENT0,
                 glow::TEXTURE_2D,
-                Some(tex),
+                tex,
                 0,
             );
-            self.image = Some((image, tex));
             let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
             if status != glow::FRAMEBUFFER_COMPLETE {
-                self.release();
+                let m = self.images.remove(0);
+                self.free(m);
                 return Err(format!(
                     "{} can't read the GPU buffer back (framebuffer status {status:#x})",
                     self.node
@@ -305,7 +348,7 @@ impl Egl {
     /// Reads `w`x`h` pixels at (`x`, `y`) in the buffer's own rows (row 0
     /// first in memory) as RGBA.
     pub fn read(&mut self, x: i32, y: i32, w: i32, h: i32, rgba: &mut [u8]) -> Result<(), String> {
-        if self.image.is_none() {
+        if self.images.is_empty() {
             return Err("no GPU buffer to read".into());
         }
         self.current();
@@ -327,20 +370,33 @@ impl Egl {
         Ok(())
     }
 
-    fn release(&mut self) {
-        if let Some((image, tex)) = self.image.take() {
-            // SAFETY: ours, made in `import`.
-            unsafe {
-                self.gl.delete_texture(tex);
-                (self.destroy_image)(self.display, image);
-            }
+    fn free(&mut self, m: Imported) {
+        // SAFETY: ours, made in `import`.
+        unsafe {
+            self.gl.delete_texture(m.texture);
+            (self.destroy_image)(self.display, m.image);
         }
     }
+}
+
+/// The device and inode of `fd`.
+fn device_and_inode(fd: BorrowedFd) -> Result<(u64, u64), String> {
+    // SAFETY: fstat fills in a stat buffer for a descriptor we hold.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+        return Err(format!(
+            "the GPU buffer can't be looked at: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok((st.st_dev, st.st_ino))
 }
 
 impl Drop for Egl {
     fn drop(&mut self) {
         self.current();
-        self.release();
+        for m in std::mem::take(&mut self.images) {
+            self.free(m);
+        }
     }
 }

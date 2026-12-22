@@ -567,7 +567,7 @@ fn the_gl_probe_reports_the_scanout_and_its_buffer() {
     let text = report.join("\n");
     assert!(text.contains("GL_SCANOUT_UNIX: 20 bytes"), "{text}");
     assert!(text.contains("64x48, stride 256, format XR24"), "{text}");
-    assert!(text.contains("(y0 top)"), "{text}");
+    assert!(text.contains("flags 0x0"), "{text}");
     assert!(text.contains("memfd:vo-fake-dmabuf"), "{text}");
     assert!(text.contains("12288 bytes"), "{text}");
     assert!(text.contains("GL_DRAW messages: 1"), "{text}");

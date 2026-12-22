@@ -17,6 +17,7 @@ fn buffer(bytes: &[u8]) -> OwnedFd {
     fd
 }
 
+/// `y0_top` is SPICE's flag as QEMU sets it.
 fn layout(fourcc: &[u8; 4], y0_top: bool, stride: u32) -> Layout {
     let mut body = Vec::new();
     for v in [2, 2, stride, u32::from_le_bytes(*fourcc), u32::from(y0_top)] {
@@ -39,15 +40,18 @@ fn pixel(s: &Surface, x: u32, y: u32) -> [u8; 4] {
     s.pixel(x, y)
 }
 
+/// Will's guest came out upside down, flag set or not. spice-gtk (the
+/// reference viewer) puts the buffer's first row at the bottom when SPICE's
+/// Y0TOP flag is set, and at the top when it isn't; so do we.
 #[test]
-fn a_bottom_up_rgbx_buffer_with_padding_is_shown_upright_in_bgra() {
-    // XB24 is R, G, B, X in memory; flags 0 means the first row is the
-    // bottom one; the stride has 8 bytes of padding per row.
+fn a_buffer_flagged_y0top_is_shown_with_its_first_row_at_the_bottom() {
+    // XB24 is R, G, B, X in memory; the stride has 8 bytes of padding per
+    // row.
     let red = [255, 0, 0, 0];
     let green = [0, 255, 0, 0];
     let blue = [0, 0, 255, 0];
     let white = [255, 255, 255, 0];
-    let l = layout(b"XB24", false, 16);
+    let l = layout(b"XB24", true, 16);
     let mut gpu = Gpu::new(None);
     let gl = Scanout::new(l, buffer(&rows(16, [red, green, blue, white])), &mut gpu).unwrap();
     let mut s = Surface::new(2, 2);
@@ -62,7 +66,7 @@ fn a_bottom_up_rgbx_buffer_with_padding_is_shown_upright_in_bgra() {
 
 #[test]
 fn only_the_drawn_part_is_copied() {
-    let l = layout(b"XR24", true, 8);
+    let l = layout(b"XR24", false, 8);
     let mut gpu = Gpu::new(None);
     let gl = Scanout::new(l, buffer(&rows(8, [[9, 9, 9, 0]; 4])), &mut gpu).unwrap();
     let mut s = Surface::new(2, 2);
@@ -98,4 +102,19 @@ fn a_padded_buffer_is_not_read_from_memory() {
         e.contains("isn't laid out row by row (64 bytes for 2x2)"),
         "{e}"
     );
+}
+
+#[test]
+fn a_buffer_without_the_y0top_flag_is_shown_with_its_first_row_at_the_top() {
+    let (a, b, c, d) = ([1, 0, 0, 0], [2, 0, 0, 0], [3, 0, 0, 0], [4, 0, 0, 0]);
+    let l = layout(b"XR24", false, 8);
+    let mut gpu = Gpu::new(None);
+    let gl = Scanout::new(l, buffer(&rows(8, [a, b, c, d])), &mut gpu).unwrap();
+    let mut s = Surface::new(2, 2);
+    gl.copy_into(&mut s, Area::new(0, 0, 2, 2), &mut gpu)
+        .unwrap();
+    assert_eq!(pixel(&s, 0, 0), [1, 0, 0, 255]);
+    assert_eq!(pixel(&s, 1, 0), [2, 0, 0, 255]);
+    assert_eq!(pixel(&s, 0, 1), [3, 0, 0, 255]);
+    assert_eq!(pixel(&s, 1, 1), [4, 0, 0, 255]);
 }

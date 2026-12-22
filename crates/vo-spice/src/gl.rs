@@ -29,7 +29,12 @@ pub struct Layout {
     pub height: u32,
     pub stride: u32,
     pub fourcc: u32,
-    pub y0_top: bool,
+    /// The buffer's first row is the bottom of the picture. That is what
+    /// SPICE's Y0TOP flag means in practice: spice-gtk, the reference
+    /// viewer, draws a flagged buffer's first row at the bottom (GL's
+    /// origin) and flips an unflagged one, and reading it the other way
+    /// turned Will's guest upside down.
+    pub bottom_row_first: bool,
 }
 
 impl Layout {
@@ -46,7 +51,7 @@ impl Layout {
             height: u(4)?,
             stride: u(8)?,
             fourcc: u(12)?,
-            y0_top: u(16)? & Y0_TOP != 0,
+            bottom_row_first: u(16)? & Y0_TOP != 0,
         };
         let sane = (1..=16384).contains(&l.width)
             && (1..=16384).contains(&l.height)
@@ -201,20 +206,19 @@ impl Scanout {
         #[cfg(target_os = "linux")]
         {
             // Rows of the buffer, in memory order, that hold the area: the
-            // same rows on screen with y0 at the top, else counted up from
-            // the bottom.
-            let first = if l.y0_top {
-                a.y
-            } else {
+            // same rows on screen, or counted up from the bottom.
+            let first = if l.bottom_row_first {
                 l.height as i32 - a.y - a.h
+            } else {
+                a.y
             };
             let (x, w) = (a.x as usize, a.w as usize);
             let row = w * 4;
             let mut put = |i: usize, from: &[u8], swap: bool| {
-                let y = if l.y0_top {
-                    a.y as usize + i
-                } else {
+                let y = if l.bottom_row_first {
                     (a.y + a.h) as usize - 1 - i
+                } else {
+                    a.y as usize + i
                 };
                 let d = (y * l.width as usize + x) * 4;
                 let to = &mut surface.bgra[d..d + row];

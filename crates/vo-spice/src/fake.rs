@@ -536,8 +536,9 @@ fn send_gl_scanout(s: &Socket, w: u32, h: u32, tiled: bool) -> std::io::Result<(
     }
     std::io::Write::write_all(&mut std::fs::File::from(fd.try_clone()?), &pixels)?;
     let mut body = Vec::new();
-    // width, height, stride, DRM fourcc XR24, flags (Y0TOP).
-    for v in [w, h, w * 4, 0x3432_5258, 1] {
+    // width, height, stride, DRM fourcc XR24, flags: none, so the first
+    // row is the top one (as spice-gtk reads it).
+    for v in [w, h, w * 4, 0x3432_5258, 0] {
         body.extend_from_slice(&v.to_le_bytes());
     }
     // As spice-server does: the message, then the buffer on its own with

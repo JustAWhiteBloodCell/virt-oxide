@@ -57,6 +57,8 @@ pub struct Display {
     jpeg: Arc<dyn JpegDecoder>,
     /// SPICE OpenGL's buffer, while the guest draws with it.
     gl: Option<crate::gl::Scanout>,
+    /// The last scanout's size, format and orientation, as logged.
+    gl_shape: Option<(u32, u32, u32, bool)>,
     /// Reads GPU buffers back through the GPU that made them.
     gpu: crate::gl::Gpu,
     runtime: tokio::runtime::Runtime,
@@ -78,6 +80,7 @@ impl Display {
             streams: HashMap::new(),
             jpeg: Arc::new(JpegDecoderRsDecoder::new()),
             gl: None,
+            gl_shape: None,
             gpu: crate::gl::Gpu::new(None),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_time()
@@ -135,14 +138,29 @@ impl Display {
             return Ok(Change::None);
         };
         let fd = fd.ok_or_else(|| Error::OpenGl("SPICE passed no GPU buffer".into()))?;
-        log::info!(
-            "SPICE OpenGL scanout: {}x{}, stride {}, {}{}",
+        // A guest sends a new scanout for nearly every frame: say only
+        // when what it looks like changes.
+        let shape = (
             layout.width,
             layout.height,
-            layout.stride,
-            crate::gl_probe::fourcc(layout.fourcc),
-            if layout.y0_top { ", top row first" } else { "" }
+            layout.fourcc,
+            layout.bottom_row_first,
         );
+        if self.gl_shape != Some(shape) {
+            self.gl_shape = Some(shape);
+            log::info!(
+                "SPICE OpenGL scanout: {}x{}, stride {}, {}{}",
+                layout.width,
+                layout.height,
+                layout.stride,
+                crate::gl_probe::fourcc(layout.fourcc),
+                if layout.bottom_row_first {
+                    ", bottom row first"
+                } else {
+                    ""
+                }
+            );
+        }
         self.gl = Some(crate::gl::Scanout::new(layout, fd, &mut self.gpu).map_err(Error::OpenGl)?);
         let size = (layout.width, layout.height);
         if self.primary().map(|p| (p.width, p.height)) == Some(size) {
