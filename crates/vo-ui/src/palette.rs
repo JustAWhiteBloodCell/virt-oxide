@@ -163,7 +163,7 @@ impl Render for CommandPalette {
                             })
                             .child(item.detail.clone()),
                     )
-                    .when_some(item.shortcut, |d, keys| {
+                    .when_some(item.shortcut.clone(), |d, keys| {
                         d.child(
                             div()
                                 .px(px(6.))

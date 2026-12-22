@@ -48,6 +48,11 @@ Known traps, each covered by a test:
 - GPUI on Linux reports Shift+1 as the key `!` with no Shift (it keeps
   Shift only for letters). The console never takes a key press as a
   modifier release (`tests/console.rs`).
+- App shortcuts are bound only by `vo_ui::hotkeys::bind`, from the user's
+  Preferences > Hot Keys: rebinding replaces every `virt_oxide::` binding,
+  so one made elsewhere with `KeyBinding::new` is lost. A new shortcut is a
+  `vo_core::hotkeys::Hotkey` plus its action; menus, the palette and tooltips
+  read its label from there (`tests/preferences.rs`).
 - Controls drawn with `.invisible()` + `group_hover` have no bounds until
   the pointer is over their group; tests move the pointer there first.
 
@@ -165,6 +170,7 @@ each new one.
 | New UEFI VM got Ubuntu's AMD SEV firmware (a ROM), which AppArmor refused at power on | `uefi_asks_for_firmware_that_keeps_its_variables`, `the_firmware_preview_never_names_confidential_builds`, real stack `libvirt_gives_a_new_uefi_vm_ordinary_firmware` |
 | qcow2 offered on a ZFS zvol ("if it's a zvol you shouldn't let me choose qcow2") | `a_new_disk_on_zfs_or_lvm_is_a_raw_block_device`, `vo-model/tests/block_disks.rs`, `a_zfs_pool_offers_no_qcow2_and_gets_a_block_device`, `a_new_disk_on_zfs_is_raw_without_a_choice`, `a_disk_added_on_zfs_is_a_raw_block_device`, `pools_that_cant_make_disks_are_not_offered`, `a_clone_gets_its_own_copy_of_a_block_device` |
 | Wanted a tab right-click menu: close others / left / right, pop out | `right_clicking_a_tab_closes_the_other_tabs`, `right_clicking_a_tab_closes_the_tabs_to_its_left`, `right_clicking_a_tab_closes_the_tabs_to_its_right`, `right_clicking_a_tab_can_close_just_that_tab`, `the_tab_menu_greys_out_closing_tabs_that_are_not_there`, `home_has_no_tab_menu`, `right_clicking_a_tab_pops_it_out_and_brings_it_back`, `main_window_tab_menu` snapshot |
+| Wanted Preferences: light/dark (or the desktop's) and changeable hot keys, release keys included | `tests/preferences.rs` (`preferences_opens_from_the_edit_menu_and_ctrl_p`, `light_dark_or_the_desktops_look_is_chosen_and_remembered`, `a_shortcut_is_changed_by_pressing_the_new_keys`, `the_release_keys_are_picked_and_need_at_least_two`, `cancel_changes_nothing`), `the_release_keys_set_in_preferences_take_input_back`, `vo-core/tests/hotkeys.rs`, `preferences_workspace`, `preferences_hot_keys` and `preferences_input_light` snapshots, guide `preferences` |
 
 ## Checks
 

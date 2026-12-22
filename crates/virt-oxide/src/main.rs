@@ -217,14 +217,19 @@ fn main() {
             .add_fonts(vo_ui::assets::fonts())
             .expect("bundled fonts load");
         vo_ui::init_components(cx);
-        vo_ui::bind_keys(cx);
         let prefs = vo_core::prefs::Prefs::default_location();
         let look = prefs
             .as_ref()
             .and_then(|p| p.get("theme"))
-            .and_then(|t| vo_ui::theme::Appearance::from_name(&t))
+            .and_then(|t| vo_ui::theme::ThemeChoice::from_name(&t))
             .unwrap_or_default();
-        vo_ui::theme::set_appearance(look, cx);
+        vo_ui::theme::set_choice(look, cx);
+        // Preferences > Hot Keys, else VMware's.
+        let keys = prefs
+            .as_ref()
+            .map(vo_ui::preferences::saved_hotkeys)
+            .unwrap_or_default();
+        vo_ui::hotkeys::set(keys, cx);
         // Where the window was left last time, else centred.
         let saved = prefs
             .as_ref()
@@ -280,6 +285,11 @@ fn main() {
                         let bounds = view.read(cx).saved_window_bounds().unwrap_or(first);
                         cx.open_window(options(bounds), move |window, cx| {
                             view.update(cx, |w, cx| w.remember_window_bounds(window, cx));
+                            // "Use system setting" follows the desktop as it
+                            // switches between light and dark.
+                            window
+                                .observe_window_appearance(|_, cx| vo_ui::theme::refresh(cx))
+                                .detach();
                             let focus = view.read(cx).focus_handle();
                             window.focus(&focus, cx);
                             // With a tray, closing the window keeps the app

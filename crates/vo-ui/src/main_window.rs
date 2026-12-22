@@ -41,9 +41,11 @@ use crate::widgets::{button, caps_heading, dot, kv_row, mono};
 use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
 use crate::xml_history::{XmlHistoryDialog, XmlHistoryEvent};
 use crate::{
-    CloseTab, GrabConsole, NewVm, OpenPalette, OpenSettings, OpenSnapshots, OpenVm, Pause,
-    PowerOff, PowerOn, Quit, SendCtrlAltDel, ShutDown, ToggleFullScreen, ToggleLibrary,
+    CloseTab, GrabConsole, NewVm, OpenPalette, OpenPreferences, OpenSettings, OpenSnapshots,
+    OpenVm, Pause, PopOutVm, PowerOff, PowerOn, Quit, ResetVm, RestartGuest, SendCtrlAltDel,
+    ShutDown, ToggleFullScreen, ToggleLibrary, TypeText,
 };
+use vo_core::hotkeys::Hotkey;
 use vo_core::palette::{Command, PaletteAction};
 use vo_core::storage::BrowseKind;
 use vo_core::xml_history::XmlHistory;
@@ -191,6 +193,7 @@ pub struct MainWindow {
     settings: Option<(usize, Entity<SettingsDialog>, Subscription)>,
     connect: Option<(Entity<ConnectDialog>, Subscription)>,
     connections: Option<(Entity<ConnectionManager>, Subscription)>,
+    preferences: Option<(Entity<crate::preferences::Preferences>, Subscription)>,
     wizard: Option<(Entity<NewVmWizard>, Subscription)>,
     /// The open Virtual Network Editor and its host.
     networks: Option<(usize, Entity<NetworkEditor>, Subscription)>,
@@ -329,6 +332,7 @@ impl MainWindow {
             settings: None,
             connect: None,
             connections: None,
+            preferences: None,
             wizard: None,
             snapshots: None,
             xml_history: None,
@@ -483,7 +487,7 @@ impl MainWindow {
         let active = self
             .active
             .map(|i| (self.tabs[i].host, self.tabs[i].name.as_str()));
-        let items = vo_core::palette::items(&self.hosts, active);
+        let items = vo_core::palette::items_with(&self.hosts, active, &crate::hotkeys::current(cx));
         let palette = cx.new(|cx| CommandPalette::new(items, window, cx));
         palette.update(cx, |p, cx| p.focus(window, cx));
         let sub = cx.subscribe_in(
@@ -541,7 +545,10 @@ impl MainWindow {
     }
 
     pub fn toggle_system_keys(&mut self, cx: &mut Context<Self>) {
-        let on = !self.system_keys.get();
+        self.set_system_keys(!self.system_keys.get(), cx);
+    }
+
+    pub fn set_system_keys(&mut self, on: bool, cx: &mut Context<Self>) {
         self.system_keys.set(on);
         if let Some(p) = &self.prefs {
             p.set("system_keys", if on { "true" } else { "false" });
@@ -555,7 +562,11 @@ impl MainWindow {
     }
 
     pub fn toggle_toolbar_labels(&mut self, cx: &mut Context<Self>) {
-        self.toolbar_labels = !self.toolbar_labels;
+        self.set_toolbar_labels(!self.toolbar_labels, cx);
+    }
+
+    pub fn set_toolbar_labels(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.toolbar_labels = on;
         if let Some(p) = &self.prefs {
             p.set(
                 "toolbar_labels",
@@ -601,6 +612,15 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Uses the light, dark or desktop's look, remembered for next time.
+    pub fn set_theme(&mut self, choice: crate::theme::ThemeChoice, cx: &mut Context<Self>) {
+        crate::theme::set_choice(choice, cx);
+        if let Some(p) = &self.prefs {
+            p.set("theme", choice.name());
+        }
+        cx.notify();
+    }
+
     /// Light to dark or back, for every window, remembered for next time.
     pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         use crate::theme::Appearance;
@@ -608,10 +628,7 @@ impl MainWindow {
             Appearance::Dark => Appearance::Light,
             Appearance::Light => Appearance::Dark,
         };
-        crate::theme::set_appearance(next, cx);
-        if let Some(p) = &self.prefs {
-            p.set("theme", next.name());
-        }
+        self.set_theme(next.into(), cx);
         cx.notify();
     }
 
@@ -820,7 +837,12 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn menu_context(&self) -> vo_core::menu::MenuContext {
+    /// The menu bar's menus as they are now.
+    pub fn menus(&self, cx: &gpui::App) -> Vec<vo_core::menu::Menu> {
+        vo_core::menu::menus(&self.menu_context(cx))
+    }
+
+    fn menu_context(&self, cx: &gpui::App) -> vo_core::menu::MenuContext {
         vo_core::menu::MenuContext {
             vm_state: self.active_state(),
             tabs: self.tabs.iter().map(|t| t.name.clone()).collect(),
@@ -828,6 +850,7 @@ impl MainWindow {
             library_open: self.library_open,
             toolbar_labels: self.toolbar_labels,
             system_keys: self.system_keys(),
+            hotkeys: crate::hotkeys::current(cx),
             autostart: self.active_autostart(),
             tray: self.tray,
             serial: self.serial_available(),
@@ -886,6 +909,7 @@ impl MainWindow {
                 Command::ToggleLibrary => self.toggle_library(cx),
                 Command::ToggleToolbarLabels => self.toggle_toolbar_labels(cx),
                 Command::ToggleSystemKeys => self.toggle_system_keys(cx),
+                Command::Preferences => self.open_preferences(window, cx),
                 Command::Restart => self.send_to_active(HostCommand::Reboot),
                 Command::Reset => self.send_to_active(HostCommand::Reset),
                 Command::Rename => self.open_rename(window, cx),
@@ -1310,6 +1334,59 @@ impl MainWindow {
             },
         );
         self.connections = Some((dialog, sub));
+        cx.notify();
+    }
+
+    /// Edit > Preferences: appearance, input and hot keys. OK applies them
+    /// at once and keeps them for the next start.
+    pub fn open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::preferences::{PrefValues, Preferences, PreferencesEvent};
+        let values = PrefValues {
+            theme: crate::theme::choice(cx),
+            toolbar_labels: self.toolbar_labels,
+            system_keys: self.system_keys(),
+            hotkeys: crate::hotkeys::current(cx),
+        };
+        let dialog = cx.new(|cx| Preferences::new(values, cx));
+        let focus = gpui::Focusable::focus_handle(dialog.read(cx), cx);
+        window.focus(&focus, cx);
+        let sub = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, ev: &PreferencesEvent, window, cx| {
+                if let PreferencesEvent::Save(v) = ev {
+                    this.apply_preferences(v.clone(), cx);
+                }
+                this.preferences = None;
+                let focus = this.focus.clone();
+                window.focus(&focus, cx);
+                cx.notify();
+            },
+        );
+        self.preferences = Some((dialog, sub));
+        cx.notify();
+    }
+
+    pub fn preferences(&self) -> Option<Entity<crate::preferences::Preferences>> {
+        self.preferences.as_ref().map(|(d, _)| d.clone())
+    }
+
+    fn apply_preferences(&mut self, v: crate::preferences::PrefValues, cx: &mut Context<Self>) {
+        if v.theme != crate::theme::choice(cx) {
+            self.set_theme(v.theme, cx);
+        }
+        if v.toolbar_labels != self.toolbar_labels {
+            self.set_toolbar_labels(v.toolbar_labels, cx);
+        }
+        if v.system_keys != self.system_keys() {
+            self.set_system_keys(v.system_keys, cx);
+        }
+        if v.hotkeys != crate::hotkeys::current(cx) {
+            if let Some(p) = &self.prefs {
+                crate::preferences::save_hotkeys(p, &v.hotkeys);
+            }
+            crate::hotkeys::set(v.hotkeys, cx);
+        }
         cx.notify();
     }
 
@@ -3463,7 +3540,7 @@ impl MainWindow {
 
     fn menu_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let menus = vo_core::menu::menus(&self.menu_context());
+        let menus = vo_core::menu::menus(&self.menu_context(cx));
         div()
             .h(px(MENU_BAR_HEIGHT))
             .px(px(10.))
@@ -3790,7 +3867,7 @@ impl MainWindow {
         id: &'static str,
         icon: Icon,
         label: &'static str,
-        keys: Option<&'static str>,
+        keys: Option<Hotkey>,
         enabled: bool,
         color: Option<Hsla>,
         cx: &gpui::App,
@@ -3824,7 +3901,7 @@ impl MainWindow {
             "tool-power-on",
             Icon::Play,
             "Power on",
-            Some("Ctrl+B"),
+            Some(Hotkey::PowerOn),
             Power::On,
             Some(t.ok),
         );
@@ -3833,7 +3910,7 @@ impl MainWindow {
                 "tool-resume",
                 Icon::Play,
                 "Resume",
-                Some("Ctrl+Shift+P"),
+                Some(Hotkey::Pause),
                 Power::Resume,
                 None,
             )
@@ -3842,7 +3919,7 @@ impl MainWindow {
                 "tool-pause",
                 Icon::Pause,
                 "Pause",
-                Some("Ctrl+Shift+P"),
+                Some(Hotkey::Pause),
                 Power::Pause,
                 None,
             )
@@ -3851,7 +3928,7 @@ impl MainWindow {
             "tool-shut-down",
             Icon::Power,
             "Shut down",
-            Some("Ctrl+E"),
+            Some(Hotkey::ShutDown),
             Power::ShutDown,
             None,
         );
@@ -3859,7 +3936,7 @@ impl MainWindow {
             "tool-power-off",
             Icon::Unplug,
             "Power off",
-            Some("Ctrl+Alt+E"),
+            Some(Hotkey::PowerOff),
             Power::Off,
             None,
         );
@@ -3890,7 +3967,7 @@ impl MainWindow {
                 "tool-snapshot-manager",
                 Icon::History,
                 "Snapshot manager",
-                Some("Ctrl+M"),
+                Some(Hotkey::Snapshots),
                 has_vm,
                 None,
                 cx,
@@ -3939,7 +4016,7 @@ impl MainWindow {
                     "tool-ctrl-alt-del",
                     Icon::Keyboard,
                     "Send Ctrl+Alt+Del",
-                    Some("Ctrl+Alt+Ins"),
+                    Some(Hotkey::SendCtrlAltDel),
                     true,
                     None,
                     cx,
@@ -3949,7 +4026,7 @@ impl MainWindow {
                     "tool-fullscreen",
                     Icon::Maximize,
                     "Full screen",
-                    Some("Ctrl+Alt+Enter"),
+                    Some(Hotkey::FullScreen),
                     true,
                     None,
                     cx,
@@ -4990,10 +5067,16 @@ impl MainWindow {
     /// How to move input between the app and the active console.
     pub fn console_hint(&self, cx: &gpui::App) -> Option<String> {
         let console = self.active_console()?;
+        let keys = crate::hotkeys::current(cx);
         Some(if console.read(cx).grabbed() {
-            "Press Ctrl+Alt to release input".into()
+            format!("Press {} to release input", keys.release.label())
         } else {
-            "Click in the console or press Ctrl+G to send input to the VM".into()
+            match keys.label(vo_core::hotkeys::Hotkey::GrabInput) {
+                Some(grab) => {
+                    format!("Click in the console or press {grab} to send input to the VM")
+                }
+                None => "Click in the console to send input to the VM".into(),
+            }
         })
     }
 
@@ -5165,6 +5248,8 @@ impl MainWindow {
             (d.clone().into_any_element(), 720., 560.)
         } else if let Some((d, _)) = &self.connections {
             (d.clone().into_any_element(), 760., 480.)
+        } else if let Some((d, _)) = &self.preferences {
+            (d.clone().into_any_element(), 820., 620.)
         } else {
             return None;
         };
@@ -5297,6 +5382,19 @@ impl Render for MainWindow {
                 }
             }))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|this, _: &OpenPreferences, window, cx| {
+                this.open_preferences(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RestartGuest, window, cx| {
+                this.run_palette(PaletteAction::Run(Command::Restart), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ResetVm, window, cx| {
+                this.run_palette(PaletteAction::Run(Command::Reset), window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &TypeText, window, cx| this.open_type_text(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &PopOutVm, _, cx| this.toggle_pop_out(cx)))
             .on_action(cx.listener(|this, _: &ToggleLibrary, _, cx| this.toggle_library(cx)))
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
                 if this.resizing_library {
@@ -5368,7 +5466,7 @@ impl Render for MainWindow {
                 ))
             }))
             .children(self.context_menu.and_then(|at| {
-                let vm = vo_core::menu::menus(&self.menu_context())
+                let vm = vo_core::menu::menus(&self.menu_context(cx))
                     .into_iter()
                     .find(|m| m.title == "VM")?;
                 Some(gpui::deferred(
@@ -5457,11 +5555,12 @@ pub(crate) fn tool_button(
     id: &'static str,
     icon: Icon,
     label: &'static str,
-    keys: Option<&'static str>,
+    keys: Option<Hotkey>,
     enabled: bool,
     color: Option<Hsla>,
     cx: &gpui::App,
 ) -> gpui::Stateful<gpui::Div> {
+    let keys = keys.and_then(|h| crate::hotkeys::current(cx).label(h));
     let fg = match (enabled, color) {
         (false, _) => t.off,
         (true, Some(c)) => c,

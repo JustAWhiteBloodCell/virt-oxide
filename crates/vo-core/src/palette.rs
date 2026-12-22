@@ -8,6 +8,7 @@
 
 use vo_model::PowerState;
 
+use crate::hotkeys::Hotkeys;
 use crate::library::{HostNode, HostStatus};
 
 /// Something the palette can do.
@@ -40,6 +41,8 @@ pub enum Command {
     /// Sends the desktop's shortcuts (Super, Alt+Tab) to a grabbed console's
     /// guest, or leaves them with the host.
     ToggleSystemKeys,
+    /// Edit > Preferences: appearance, input and hot keys.
+    Preferences,
     Restart,
     Reset,
     Rename,
@@ -128,24 +131,34 @@ pub struct PaletteItem {
     pub label: String,
     /// The VM's host and state, or "Command".
     pub detail: String,
-    pub shortcut: Option<&'static str>,
+    /// Its shortcut as menus show it, from [`Hotkeys`].
+    pub shortcut: Option<String>,
     pub action: PaletteAction,
 }
 
 impl PaletteItem {
-    fn command(label: impl Into<String>, shortcut: Option<&'static str>, c: Command) -> Self {
+    fn command(label: impl Into<String>, c: Command) -> Self {
         Self {
             label: label.into(),
             detail: "Command".into(),
-            shortcut,
+            shortcut: None,
             action: PaletteAction::Run(c),
         }
     }
 }
 
 /// Everything the palette offers, in the order shown before anything is
-/// typed. `active` is the open VM, as (host, name).
+/// typed, with the default shortcuts. `active` is the open VM, as (host, name).
 pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteItem> {
+    items_with(hosts, active, &Hotkeys::default())
+}
+
+/// [`items`], showing the shortcuts set in Preferences.
+pub fn items_with(
+    hosts: &[HostNode],
+    active: Option<(usize, &str)>,
+    keys: &Hotkeys,
+) -> Vec<PaletteItem> {
     let mut out = Vec::new();
     let state = active.and_then(|(h, n)| {
         hosts
@@ -158,56 +171,34 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
     if let (Some((_, name)), Some(state)) = (active, state) {
         use PowerState::*;
         let on = matches!(state, Running | Paused);
-        let vm_commands: [(&str, Option<&'static str>, Command, bool); 13] = [
+        let vm_commands: [(&str, Command, bool); 13] = [
             (
                 "Power on",
-                Some("Ctrl+B"),
                 Command::PowerOn,
                 matches!(state, ShutOff | Crashed | Suspended),
             ),
-            ("Resume", None, Command::Resume, state == Paused),
-            ("Open console of", None, Command::OpenConsole, on),
-            (
-                "Pause",
-                Some("Ctrl+Shift+P"),
-                Command::Pause,
-                state == Running,
-            ),
-            (
-                "Shut down",
-                Some("Ctrl+E"),
-                Command::ShutDown,
-                state == Running,
-            ),
+            ("Resume", Command::Resume, state == Paused),
+            ("Open console of", Command::OpenConsole, on),
+            ("Pause", Command::Pause, state == Running),
+            ("Shut down", Command::ShutDown, state == Running),
             (
                 "Power off",
-                Some("Ctrl+Alt+E"),
                 Command::PowerOff,
                 matches!(state, Running | Paused | Crashed),
             ),
-            ("Type text into", None, Command::TypeText, state == Running),
-            ("Settings of", Some("Ctrl+D"), Command::Settings, true),
-            (
-                "Snapshot Manager of",
-                Some("Ctrl+M"),
-                Command::Snapshots,
-                true,
-            ),
-            ("Configuration history of", None, Command::XmlHistory, true),
-            ("Pop out", None, Command::PopOut, true),
-            (
-                "Save to a folder:",
-                None,
-                Command::SaveToFolder,
-                state == ShutOff,
-            ),
-            ("Export to OVF:", None, Command::ExportOvf, state == ShutOff),
+            ("Type text into", Command::TypeText, state == Running),
+            ("Settings of", Command::Settings, true),
+            ("Snapshot Manager of", Command::Snapshots, true),
+            ("Configuration history of", Command::XmlHistory, true),
+            ("Pop out", Command::PopOut, true),
+            ("Save to a folder:", Command::SaveToFolder, state == ShutOff),
+            ("Export to OVF:", Command::ExportOvf, state == ShutOff),
         ];
         out.extend(
             vm_commands
                 .into_iter()
-                .filter(|c| c.3)
-                .map(|(verb, keys, c, _)| PaletteItem::command(format!("{verb} {name}"), keys, c)),
+                .filter(|c| c.2)
+                .map(|(verb, c, _)| PaletteItem::command(format!("{verb} {name}"), c)),
         );
     }
     for (h, host) in hosts.iter().enumerate() {
@@ -225,23 +216,21 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
         }));
     }
     out.extend([
-        PaletteItem::command("New virtual machine…", Some("Ctrl+N"), Command::NewVm),
-        PaletteItem::command("Open a virtual machine…", Some("Ctrl+O"), Command::OpenVm),
-        PaletteItem::command("Connect to host…", None, Command::ConnectHost),
-        PaletteItem::command("Connection manager…", None, Command::ConnectionManager),
-        PaletteItem::command("Virtual Network Editor", None, Command::NetworkEditor),
-        PaletteItem::command("Virtual Storage Manager", None, Command::StorageManager),
-        PaletteItem::command(
-            "Set up 3D acceleration (Venus, virgl)…",
-            None,
-            Command::Setup3d,
-        ),
-        PaletteItem::command(
-            "Switch between light and dark theme",
-            None,
-            Command::ToggleTheme,
-        ),
+        PaletteItem::command("New virtual machine…", Command::NewVm),
+        PaletteItem::command("Open a virtual machine…", Command::OpenVm),
+        PaletteItem::command("Connect to host…", Command::ConnectHost),
+        PaletteItem::command("Connection manager…", Command::ConnectionManager),
+        PaletteItem::command("Virtual Network Editor", Command::NetworkEditor),
+        PaletteItem::command("Virtual Storage Manager", Command::StorageManager),
+        PaletteItem::command("Set up 3D acceleration (Venus, virgl)…", Command::Setup3d),
+        PaletteItem::command("Switch between light and dark theme", Command::ToggleTheme),
+        PaletteItem::command("Preferences…", Command::Preferences),
     ]);
+    for item in &mut out {
+        if let PaletteAction::Run(c) = &item.action {
+            item.shortcut = keys.label_for(c);
+        }
+    }
     out
 }
 

@@ -143,15 +143,79 @@ impl Appearance {
     }
 }
 
-struct ActiveAppearance(Appearance);
+/// What Preferences > Workspace > Appearance is set to: a look, or
+/// whatever the desktop uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeChoice {
+    /// Light or dark as the desktop is, and changing when it does.
+    System,
+    Light,
+    #[default]
+    Dark,
+}
 
-impl Global for ActiveAppearance {}
+impl ThemeChoice {
+    pub fn all() -> [Self; 3] {
+        [Self::System, Self::Light, Self::Dark]
+    }
 
-/// The app's appearance (dark unless set).
-pub fn appearance(cx: &App) -> Appearance {
-    cx.try_global::<ActiveAppearance>()
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "Use system setting",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+
+    /// As the settings file spells it (`theme = system|light|dark`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::all().into_iter().find(|c| c.name() == name)
+    }
+}
+
+impl From<Appearance> for ThemeChoice {
+    fn from(a: Appearance) -> Self {
+        match a {
+            Appearance::Dark => Self::Dark,
+            Appearance::Light => Self::Light,
+        }
+    }
+}
+
+struct ActiveChoice(ThemeChoice);
+
+impl Global for ActiveChoice {}
+
+/// The appearance setting (dark unless set).
+pub fn choice(cx: &App) -> ThemeChoice {
+    cx.try_global::<ActiveChoice>()
         .map(|a| a.0)
         .unwrap_or_default()
+}
+
+/// The desktop's light or dark setting.
+pub fn system_appearance(cx: &App) -> Appearance {
+    match cx.window_appearance() {
+        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => Appearance::Dark,
+        gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight => Appearance::Light,
+    }
+}
+
+/// The look in use: the one chosen, or the desktop's.
+pub fn appearance(cx: &App) -> Appearance {
+    match choice(cx) {
+        ThemeChoice::System => system_appearance(cx),
+        ThemeChoice::Light => Appearance::Light,
+        ThemeChoice::Dark => Appearance::Dark,
+    }
 }
 
 /// The colours every view draws with, read at each render.
@@ -161,8 +225,19 @@ pub fn active(cx: &App) -> Theme {
 
 /// Switches every window to `a`, text inputs included.
 pub fn set_appearance(a: Appearance, cx: &mut App) {
-    cx.set_global(ActiveAppearance(a));
-    let mode = match a {
+    set_choice(a.into(), cx);
+}
+
+/// Uses `c` from now on, in every window.
+pub fn set_choice(c: ThemeChoice, cx: &mut App) {
+    cx.set_global(ActiveChoice(c));
+    refresh(cx);
+}
+
+/// Redraws in the look now in use: after a change of setting, or of the
+/// desktop's look while following it.
+pub fn refresh(cx: &mut App) {
+    let mode = match appearance(cx) {
         Appearance::Dark => gpui_component::ThemeMode::Dark,
         Appearance::Light => gpui_component::ThemeMode::Light,
     };

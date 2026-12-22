@@ -8,6 +8,7 @@ pub mod gl_probe;
 pub mod gpu;
 pub mod host;
 pub mod host_3d;
+pub mod hotkeys;
 pub mod library;
 pub mod memory;
 pub mod menu;

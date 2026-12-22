@@ -22,6 +22,7 @@ fn ctx(state: Option<PowerState>) -> MenuContext {
         autostart: false,
         tray: false,
         system_keys: true,
+        hotkeys: Default::default(),
     }
 }
 
@@ -58,9 +59,9 @@ fn file_and_edit_hold_the_app_commands() {
             "Quit"
         ]
     );
-    assert_eq!(file.items[0].shortcut, Some("Ctrl+N"));
+    assert_eq!(file.items[0].shortcut.as_deref(), Some("Ctrl+N"));
     assert_eq!(file.items[0].command, Command::NewVm);
-    assert_eq!(file.items[1].shortcut, Some("Ctrl+O"));
+    assert_eq!(file.items[1].shortcut.as_deref(), Some("Ctrl+O"));
     assert_eq!(file.items[1].command, Command::OpenVm);
     let edit = menu(&all, "Edit");
     assert_eq!(
@@ -70,7 +71,8 @@ fn file_and_edit_hold_the_app_commands() {
             "Virtual Network Editor",
             "Virtual Storage Manager",
             "Set Up 3D Acceleration…",
-            "Send System Keys to the VM"
+            "Send System Keys to the VM",
+            "Preferences…"
         ]
     );
 }
@@ -189,6 +191,7 @@ fn tabs_lists_home_and_every_open_tab_with_the_current_one_checked() {
         autostart: false,
         tray: false,
         system_keys: true,
+        hotkeys: Default::default(),
     };
     let all = menus(&c);
     let tabs = menu(&all, "Tabs");

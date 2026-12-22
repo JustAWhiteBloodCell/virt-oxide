@@ -19,6 +19,7 @@ The numbers in the screenshots match the numbered lists under them.
 - [Virtual Network Editor](#virtual-network-editor)
 - [Virtual Storage Manager](#virtual-storage-manager)
 - [Command palette and theme](#command-palette-and-theme)
+- [Preferences](#preferences)
 - [bhyve hosts (FreeBSD)](#bhyve-hosts-freebsd)
 - [Files virt-oxide keeps](#files-virt-oxide-keeps)
 - [The screenshots](#the-screenshots)
@@ -501,6 +502,24 @@ state allows), Settings, Snapshot Manager and Configuration history.
 
 It also switches between the dark and **light theme**.
 
+## Preferences
+
+![Preferences on its Hot Keys page, numbered 1 to 4](images/preferences.png)
+
+1. **Pages**: Workspace (light, dark, or your desktop's setting; toolbar
+   labels), Input (whether Super and Alt+Tab go to the VM while it has input)
+   and Hot Keys.
+2. **Release input**: tick the keys that, held together, take the keyboard
+   and mouse back from a VM. Ctrl+Alt unless you change it; at least two.
+3. **Change** a shortcut, then press the new keys. Esc stops without
+   changing it, Clear leaves the action without one. Giving an action a
+   shortcut another had takes it from the other, and says so.
+4. **OK** applies everything at once and keeps it for the next start; Cancel
+   changes nothing.
+
+Edit > Preferences (Ctrl+P) opens it, as in VMware Workstation. Restore
+Defaults puts VMware's shortcuts back.
+
 ## bhyve hosts (FreeBSD)
 
 Pick **bhyve** in Connect to a Host for `bhyve:///system` or
@@ -561,7 +580,7 @@ All of these are plain text or plain files you can edit or delete.
 | Path | What's in it |
 | --- | --- |
 | `~/.config/virt-oxide/hosts` | Saved hosts, one libvirt URI per line. |
-| `~/.config/virt-oxide/settings` | Preferences, such as `theme = light` and `xml-history = off`. |
+| `~/.config/virt-oxide/settings` | Preferences, such as `theme = system`, `hotkeys = new-vm=ctrl-shift-n`, `release_keys = ctrl-alt` and `xml-history = off`. |
 | `~/.local/share/virt-oxide/xml-history/` | Configuration history: 100 versions per VM, found by UUID so renames keep their history. |
 
 ## The screenshots

@@ -22,6 +22,7 @@ use vo_snap::{Marker, Side, SnapContext, mark};
 use vo_ui::connections::{ConnRow, ConnectionManager};
 use vo_ui::main_window::MainWindow;
 use vo_ui::networks::NetworkEditor;
+use vo_ui::preferences::{PrefValues, Preferences, PrefsPage};
 use vo_ui::settings::{SettingsDialog, SettingsPage};
 use vo_ui::snapshots::SnapshotManager;
 use vo_ui::storage::StorageManager;
@@ -147,6 +148,25 @@ fn guide_connection_manager() {
             mark("conn-connect-1").on(Side::Corner),
             mark("conn-auto-2"),
             mark("conn-add"),
+        ],
+    );
+}
+
+#[test]
+fn guide_preferences() {
+    guide_image(
+        "preferences",
+        (820., 620.),
+        |_, cx| {
+            let mut p = Preferences::new(PrefValues::default(), cx);
+            p.show(PrefsPage::HotKeys, cx);
+            p
+        },
+        &[
+            mark("prefs-page-workspace"),
+            mark("prefs-release-ctrl"),
+            mark("prefs-change-grab-input").on(Side::Corner),
+            mark("prefs-ok").on(Side::Corner),
         ],
     );
 }

@@ -1,0 +1,352 @@
+//! Edit > Preferences (Ctrl+P), VMware's layout: Workspace (light, dark or
+//! the desktop's look), Input (system keys) and Hot Keys (every shortcut,
+//! and the keys that release a grabbed console). OK applies and saves;
+//! Cancel changes nothing.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use vo_core::host::HostCommand;
+use vo_core::hotkeys::Hotkey;
+use vo_core::prefs::Prefs;
+use vo_snap::{SnapContext, assert_snapshot};
+use vo_ui::fixtures;
+use vo_ui::main_window::{HostLink, MainWindow};
+use vo_ui::preferences::{PrefValues, Preferences, PrefsPage};
+use vo_ui::theme::{Appearance, ThemeChoice, UI_FONT};
+
+#[derive(Clone, Default)]
+struct Recorder(Rc<RefCell<Vec<HostCommand>>>);
+
+impl HostLink for Recorder {
+    fn send(&self, cmd: HostCommand) {
+        self.0.borrow_mut().push(cmd);
+    }
+}
+
+struct Fixture<'a> {
+    view: Entity<MainWindow>,
+    cx: &'a mut VisualTestContext,
+    sent: Recorder,
+    prefs: Prefs,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Fixture<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn window<'a>(cx: &'a mut TestAppContext, tag: &str) -> Fixture<'a> {
+    cx.update(vo_ui::init_components);
+    cx.update(vo_ui::bind_keys);
+    let dir = std::env::temp_dir().join(format!("vo-prefs-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let prefs = Prefs::at(dir.join("settings"));
+    let sent = Recorder::default();
+    let link = sent.clone();
+    let p = prefs.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(0, Rc::new(link));
+        w.set_prefs(p);
+        w
+    });
+    cx.update(|window, cx| {
+        let focus = view.read(cx).focus_handle();
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    Fixture {
+        view,
+        cx,
+        sent,
+        prefs,
+        dir,
+    }
+}
+
+fn click(cx: &mut VisualTestContext, id: &str) {
+    cx.run_until_parked();
+    let b = cx
+        .debug_bounds(Box::leak(id.to_owned().into_boxed_str()))
+        .unwrap_or_else(|| panic!("{id} is drawn"));
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn is_open(f: &mut Fixture) -> bool {
+    f.view.read_with(f.cx, |w, _| w.preferences().is_some())
+}
+
+fn open(f: &mut Fixture) {
+    click(f.cx, "menu-edit");
+    click(f.cx, "menu-item-preferences");
+    assert!(is_open(f), "Edit > Preferences opens it");
+}
+
+#[gpui::test]
+fn preferences_opens_from_the_edit_menu_and_ctrl_p(cx: &mut TestAppContext) {
+    let mut f = window(cx, "open");
+    open(&mut f);
+    // Cancel closes it; so does Esc.
+    click(f.cx, "prefs-cancel");
+    assert!(!is_open(&mut f));
+    f.cx.simulate_keystrokes("ctrl-p");
+    assert!(is_open(&mut f), "Ctrl+P, as in VMware");
+    f.cx.simulate_keystrokes("escape");
+    assert!(!is_open(&mut f));
+}
+
+#[gpui::test]
+fn light_dark_or_the_desktops_look_is_chosen_and_remembered(cx: &mut TestAppContext) {
+    let mut f = window(cx, "theme");
+    assert_eq!(
+        f.cx.update(|_, cx| vo_ui::theme::appearance(cx)),
+        Appearance::Dark
+    );
+    open(&mut f);
+    click(f.cx, "prefs-theme-light");
+    assert_eq!(
+        f.cx.update(|_, cx| vo_ui::theme::appearance(cx)),
+        Appearance::Dark,
+        "nothing changes until OK"
+    );
+    click(f.cx, "prefs-ok");
+    assert!(!is_open(&mut f));
+    assert_eq!(
+        f.cx.update(|_, cx| vo_ui::theme::appearance(cx)),
+        Appearance::Light
+    );
+    assert_eq!(f.prefs.get("theme").as_deref(), Some("light"));
+
+    // Following the desktop takes its look (the test platform's is light).
+    open(&mut f);
+    click(f.cx, "prefs-theme-system");
+    click(f.cx, "prefs-ok");
+    assert_eq!(
+        f.cx.update(|_, cx| vo_ui::theme::choice(cx)),
+        ThemeChoice::System
+    );
+    assert_eq!(
+        f.cx.update(|_, cx| vo_ui::theme::appearance(cx)),
+        f.cx.update(|_, cx| vo_ui::theme::system_appearance(cx))
+    );
+    assert_eq!(f.prefs.get("theme").as_deref(), Some("system"));
+
+    // View > Switch Light/Dark Theme still flips it, leaving the desktop's.
+    click(f.cx, "menu-view");
+    click(f.cx, "menu-item-switch-light-dark-theme");
+    assert_eq!(
+        f.cx.update(|_, cx| vo_ui::theme::choice(cx)),
+        ThemeChoice::Dark
+    );
+    assert_eq!(f.prefs.get("theme").as_deref(), Some("dark"));
+}
+
+#[gpui::test]
+fn cancel_changes_nothing(cx: &mut TestAppContext) {
+    let mut f = window(cx, "cancel");
+    open(&mut f);
+    click(f.cx, "prefs-theme-light");
+    click(f.cx, "prefs-toolbar-labels");
+    click(f.cx, "prefs-page-hot-keys");
+    click(f.cx, "prefs-clear-power-on");
+    click(f.cx, "prefs-cancel");
+    assert_eq!(
+        f.cx.update(|_, cx| vo_ui::theme::appearance(cx)),
+        Appearance::Dark
+    );
+    assert!(!f.view.read_with(f.cx, |w, _| w.toolbar_labels()));
+    assert!(
+        f.cx.update(|_, cx| vo_ui::hotkeys::current(cx))
+            .is_default()
+    );
+    assert_eq!(f.prefs.get("theme"), None);
+}
+
+#[gpui::test]
+fn toolbar_labels_and_system_keys_are_set_in_preferences(cx: &mut TestAppContext) {
+    let mut f = window(cx, "workspace");
+    open(&mut f);
+    click(f.cx, "prefs-toolbar-labels");
+    click(f.cx, "prefs-page-input");
+    // Edit > Send System Keys to the VM, here too.
+    click(f.cx, "prefs-system-keys");
+    click(f.cx, "prefs-ok");
+    assert!(f.view.read_with(f.cx, |w, _| w.toolbar_labels()));
+    assert!(!f.view.read_with(f.cx, |w, _| w.system_keys()));
+    assert_eq!(f.prefs.get("toolbar_labels").as_deref(), Some("true"));
+    assert_eq!(f.prefs.get("system_keys").as_deref(), Some("false"));
+}
+
+#[gpui::test]
+fn a_shortcut_is_changed_by_pressing_the_new_keys(cx: &mut TestAppContext) {
+    let mut f = window(cx, "record");
+    f.view
+        .update(f.cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    f.cx.run_until_parked();
+    f.sent.0.borrow_mut().clear();
+    open(&mut f);
+    click(f.cx, "prefs-page-hot-keys");
+    click(f.cx, "prefs-change-power-on");
+    let dialog = f.view.read_with(f.cx, |w, _| w.preferences()).unwrap();
+    assert_eq!(
+        dialog.read_with(f.cx, |d, _| d.recording()),
+        Some(Hotkey::PowerOn)
+    );
+    // Ctrl+N is New Virtual Machine's: recording it doesn't open the
+    // wizard, and New Virtual Machine gives it up.
+    f.cx.simulate_keystrokes("ctrl-n");
+    assert!(
+        f.view.read_with(f.cx, |w, _| w.new_vm_wizard().is_none()),
+        "the shortcut was recorded, not run"
+    );
+    assert_eq!(dialog.read_with(f.cx, |d, _| d.recording()), None);
+    let note = dialog.read_with(f.cx, |d, _| d.note().map(str::to_owned));
+    assert!(
+        note.as_deref()
+            .is_some_and(|n| n.contains("New virtual machine")),
+        "{note:?}"
+    );
+    // A letter alone isn't taken.
+    click(f.cx, "prefs-change-pause");
+    f.cx.simulate_keystrokes("p");
+    assert_eq!(
+        dialog.read_with(f.cx, |d, _| d.recording()),
+        Some(Hotkey::Pause),
+        "still waiting for a real shortcut"
+    );
+    f.cx.simulate_keystrokes("escape");
+    assert_eq!(dialog.read_with(f.cx, |d, _| d.recording()), None);
+    assert!(is_open(&mut f), "Esc while recording stops recording only");
+    click(f.cx, "prefs-ok");
+
+    // Saved for the next start.
+    let saved = vo_ui::preferences::saved_hotkeys(&f.prefs);
+    assert_eq!(saved.label(Hotkey::PowerOn).as_deref(), Some("Ctrl+N"));
+    assert_eq!(saved.label(Hotkey::NewVm), None);
+    assert_eq!(f.cx.update(|_, cx| vo_ui::hotkeys::current(cx)), saved);
+
+    // The menus show it, and the keys do it.
+    let menus = f.view.read_with(f.cx, |w, cx| w.menus(cx));
+    let label = |l: &str| {
+        menus
+            .iter()
+            .flat_map(|m| m.items.iter())
+            .find(|i| i.label == l)
+            .unwrap()
+            .shortcut
+            .clone()
+    };
+    assert_eq!(label("Power On").as_deref(), Some("Ctrl+N"));
+    assert_eq!(label("New Virtual Machine…"), None);
+    f.cx.simulate_keystrokes("ctrl-n");
+    assert_eq!(
+        *f.sent.0.borrow(),
+        vec![HostCommand::Start("arch-gpu".into())],
+        "Ctrl+N powers on now"
+    );
+    f.cx.simulate_keystrokes("ctrl-b");
+    assert_eq!(f.sent.0.borrow().len(), 1, "Ctrl+B no longer does");
+    assert!(f.view.read_with(f.cx, |w, _| w.new_vm_wizard().is_none()));
+}
+
+#[gpui::test]
+fn menus_show_the_shortcuts_set_in_preferences(cx: &mut TestAppContext) {
+    let f = window(cx, "menus");
+    let mut keys = vo_core::hotkeys::Hotkeys::default();
+    keys.set(Hotkey::NewVm, Some("ctrl-shift-n"));
+    f.cx.update(|_, cx| vo_ui::hotkeys::set(keys, cx));
+    click(f.cx, "menu-file");
+    assert!(f.cx.debug_bounds("menu-item-new-virtual-machine").is_some());
+    let menus = f.view.read_with(f.cx, |w, cx| w.menus(cx));
+    let new_vm = menus
+        .iter()
+        .flat_map(|m| m.items.iter())
+        .find(|i| i.label == "New Virtual Machine…")
+        .unwrap();
+    assert_eq!(new_vm.shortcut.as_deref(), Some("Ctrl+Shift+N"));
+}
+
+#[gpui::test]
+fn the_release_keys_are_picked_and_need_at_least_two(cx: &mut TestAppContext) {
+    let mut f = window(cx, "release");
+    open(&mut f);
+    click(f.cx, "prefs-page-hot-keys");
+    click(f.cx, "prefs-release-shift");
+    // Ctrl+Alt+Shift; taking Ctrl and Alt off leaves Shift alone, which
+    // would release at every capital letter: refused.
+    click(f.cx, "prefs-release-ctrl");
+    click(f.cx, "prefs-release-alt");
+    let dialog = f.view.read_with(f.cx, |w, _| w.preferences()).unwrap();
+    let r = dialog.read_with(f.cx, |d, _| d.values().hotkeys.release);
+    assert_eq!(r.label(), "Alt+Shift");
+    assert!(dialog.read_with(f.cx, |d, _| d.note().is_some()));
+    click(f.cx, "prefs-ok");
+    assert_eq!(f.prefs.get("release_keys").as_deref(), Some("alt-shift"));
+    assert_eq!(
+        f.cx.update(|_, cx| vo_ui::hotkeys::current(cx))
+            .release
+            .label(),
+        "Alt+Shift"
+    );
+}
+
+#[gpui::test]
+fn restore_defaults_brings_back_vmwares_keys(cx: &mut TestAppContext) {
+    let mut f = window(cx, "restore");
+    let mut keys = vo_core::hotkeys::Hotkeys::default();
+    keys.set(Hotkey::Quit, None);
+    keys.release.shift = true;
+    f.cx.update(|_, cx| vo_ui::hotkeys::set(keys, cx));
+    open(&mut f);
+    click(f.cx, "prefs-page-hot-keys");
+    click(f.cx, "prefs-restore-defaults");
+    click(f.cx, "prefs-ok");
+    assert!(
+        f.cx.update(|_, cx| vo_ui::hotkeys::current(cx))
+            .is_default()
+    );
+    assert_eq!(f.prefs.get("hotkeys").as_deref(), Some(""));
+    assert_eq!(f.prefs.get("release_keys").as_deref(), Some("ctrl-alt"));
+}
+
+fn snap(page: PrefsPage, appearance: Appearance) -> image::RgbaImage {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    s.update(vo_ui::init_components);
+    s.update(|cx| vo_ui::theme::set_appearance(appearance, cx));
+    s.render_view(size(px(820.), px(620.)), move |_, cx| {
+        let mut values = PrefValues::default();
+        values.hotkeys.set(Hotkey::Reset, Some("ctrl-alt-r"));
+        let mut p = Preferences::new(values, cx);
+        p.show(page, cx);
+        p
+    })
+}
+
+#[test]
+fn preferences_workspace() {
+    assert_snapshot!(
+        "preferences_workspace",
+        snap(PrefsPage::Workspace, Appearance::Dark)
+    );
+}
+
+#[test]
+fn preferences_hot_keys() {
+    assert_snapshot!(
+        "preferences_hot_keys",
+        snap(PrefsPage::HotKeys, Appearance::Dark)
+    );
+}
+
+#[test]
+fn preferences_input_light() {
+    assert_snapshot!(
+        "preferences_input_light",
+        snap(PrefsPage::Input, Appearance::Light)
+    );
+}

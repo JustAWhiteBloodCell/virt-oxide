@@ -2,7 +2,8 @@
 //! with keyboard and mouse going to the guest while it has the grab.
 //!
 //! Grabbing works like VMware Workstation: click in the console or press
-//! Ctrl+G to send input to the VM, press Ctrl+Alt to get it back. Pointing
+//! Ctrl+G to send input to the VM, hold Ctrl+Alt to get it back (both can be
+//! changed in Preferences > Hot Keys). Pointing
 //! at the console sends it nothing. An absolute pointer (a USB tablet, VNC)
 //! is never held: it moves the guest's while over the console, and leaving
 //! the console lets go. A relative one is locked in the console while
@@ -441,9 +442,11 @@ impl ConsoleView {
             return;
         }
         let m = ev.modifiers;
-        if m.control && m.alt {
-            // Ctrl+Alt is VMware's release combination. The guest may have
-            // seen one of the two go down; release() lets it go again.
+        let release = crate::hotkeys::current(cx).release;
+        if release.held(m.control, m.alt, m.shift, m.platform) {
+            // Ctrl+Alt (VMware's, unless changed in Preferences > Hot
+            // Keys). The guest may have seen some go down; release() lets
+            // them go again.
             self.release(cx);
             return;
         }

@@ -4,6 +4,7 @@
 
 use vo_model::PowerState;
 
+use crate::hotkeys::Hotkeys;
 use crate::palette::{Command, SendKey};
 
 /// What the menus depend on.
@@ -32,6 +33,8 @@ pub struct MenuContext {
     /// While the console has the grab, the desktop's shortcuts (Super,
     /// Alt+Tab) go to the guest, not the host.
     pub system_keys: bool,
+    /// The shortcuts set in Preferences > Hot Keys.
+    pub hotkeys: Hotkeys,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +46,8 @@ pub struct Menu {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
     pub label: String,
-    pub shortcut: Option<&'static str>,
+    /// As the menu shows it, from the context's [`Hotkeys`].
+    pub shortcut: Option<String>,
     pub command: Command,
     pub enabled: bool,
     /// Shows a tick (the current tab).
@@ -55,10 +59,10 @@ pub struct MenuItem {
 }
 
 impl MenuItem {
-    fn new(label: impl Into<String>, shortcut: Option<&'static str>, command: Command) -> Self {
+    fn new(label: impl Into<String>, command: Command) -> Self {
         Self {
             label: label.into(),
-            shortcut,
+            shortcut: None,
             command,
             enabled: true,
             checked: false,
@@ -79,6 +83,19 @@ impl MenuItem {
 }
 
 pub fn menus(c: &MenuContext) -> Vec<Menu> {
+    let mut menus = menus_without_keys(c);
+    for m in &mut menus {
+        for item in &mut m.items {
+            // A submenu's parent runs nothing, so it has no shortcut.
+            if item.submenu.is_empty() {
+                item.shortcut = c.hotkeys.label_for(&item.command);
+            }
+        }
+    }
+    menus
+}
+
+fn menus_without_keys(c: &MenuContext) -> Vec<Menu> {
     use PowerState::*;
     let state = c.vm_state;
     let is = |f: fn(PowerState) -> bool| state.is_some_and(f);
@@ -89,147 +106,133 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
         Menu {
             title: "File",
             items: vec![
-                MenuItem::new("New Virtual Machine…", Some("Ctrl+N"), Command::NewVm),
-                MenuItem::new("Open…", Some("Ctrl+O"), Command::OpenVm),
-                MenuItem::new("Connect to Host…", None, Command::ConnectHost),
-                MenuItem::new("Connection Manager…", None, Command::ConnectionManager),
-                MenuItem::new("Export to OVF…", None, Command::ExportOvf)
+                MenuItem::new("New Virtual Machine…", Command::NewVm),
+                MenuItem::new("Open…", Command::OpenVm),
+                MenuItem::new("Connect to Host…", Command::ConnectHost),
+                MenuItem::new("Connection Manager…", Command::ConnectionManager),
+                MenuItem::new("Export to OVF…", Command::ExportOvf)
                     .when(is(|s| s == ShutOff))
                     .after_separator(),
-                MenuItem::new("Close Tab", Some("Ctrl+W"), Command::CloseTab)
+                MenuItem::new("Close Tab", Command::CloseTab)
                     .when(tab_open)
                     .after_separator(),
-                MenuItem::new("Minimize to Tray", None, Command::HideToTray).when(c.tray),
-                MenuItem::new("Quit", Some("Ctrl+Q"), Command::Quit),
+                MenuItem::new("Minimize to Tray", Command::HideToTray).when(c.tray),
+                MenuItem::new("Quit", Command::Quit),
             ],
         },
         Menu {
             title: "Edit",
             items: vec![
-                MenuItem::new("Command Palette…", Some("Ctrl+K"), Command::OpenPalette),
-                MenuItem::new("Virtual Network Editor", None, Command::NetworkEditor)
-                    .after_separator(),
-                MenuItem::new("Virtual Storage Manager", None, Command::StorageManager),
-                MenuItem::new("Set Up 3D Acceleration…", None, Command::Setup3d),
+                MenuItem::new("Command Palette…", Command::OpenPalette),
+                MenuItem::new("Virtual Network Editor", Command::NetworkEditor).after_separator(),
+                MenuItem::new("Virtual Storage Manager", Command::StorageManager),
+                MenuItem::new("Set Up 3D Acceleration…", Command::Setup3d),
                 {
-                    let mut keys = MenuItem::new(
-                        "Send System Keys to the VM",
-                        None,
-                        Command::ToggleSystemKeys,
-                    )
-                    .after_separator();
+                    let mut keys =
+                        MenuItem::new("Send System Keys to the VM", Command::ToggleSystemKeys)
+                            .after_separator();
                     keys.checked = c.system_keys;
                     keys
                 },
+                MenuItem::new("Preferences…", Command::Preferences).after_separator(),
             ],
         },
         Menu {
             title: "View",
             items: vec![
                 {
-                    let mut lib = MenuItem::new("Library", Some("F9"), Command::ToggleLibrary);
+                    let mut lib = MenuItem::new("Library", Command::ToggleLibrary);
                     lib.checked = c.library_open;
                     lib
                 },
                 {
                     let mut labels =
-                        MenuItem::new("Show Toolbar Labels", None, Command::ToggleToolbarLabels);
+                        MenuItem::new("Show Toolbar Labels", Command::ToggleToolbarLabels);
                     labels.checked = c.toolbar_labels;
                     labels
                 },
-                MenuItem::new("Console", None, Command::OpenConsole)
+                MenuItem::new("Console", Command::OpenConsole)
                     .when(on)
                     .after_separator(),
-                MenuItem::new("Summary", None, Command::ShowSummary).when(on),
-                MenuItem::new("Full Screen", Some("Ctrl+Alt+Enter"), Command::FullScreen).when(on),
+                MenuItem::new("Summary", Command::ShowSummary).when(on),
+                MenuItem::new("Full Screen", Command::FullScreen).when(on),
                 MenuItem::new(
                     if c.popped_out {
                         "Bring Back to Tab"
                     } else {
                         "Open in New Window"
                     },
-                    None,
                     Command::PopOut,
                 )
                 .when(tab_open),
-                MenuItem::new("Switch Light/Dark Theme", None, Command::ToggleTheme)
-                    .after_separator(),
+                MenuItem::new("Switch Light/Dark Theme", Command::ToggleTheme).after_separator(),
             ],
         },
         Menu {
             title: "VM",
             items: vec![
-                MenuItem::new("Power On", Some("Ctrl+B"), Command::PowerOn)
+                MenuItem::new("Power On", Command::PowerOn)
                     .when(is(|s| matches!(s, ShutOff | Crashed | Suspended))),
-                MenuItem::new("Resume", Some("Ctrl+Shift+P"), Command::Resume)
-                    .when(is(|s| s == Paused)),
-                MenuItem::new("Pause", Some("Ctrl+Shift+P"), Command::Pause)
-                    .when(is(|s| s == Running)),
-                MenuItem::new("Shut Down", Some("Ctrl+E"), Command::ShutDown)
-                    .when(is(|s| s == Running)),
-                MenuItem::new("Power Off", Some("Ctrl+Alt+E"), Command::PowerOff)
+                MenuItem::new("Resume", Command::Resume).when(is(|s| s == Paused)),
+                MenuItem::new("Pause", Command::Pause).when(is(|s| s == Running)),
+                MenuItem::new("Shut Down", Command::ShutDown).when(is(|s| s == Running)),
+                MenuItem::new("Power Off", Command::PowerOff)
                     .when(is(|s| matches!(s, Running | Paused | Crashed))),
-                MenuItem::new("Restart Guest", None, Command::Restart).when(is(|s| s == Running)),
-                MenuItem::new("Reset", None, Command::Reset).when(is(|s| s == Running)),
-                MenuItem::new(
-                    "Send Ctrl+Alt+Del",
-                    Some("Ctrl+Alt+Ins"),
-                    Command::SendCtrlAltDel,
-                )
-                .when(is(|s| s == Running))
-                .after_separator(),
+                MenuItem::new("Restart Guest", Command::Restart).when(is(|s| s == Running)),
+                MenuItem::new("Reset", Command::Reset).when(is(|s| s == Running)),
+                MenuItem::new("Send Ctrl+Alt+Del", Command::SendCtrlAltDel)
+                    .when(is(|s| s == Running))
+                    .after_separator(),
                 {
                     let running = is(|s| s == Running);
-                    let mut send =
-                        MenuItem::new("Send Key", None, Command::SendCtrlAltDel).when(running);
+                    let mut send = MenuItem::new("Send Key", Command::SendCtrlAltDel).when(running);
                     send.submenu = SendKey::all()
                         .into_iter()
-                        .map(|k| MenuItem::new(k.label(), None, Command::SendKey(k)))
+                        .map(|k| MenuItem::new(k.label(), Command::SendKey(k)))
                         .collect();
                     send
                 },
-                MenuItem::new("Type Text…", None, Command::TypeText).when(is(|s| s == Running)),
+                MenuItem::new("Type Text…", Command::TypeText).when(is(|s| s == Running)),
                 // A debugging tool, so it lives here rather than the toolbar.
                 {
-                    let mut serial = MenuItem::new("Serial Console", None, Command::SerialConsole)
+                    let mut serial = MenuItem::new("Serial Console", Command::SerialConsole)
                         .when(on && c.serial);
                     serial.checked = c.serial_shown;
                     serial
                 },
-                MenuItem::new("Settings…", Some("Ctrl+D"), Command::Settings)
+                MenuItem::new("Settings…", Command::Settings)
                     .when(vm)
                     .after_separator(),
                 {
                     let mut auto =
-                        MenuItem::new("Start with Host", None, Command::ToggleAutostart).when(vm);
+                        MenuItem::new("Start with Host", Command::ToggleAutostart).when(vm);
                     auto.checked = c.autostart;
                     auto
                 },
-                MenuItem::new("Snapshot Manager…", Some("Ctrl+M"), Command::Snapshots).when(vm),
-                MenuItem::new("Configuration History…", None, Command::XmlHistory).when(vm),
-                MenuItem::new("Rename…", None, Command::Rename)
+                MenuItem::new("Snapshot Manager…", Command::Snapshots).when(vm),
+                MenuItem::new("Configuration History…", Command::XmlHistory).when(vm),
+                MenuItem::new("Rename…", Command::Rename)
                     .when(is(|s| s == ShutOff))
                     .after_separator(),
-                MenuItem::new("Clone…", None, Command::Clone).when(is(|s| s == ShutOff)),
-                MenuItem::new("Save to Folder…", None, Command::SaveToFolder)
-                    .when(is(|s| s == ShutOff)),
-                MenuItem::new("Delete…", None, Command::Delete).when(is(|s| s == ShutOff)),
+                MenuItem::new("Clone…", Command::Clone).when(is(|s| s == ShutOff)),
+                MenuItem::new("Save to Folder…", Command::SaveToFolder).when(is(|s| s == ShutOff)),
+                MenuItem::new("Delete…", Command::Delete).when(is(|s| s == ShutOff)),
             ],
         },
         Menu {
             title: "Tabs",
             items: std::iter::once({
-                let mut home = MenuItem::new("Home", None, Command::SelectTab(None));
+                let mut home = MenuItem::new("Home", Command::SelectTab(None));
                 home.checked = c.active_tab.is_none();
                 home
             })
             .chain(c.tabs.iter().enumerate().map(|(i, t)| {
-                let mut item = MenuItem::new(t.clone(), None, Command::SelectTab(Some(i)));
+                let mut item = MenuItem::new(t.clone(), Command::SelectTab(Some(i)));
                 item.checked = c.active_tab == Some(i);
                 item
             }))
             .chain(std::iter::once(
-                MenuItem::new("Close Tab", Some("Ctrl+W"), Command::CloseTab)
+                MenuItem::new("Close Tab", Command::CloseTab)
                     .when(tab_open)
                     .after_separator(),
             ))
@@ -238,8 +241,8 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
         Menu {
             title: "Help",
             items: vec![
-                MenuItem::new("Report a Problem…", None, Command::ReportProblem),
-                MenuItem::new("About virt-oxide", None, Command::About),
+                MenuItem::new("Report a Problem…", Command::ReportProblem),
+                MenuItem::new("About virt-oxide", Command::About),
             ],
         },
     ]

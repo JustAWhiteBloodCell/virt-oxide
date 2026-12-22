@@ -72,7 +72,10 @@ virt-manager offers, without hand-editing XML.
   again later or on another computer; start VMs with the host.
 - **Live usage graphs** and screenshots on each VM's Summary page.
 - **Command palette** (Ctrl+K) to jump to any VM or command; dark and light
-  themes.
+  themes, or the desktop's.
+- **Preferences** (Edit > Preferences, Ctrl+P), laid out as VMware's:
+  appearance, input, and every shortcut, including the keys that release
+  the console.
 
 The [user guide](docs/guide.md) covers each of these in detail.
 
@@ -182,6 +185,10 @@ in the guide.
 | Ctrl+W | Close tab |
 | F9 | Show or hide the library |
 | Ctrl+Q | Quit |
+| Ctrl+P | Preferences |
+
+Every shortcut, and Ctrl+Alt itself, can be changed in Edit > Preferences >
+Hot Keys.
 
 ## Known limitations
 

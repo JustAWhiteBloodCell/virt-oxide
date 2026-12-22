@@ -170,6 +170,49 @@ fn ctrl_g_grabs_then_every_key_goes_to_the_guest_until_ctrl_alt(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn the_release_keys_set_in_preferences_take_input_back(cx: &mut TestAppContext) {
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    let mut keys = vo_core::hotkeys::Hotkeys::default();
+    keys.release.shift = true;
+    keys.set(vo_core::hotkeys::Hotkey::GrabInput, Some("ctrl-shift-g"));
+    cx.update(|_, cx| vo_ui::hotkeys::set(keys, cx));
+    open_console(&view, cx);
+    assert_eq!(
+        view.read_with(cx, |w, cx| w.console_hint(cx)),
+        Some("Click in the console or press Ctrl+Shift+G to send input to the VM".into())
+    );
+    cx.simulate_keystrokes("ctrl-g");
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    assert!(
+        !console.read_with(cx, |c, _| c.grabbed()),
+        "Ctrl+G is no longer it"
+    );
+    cx.simulate_keystrokes("ctrl-shift-g");
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    assert_eq!(
+        view.read_with(cx, |w, cx| w.console_hint(cx)),
+        Some("Press Ctrl+Alt+Shift to release input".into())
+    );
+    // Ctrl+Alt is the guest's now.
+    cx.simulate_modifiers_change(Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    });
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    wait_for_input(&h, "win11-dev", |got| got.contains(&key(true, 0xffe9)));
+    cx.simulate_modifiers_change(Modifiers {
+        control: true,
+        alt: true,
+        shift: true,
+        ..Default::default()
+    });
+    assert!(!console.read_with(cx, |c, _| c.grabbed()));
+    cx.simulate_modifiers_change(Modifiers::none());
+}
+
+#[gpui::test]
 fn clicking_in_the_console_grabs_and_clicks_in_the_guest(cx: &mut TestAppContext) {
     let h = fixtures::local_system();
     let (view, cx) = window(h.clone(), cx);
