@@ -1,0 +1,25 @@
+#!/bin/sh
+# Refuses a push of a branch that isn't signed off by scripts/review.
+# Tags pass: Will tags released versions by hand.
+# Turned on with: git config core.hooksPath .githooks
+set -eu
+zero=$(git hash-object --stdin </dev/null | tr '[:xdigit:]' '0')
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+	case "$remote_ref" in
+	refs/tags/*) continue ;;
+	esac
+	[ "$local_sha" = "$zero" ] && continue # deleting a branch
+	if [ "$remote_sha" = "$zero" ]; then
+		base=$(git merge-base origin/main "$local_sha")
+	else
+		base=$remote_sha
+	fi
+	if [ "$(git rev-parse HEAD)" != "$local_sha" ]; then
+		echo "pre-push: push the branch you have checked out ($local_ref isn't HEAD)"
+		status=1
+		continue
+	fi
+	scripts/review --verify "$base" || status=1
+done
+exit $status

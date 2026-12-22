@@ -15,6 +15,11 @@ jobs:
     timeout-minutes: 60  # a hung test would hold the runner for six hours
     steps:
       - uses: actions/checkout@v7  # v6.0.3+ is needed: this repo uses SHA-256 object IDs
+        with:
+          fetch-depth: 0  # the steering sign-off reads every pushed commit
+      - name: Every pushed commit is signed off by scripts/review (docs/steering)
+        if: github.event_name == 'push' && !startsWith(github.event.before, '00000000')
+        run: scripts/review --verify "${{ github.event.before }}"
       - name: Free disk space
         # The runner ships ~30 GB of SDKs we don't use; GPUI test binaries are big.
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
@@ -40,6 +45,51 @@ jobs:
             crates/*/tests/snapshots/*.new.png
             crates/*/tests/snapshots/*.diff.png
           if-no-files-found: ignore
+
+  steering-review:
+    # The model review again, here, so a skipped or forged sign-off on a
+    # push still gets reviewed. The push has already landed (no PRs), so
+    # findings open an issue. Needs the CLAUDE_CODE_OAUTH_TOKEN secret
+    # (made with `claude setup-token`).
+    if: github.event_name == 'push' && !startsWith(github.event.before, '00000000')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Claude Code
+        run: npm install -g @anthropic-ai/claude-code
+      - name: Review
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            echo "::error::No CLAUDE_CODE_OAUTH_TOKEN secret, so this push wasn't reviewed"
+            exit 1
+          fi
+          set +e
+          scripts/review --ci "$BEFORE" > review.txt 2>&1
+          status=$?
+          set -e
+          cat review.txt
+          if [ $status -ne 0 ]; then
+            {
+              echo "scripts/review found problems in the push ending at $SHA, against [docs/steering](https://github.com/justawhitebloodcell/virt-oxide/blob/main/docs/steering/README.md)."
+              echo
+              echo '```'
+              cat review.txt
+              echo '```'
+            } > issue.md
+            gh issue create --title "Steering review: ${SHA:0:12}" --body-file issue.md
+            exit 1
+          fi
 
   real-stack:
     # The same app code against a real libvirtd running QEMU, not the

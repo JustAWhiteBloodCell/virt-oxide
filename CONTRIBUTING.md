@@ -20,8 +20,16 @@ Every feature has tests, and every reported problem gets a regression test
 that would have caught it, written and seen failing **before** the fix. Name
 tests after what the user expects (`typing_keeps_the_console_grabbed`), not
 the bug. Never delete or weaken an existing test to get green.
-[AGENTS.md](AGENTS.md) lists every complaint so far and the test that covers
-it, plus known GPUI traps.
+[docs/steering/regressions.md](docs/steering/regressions.md) lists every
+complaint so far and the test that covers it, and
+[docs/steering/](docs/steering/README.md) has the rules every change is
+reviewed against.
+
+Once per clone, turn on the pre-push review:
+
+```sh
+git config core.hooksPath .githooks
+```
 
 Before you push, run:
 
@@ -29,6 +37,7 @@ Before you push, run:
 cargo fmt --all
 cargo clippy -q --workspace --all-features --all-targets -- -D warnings
 cargo test -q --workspace --all-features --no-fail-fast
+scripts/review
 ```
 
 How things are tested:

@@ -1,0 +1,218 @@
+#!/bin/sh
+# Reviews the commits that are about to be pushed against docs/steering/.
+#
+#   scripts/review [BASE]           checks, model review, then signs each commit
+#   scripts/review --verify [BASE]  checks and signatures only (pre-push hook, CI)
+#   scripts/review --ci [BASE]      checks and model review, signs nothing (CI)
+#
+# BASE defaults to origin/main. A commit is signed with a trailer
+#   Steering-Review: pass <patch-id>
+# where <patch-id> is `git patch-id --stable` of that commit's diff, so a
+# commit changed after its review no longer matches. The model is the command
+# in VO_REVIEWER (default: claude -p, read-only tools); it reads the prompt
+# on stdin. See docs/steering/README.md.
+set -eu
+
+mode=sign
+case "${1:-}" in
+--verify) mode=verify; shift ;;
+--ci) mode=ci; shift ;;
+--sign-head) mode=sign-head; shift ;;
+-h | --help) sed -n '2,13p' "$0"; exit 0 ;;
+esac
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+patch_id() {
+	git show --format= "$1" | git patch-id --stable | cut -d' ' -f1
+}
+
+# Signs HEAD; run by `git rebase --exec` once the review has passed.
+if [ "$mode" = sign-head ]; then
+	pid=$(patch_id HEAD)
+	[ -n "$pid" ] || exit 0
+	msg=$(git log -1 --format=%B HEAD | grep -v '^Steering-Review:' || true)
+	printf '%s\n' "$msg" | git interpret-trailers --trailer "Steering-Review: pass $pid" |
+		git -c core.hooksPath=/dev/null commit -q --amend --no-verify -F -
+	exit 0
+fi
+
+base=${1:-origin/main}
+range="$base..HEAD"
+commits=$(git rev-list --reverse --no-merges "$range")
+if [ -z "$commits" ]; then
+	echo "review: nothing to review in $range"
+	exit 0
+fi
+
+problems=$(mktemp)
+warnings=$(mktemp)
+trap 'rm -f "$problems" "$warnings" "${prompt:-}" "${answer:-}"' EXIT
+fail() { echo "  $*" >>"$problems"; }
+warn() { echo "  $*" >>"$warnings"; }
+
+# Files bumped by `packaging/release.sh cut`, whose commits need no review.
+release_only() {
+	git diff-tree --no-commit-id --name-only -r "$1" |
+		grep -vqE '^(Cargo\.toml|Cargo\.lock|CHANGELOG\.md|crates/[^/]+/Cargo\.toml|packaging/rpm/.*\.spec|packaging/.*\.metainfo\.xml)$' && return 1
+	return 0
+}
+
+echo "review: $(echo "$commits" | wc -l | tr -d ' ') commit(s) in $range"
+
+# --- Mechanical checks -------------------------------------------------------
+
+if command -v cargo >/dev/null 2>&1 && ! cargo fmt --all --check >/dev/null 2>&1; then
+	fail "cargo fmt --all --check fails: run cargo fmt --all"
+fi
+
+for c in $commits; do
+	short=$(git log -1 --format='%h %s' "$c")
+	files=$(git diff-tree --no-commit-id --name-only -r "$c")
+	release_only "$c" && continue
+
+	# W10: steering changes are their own commit, asked for by Will.
+	if echo "$files" | grep -qE '^(AGENTS\.md|CLAUDE\.md|docs/steering/)'; then
+		if ! git log -1 --format=%s "$c" | grep -q '^Steering:'; then
+			fail "W10 $short: changes steering but its subject doesn't start with 'Steering:'"
+		fi
+		if [ -z "$(git log -1 --format='%(trailers:key=Requested,valueonly)' "$c" | tr -d '[:space:]')" ]; then
+			fail "W10 $short: changes steering with no 'Requested:' trailer quoting Will's ask"
+		fi
+		if echo "$files" | grep -vqE '^(AGENTS\.md|CLAUDE\.md|docs/steering/)'; then
+			fail "W10 $short: mixes steering with other files; split it"
+		fi
+	fi
+
+	# W5: say what was exercised.
+	if echo "$files" | grep -q '^crates/' &&
+		[ -z "$(git log -1 --format='%(trailers:key=Exercised,valueonly)' "$c" | tr -d '[:space:]')" ]; then
+		fail "W5 $short: touches crates/ with no 'Exercised:' trailer (what was run, what wasn't tried)"
+	fi
+done
+
+diff=$(git diff "$range")
+
+# T3: no regression test removed or ignored.
+removed=$(printf '%s\n' "$diff" | awk '
+	/^\+\+\+ / { file = substr($2, 3) }
+	/^-[^-]/ && file ~ /\/tests\// && match($0, /fn [a-z0-9_]+\(/) {
+		print substr($0, RSTART + 3, RLENGTH - 4)
+	}' | sort -u)
+for name in $removed; do
+	if ! printf '%s\n' "$diff" | grep -qE "^\+.*fn $name\("; then
+		fail "T3: test '$name' was removed"
+	fi
+done
+if git diff "$range" -- '*.rs' | grep -qE '^\+.*#\[ignore'; then
+	fail "T3: a test was marked #[ignore]"
+fi
+
+# R2: a claim to match a reference product comes with its source.
+claims=$(git diff -U0 "$range" -- crates docs ':!docs/reference-log.md' ':!docs/steering' |
+	grep -iE '^\+.*\b(like|as) (vmware|virt-manager|virt-viewer)( (does|do))?\b' || true)
+if [ -n "$claims" ] && ! git diff "$range" -- docs/reference-log.md | grep -qE '^\+\|.*https?://'; then
+	fail "R2: claims to match a reference product with no new sourced row in docs/reference-log.md:"
+	printf '%s\n' "$claims" | head -5 | sed 's/^/      /' >>"$problems"
+fi
+
+# T5: UI changes usually change a screenshot.
+if git diff --name-only "$range" | grep -q '^crates/vo-ui/src/' &&
+	! git diff --name-only "$range" | grep -qE '\.png$'; then
+	warn "T5: crates/vo-ui/src changed and no screenshot did; is that right?"
+fi
+
+# --- Signatures (hook and CI) --------------------------------------------------
+
+if [ "$mode" = verify ]; then
+	for c in $commits; do
+		release_only "$c" && continue
+		short=$(git log -1 --format='%h %s' "$c")
+		want=$(patch_id "$c")
+		got=$(git log -1 --format='%(trailers:key=Steering-Review,valueonly)' "$c" | awk 'NF { v = $2 } END { print v }')
+		if [ -z "$got" ]; then
+			fail "unsigned: $short (run scripts/review)"
+		elif [ "$got" != "$want" ]; then
+			fail "stale signature: $short changed after its review (run scripts/review)"
+		fi
+	done
+fi
+
+report() {
+	if [ -s "$warnings" ]; then
+		echo "review: warnings"
+		cat "$warnings"
+	fi
+	if [ -s "$problems" ]; then
+		echo "review: REFUSED"
+		cat "$problems"
+		exit 1
+	fi
+}
+
+if [ "$mode" = verify ]; then
+	report
+	echo "review: every commit is signed and passes the checks"
+	exit 0
+fi
+report
+
+# --- Model review --------------------------------------------------------------
+
+changed=$(git diff --name-only "$range")
+prompt=$(mktemp)
+answer=$(mktemp)
+{
+	cat docs/steering/review.md
+	for f in docs/steering/*.md; do
+		case "$f" in */README.md | */review.md) continue ;; esac
+		front=$(awk 'NR==1 && $0=="---" {on=1; next} on && $0=="---" {exit} on' "$f")
+		if ! printf '%s\n' "$front" | grep -q 'inclusion: always'; then
+			match=no
+			for p in $(printf '%s\n' "$front" | sed -n 's/^fileMatchPattern: \[\(.*\)\]$/\1/p' | tr -d '",'); do
+				prefix=${p%%\*\*}
+				printf '%s\n' "$changed" | grep -q "^$prefix" && match=yes
+			done
+			[ "$match" = yes ] || continue
+		fi
+		printf '\n\n===== %s =====\n\n' "$f"
+		cat "$f"
+	done
+	printf '\n\n===== Commits =====\n\n'
+	git log --format='commit %h%n%B' "$range"
+	printf '\n\n===== Diff =====\n\n'
+	git diff --stat "$range"
+	printf '%s\n' "$diff" | head -c 400000
+} >"$prompt"
+
+reviewer=${VO_REVIEWER:-claude -p --allowedTools Read,Grep,Glob}
+echo "review: model review with: $reviewer"
+# shellcheck disable=SC2086 # the reviewer is a command line
+if ! $reviewer <"$prompt" >"$answer" 2>&1; then
+	echo "review: the model review couldn't run, so nothing is signed:"
+	sed 's/^/  /' "$answer"
+	exit 2
+fi
+grep -E '^(BLOCK|WARN) ' "$answer" | sed 's/^/  /' || true
+verdict=$(grep -E '^VERDICT: (PASS|BLOCK)' "$answer" | tail -1 || true)
+if [ -z "$verdict" ]; then
+	echo "review: the reviewer gave no verdict, so nothing is signed:"
+	sed 's/^/  /' "$answer"
+	exit 2
+fi
+echo "review: $verdict"
+if grep -qE '^BLOCK ' "$answer" || [ "$verdict" = "VERDICT: BLOCK" ]; then
+	exit 1
+fi
+
+[ "$mode" = ci ] && exit 0
+
+# --- Sign ------------------------------------------------------------------------
+
+if ! git diff --quiet || ! git diff --cached --quiet; then
+	echo "review: passed, but the working tree has uncommitted changes; commit or stash them and run again to sign"
+	exit 1
+fi
+git -c core.hooksPath=/dev/null rebase -q --exec "scripts/review --sign-head" "$base"
+echo "review: signed $(echo "$commits" | wc -l | tr -d ' ') commit(s); push when ready"
