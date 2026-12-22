@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v7
+
+- Change a hard disk's format (qcow2 or raw), type (file or block device) and image, picked from the host's storage, in VM Settings.
+
 ## v6
 
 - Edit > Preferences (Ctrl+P) sets light, dark or your desktop's look, and lets you change every shortcut, including the Ctrl+Alt that releases the console.
