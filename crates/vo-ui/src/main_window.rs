@@ -267,6 +267,9 @@ pub struct MainWindow {
     /// The VM tab that was right-clicked, and where: its tab menu shows
     /// there.
     tab_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    /// The library host that was right-clicked, and where: its host menu
+    /// shows there.
+    host_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
     prefs: Option<vo_core::prefs::Prefs>,
     /// Where each VM's saved definitions are kept, shared with the host
     /// workers; `None` keeps no history.
@@ -364,6 +367,7 @@ impl MainWindow {
             renaming: Vec::new(),
             context_menu: None,
             tab_menu: None,
+            host_menu: None,
             usb_menu: None,
             browser: None,
             library_open: true,
@@ -704,8 +708,161 @@ impl MainWindow {
         self.open_submenu = None;
         self.context_menu = None;
         self.usb_menu = None;
+        self.host_menu = None;
         self.tab_menu = Some((i, at));
         cx.notify();
+    }
+
+    /// Whether a library host's right-click menu is showing.
+    pub fn host_menu_open(&self) -> bool {
+        self.host_menu.is_some()
+    }
+
+    /// Shows library host `host`'s right-click menu at `at`.
+    pub fn open_host_menu(
+        &mut self,
+        host: usize,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if host >= self.hosts.len() || self.removed.contains(&host) {
+            return;
+        }
+        self.open_menu = None;
+        self.open_submenu = None;
+        self.context_menu = None;
+        self.usb_menu = None;
+        self.tab_menu = None;
+        self.host_menu = Some((host, at));
+        cx.notify();
+    }
+
+    /// The open host menu's items: id, label, whether it can be picked,
+    /// and whether it shows a tick.
+    fn host_menu_entries(&self) -> Vec<(&'static str, &'static str, bool, Option<bool>)> {
+        let Some((h, _)) = self.host_menu else {
+            return Vec::new();
+        };
+        let Some(pos) = self.host_order.iter().position(|&o| o == h) else {
+            return Vec::new();
+        };
+        let status = self.hosts[h].status;
+        let saved = self.uris[h].is_some();
+        vec![
+            (
+                "connect",
+                if status == HostStatus::Offline {
+                    "Reconnect"
+                } else {
+                    "Connect"
+                },
+                matches!(status, HostStatus::Disconnected | HostStatus::Offline),
+                None,
+            ),
+            (
+                "disconnect",
+                "Disconnect",
+                // A lost host keeps trying until it's told to stop.
+                status != HostStatus::Disconnected,
+                None,
+            ),
+            (
+                "autoconnect",
+                "Connect at Start",
+                saved,
+                Some(self.autoconnect[h]),
+            ),
+            ("move-up", "Move Up", pos > 0, None),
+            (
+                "move-down",
+                "Move Down",
+                pos + 1 < self.host_order.len(),
+                None,
+            ),
+            ("remove", "Remove from Library", true, None),
+        ]
+    }
+
+    /// The open host menu's items by id, and whether each can be picked.
+    pub fn host_menu_items(&self) -> Vec<(&'static str, bool)> {
+        self.host_menu_entries()
+            .into_iter()
+            .map(|(id, _, on, _)| (id, on))
+            .collect()
+    }
+
+    /// Runs host menu item `id` on host `h`.
+    fn run_host_menu(&mut self, h: usize, id: &str, cx: &mut Context<Self>) {
+        self.host_menu = None;
+        match id {
+            "connect" => self.connect_host(h, cx),
+            "disconnect" => self.disconnect_host(h, cx),
+            "autoconnect" => {
+                let on = !self.autoconnect[h];
+                self.set_autoconnect(h, on, cx)
+            }
+            "move-up" => self.move_host(h, -1, cx),
+            "move-down" => self.move_host(h, 1, cx),
+            "remove" => self.remove_host(h, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// The right-clicked host's menu.
+    fn host_dropdown(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let (h, _) = self.host_menu?;
+        let entries = self.host_menu_entries();
+        if entries.is_empty() {
+            return None;
+        }
+        let t = self.theme;
+        Some(
+            self.menu_list(cx)
+                .min_w(px(220.))
+                .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                    this.host_menu = None;
+                    cx.notify();
+                }))
+                .children(entries.into_iter().map(|(item, label, enabled, tick)| {
+                    let id = format!("host-menu-{item}");
+                    div()
+                        .when(matches!(item, "autoconnect" | "move-up" | "remove"), |d| {
+                            d.border_t_1().border_color(t.border).mt(px(4.)).pt(px(4.))
+                        })
+                        .child(
+                            div()
+                                .id(SharedString::from(id.clone()))
+                                .debug_selector(move || id.clone())
+                                .mx(px(4.))
+                                .px(px(8.))
+                                .h(px(26.))
+                                .rounded(px(4.))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .when(!enabled, |d| d.text_color(t.text_muted.opacity(0.6)))
+                                .when(enabled, |d| d.hover(|d| d.bg(t.selection)))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    if enabled {
+                                        this.run_host_menu(h, item, cx);
+                                    }
+                                }))
+                                .when_some(tick, |d, on| {
+                                    d.child(div().w(px(12.)).flex_none().child(if on {
+                                        "✓"
+                                    } else {
+                                        ""
+                                    }))
+                                })
+                                .when(tick.is_none(), |d| d.child(div().w(px(12.)).flex_none()))
+                                .child(label),
+                        )
+                })),
+        )
     }
 
     /// The open tab menu's items: id, label and whether it can be picked.
@@ -3080,9 +3237,21 @@ impl MainWindow {
                 }
             },
             HostEvent::Disconnected(err) => {
+                // Said once: the worker's tries again while it's still down
+                // don't bring a dismissed notice back.
+                if node.status != HostStatus::Offline {
+                    self.notice = Some(format!("{}: {err}", host_label(node)));
+                }
                 node.status = HostStatus::Offline;
                 node.vms.clear();
-                self.notice = Some(format!("{}: {err}", host_label(node)));
+                // Its tabs stay, to come back to. Their consoles went with
+                // the connection and open again once it's back.
+                self.consoles.retain(|k, _| k.0 != host);
+                self.serials.retain(|k, _| k.0 != host);
+                self.console_pending.retain(|k| k.0 != host);
+                self.console_off.retain(|k| k.0 != host);
+                self.screens.retain(|k, _| k.0 != host);
+                self.usage.retain(|k, _| k.0 != host);
             }
             HostEvent::Domains(vms) => {
                 node.status = HostStatus::Connected;
@@ -3489,6 +3658,13 @@ impl MainWindow {
     /// Shows the notice's whole text, as its Details button does.
     pub fn show_notice_details(&mut self, cx: &mut Context<Self>) {
         self.notice_open = true;
+        cx.notify();
+    }
+
+    /// Clears the status bar's notice, as its Dismiss button does.
+    pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        self.notice_open = false;
         cx.notify();
     }
 
@@ -4402,6 +4578,13 @@ impl MainWindow {
                     .cursor_pointer()
                     .hover(|d| d.bg(t.border))
                     .when(pos > 0, |d| d.mt(px(6.)))
+                    // Right-click: what can be done with this host.
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            this.open_host_menu(hi, ev.position, cx)
+                        }),
+                    )
                     // A host that isn't connected connects; one that is
                     // folds open or shut.
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -4525,6 +4708,7 @@ impl MainWindow {
                                 this.request_open(hi, &name, cx);
                                 this.open_menu = None;
                                 this.open_submenu = None;
+                                this.host_menu = None;
                                 this.context_menu = Some(ev.position);
                                 cx.notify();
                             }),
@@ -4851,6 +5035,60 @@ impl MainWindow {
                 })
                 .into_any_element(),
         )
+    }
+
+    /// A tab whose host's connection dropped: what happened, while the
+    /// host is tried again, with a way to try now or to stop.
+    fn host_lost(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let h = self.tabs[i].host;
+        let host = &self.hosts[h];
+        let label = host_label(host);
+        let trying = host.status == HostStatus::Connecting;
+        let small = |id: &'static str, label: &'static str| {
+            button(&t, label)
+                .id(id)
+                .debug_selector(move || id.into())
+                .active(|s| s.opacity(0.75))
+        };
+        div()
+            .id("host-lost")
+            .debug_selector(|| "host-lost".into())
+            .flex_1()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .bg(t.bg)
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text)
+                    .child(format!("Lost the connection to {label}")),
+            )
+            .child(div().text_color(t.text_muted).child(if trying {
+                "Reconnecting…".to_owned()
+            } else {
+                format!(
+                    "virt-oxide keeps trying to reach it. {} comes back here when it does.",
+                    self.tabs[i].name
+                )
+            }))
+            .child(
+                div()
+                    .mt(px(6.))
+                    .flex()
+                    .gap(px(8.))
+                    .child(small("host-lost-reconnect", "Reconnect Now").on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.connect_host(h, cx)),
+                    ))
+                    .child(small("host-lost-disconnect", "Disconnect").on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.disconnect_host(h, cx)),
+                    )),
+            )
     }
 
     fn summary(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5473,7 +5711,11 @@ impl Render for MainWindow {
                 .contains_key(&(self.tabs[i].host, self.tabs[i].name.clone()))
         });
         let serial_tab = self.active.filter(|&i| self.tabs[i].serial);
+        let lost = self
+            .active
+            .filter(|&i| self.hosts[self.tabs[i].host].status != HostStatus::Connected);
         let content = match (self.active, self.active_console()) {
+            (Some(i), _) if lost.is_some() => self.host_lost(i, cx).into_any_element(),
             (Some(i), Some(console)) => match self.spice_gl_note(i, cx) {
                 Some(note) => div()
                     .flex_1()
@@ -5622,6 +5864,14 @@ impl Render for MainWindow {
                         .position(at)
                         .snap_to_window()
                         .child(self.tab_dropdown(cx)?),
+                ))
+            }))
+            .children(self.host_menu.and_then(|(_, at)| {
+                Some(gpui::deferred(
+                    gpui::anchored()
+                        .position(at)
+                        .snap_to_window()
+                        .child(self.host_dropdown(cx)?),
                 ))
             }))
             .children(self.context_menu.and_then(|at| {

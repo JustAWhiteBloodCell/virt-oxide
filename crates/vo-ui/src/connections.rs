@@ -44,8 +44,9 @@ pub struct ConnectionManager {
 impl EventEmitter<ConnectionsEvent> for ConnectionManager {}
 
 pub const HELP: &str = "Hosts on this computer connect when virt-oxide starts. Remote \
-     hosts wait until you connect them, here or by clicking them in the library, so an \
-     unreachable one never holds anything up. Tick \"Connect at start\" to change that.";
+     hosts wait until you connect them, so an unreachable one never holds anything up. \
+     Tick \"Connect at start\" to change that. A host whose connection drops is tried \
+     again by itself until you disconnect it.";
 
 impl ConnectionManager {
     pub fn new(rows: Vec<ConnRow>) -> Self {
@@ -72,7 +73,7 @@ fn status_text(s: HostStatus) -> &'static str {
         HostStatus::Connected => "Connected",
         HostStatus::Connecting => "Connecting…",
         HostStatus::Disconnected => "Not connected",
-        HostStatus::Offline => "Couldn't connect",
+        HostStatus::Offline => "Retrying…",
     }
 }
 
@@ -101,6 +102,7 @@ impl Render for ConnectionManager {
             let auto_sel = auto.clone();
             let on = r.autoconnect;
             let connected = matches!(r.status, HostStatus::Connected | HostStatus::Connecting);
+            let lost = r.status == HostStatus::Offline;
             div()
                 .debug_selector(move || sel.clone())
                 .flex_none()
@@ -161,14 +163,26 @@ impl Render for ConnectionManager {
                             cx.emit(ConnectionsEvent::SetAutoconnect(hi, !on))
                         })),
                 )
-                .child(if connected {
-                    small(format!("conn-disconnect-{hi}"), "Disconnect").on_click(cx.listener(
-                        move |_, _: &ClickEvent, _, cx| cx.emit(ConnectionsEvent::Disconnect(hi)),
-                    ))
-                } else {
-                    small(format!("conn-connect-{hi}"), "Connect").on_click(cx.listener(
-                        move |_, _: &ClickEvent, _, cx| cx.emit(ConnectionsEvent::Connect(hi)),
-                    ))
+                // A lost host is tried again until it's disconnected.
+                .when(lost || !connected, |d| {
+                    d.child(
+                        small(
+                            format!("conn-connect-{hi}"),
+                            if lost { "Reconnect" } else { "Connect" },
+                        )
+                        .on_click(cx.listener(
+                            move |_, _: &ClickEvent, _, cx| cx.emit(ConnectionsEvent::Connect(hi)),
+                        )),
+                    )
+                })
+                .when(lost || connected, |d| {
+                    d.child(
+                        small(format!("conn-disconnect-{hi}"), "Disconnect").on_click(cx.listener(
+                            move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(ConnectionsEvent::Disconnect(hi))
+                            },
+                        )),
+                    )
                 })
                 .child(
                     small(format!("conn-remove-{hi}"), "Remove").on_click(cx.listener(

@@ -1668,3 +1668,85 @@ fn a_vm_is_saved_to_a_folder_and_opened_again() {
     };
     assert_eq!((name.as_str(), action), ("web", "open the saved VM"));
 }
+
+#[test]
+fn an_unreachable_host_is_tried_again_less_and_less_often() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let up = Arc::new(AtomicBool::new(true));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = mpsc::channel();
+    let (line, tries) = (up.clone(), attempts.clone());
+    let w = HostWorker::spawn(
+        move || {
+            tries.fetch_add(1, Ordering::SeqCst);
+            if line.load(Ordering::SeqCst) {
+                Ok(Box::new(fake().with_line(line.clone())) as Box<dyn Hypervisor>)
+            } else {
+                Err(HypervisorError::Libvirt(
+                    "Cannot recv data: Connection reset".into(),
+                ))
+            }
+        },
+        Some(Duration::from_millis(10)),
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    assert_eq!(next(&rx), HostEvent::Connected);
+    assert!(matches!(next(&rx), HostEvent::Domains(_)));
+    // The line goes down: the next look at the host notices (libvirt's
+    // close callback asks for one).
+    up.store(false, Ordering::SeqCst);
+    w.send(HostCommand::Refresh);
+    assert!(matches!(next(&rx), HostEvent::Disconnected(_)));
+    attempts.store(0, Ordering::SeqCst);
+    // Polled every 10 ms, but an unreachable host isn't hammered: after a
+    // failed try it waits a second, then longer.
+    std::thread::sleep(Duration::from_millis(1600));
+    let tried = attempts.load(Ordering::SeqCst);
+    assert!((1..=2).contains(&tried), "tried {tried} times in 1.6 s");
+    // Asking to reconnect tries at once, whatever the wait.
+    up.store(true, Ordering::SeqCst);
+    while rx.try_recv().is_ok() {}
+    w.send(HostCommand::Refresh);
+    assert_eq!(next(&rx), HostEvent::Connected);
+    assert!(matches!(next(&rx), HostEvent::Domains(_)));
+}
+
+#[test]
+fn a_lost_host_reconnects_by_itself_when_it_comes_back() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let up = Arc::new(AtomicBool::new(true));
+    let (tx, rx) = mpsc::channel();
+    let line = up.clone();
+    let w = HostWorker::spawn(
+        move || {
+            if line.load(Ordering::SeqCst) {
+                Ok(Box::new(fake().with_line(line.clone())) as Box<dyn Hypervisor>)
+            } else {
+                Err(HypervisorError::Libvirt("No route to host".into()))
+            }
+        },
+        Some(Duration::from_millis(10)),
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    assert_eq!(next(&rx), HostEvent::Connected);
+    assert!(matches!(next(&rx), HostEvent::Domains(_)));
+    up.store(false, Ordering::SeqCst);
+    w.send(HostCommand::Refresh);
+    assert!(matches!(next(&rx), HostEvent::Disconnected(_)));
+    up.store(true, Ordering::SeqCst);
+    // No one asks: the worker's own tries find it again.
+    loop {
+        match next(&rx) {
+            HostEvent::Connected => break,
+            HostEvent::Disconnected(_) => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(matches!(next(&rx), HostEvent::Domains(_)));
+}

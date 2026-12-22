@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vo_libvirt::{Hypervisor, HypervisorError, Result};
 use vo_model::{Domain, PowerState};
@@ -23,6 +23,11 @@ use crate::xml_history::{HostXmlHistory, XmlHistory};
 
 /// How often a host that sends events is still polled, just in case.
 const WATCHED_POLL: Duration = Duration::from_secs(15);
+
+/// How long an unreachable host waits before its first try again. Each
+/// failed try doubles it, up to [`RETRY_MAX`].
+const RETRY_FIRST: Duration = Duration::from_secs(1);
+const RETRY_MAX: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostCommand {
@@ -360,7 +365,9 @@ impl HostCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostEvent {
     Connected,
-    /// The connection could not be opened. Send [`HostCommand::Refresh`] to retry.
+    /// The connection could not be opened, or dropped. The worker tries
+    /// again by itself, waiting longer each time; send
+    /// [`HostCommand::Refresh`] to try at once.
     Disconnected(String),
     /// The host's VMs, sorted by name. Sent on connect and whenever they change.
     Domains(Vec<VmNode>),
@@ -510,6 +517,9 @@ pub struct HostWorker {
 /// handle says Stop when dropped.
 enum Msg {
     Cmd(HostCommand),
+    /// The poll interval passed: re-list, or try an unreachable host
+    /// again once its wait is over.
+    Tick,
     Stop,
 }
 
@@ -581,6 +591,10 @@ struct Worker<C, E> {
     qemu_3d: std::cell::RefCell<Option<Option<Qemu3d>>>,
     /// This host's part of it, once connected.
     history: Option<HostXmlHistory>,
+    /// While the host can't be reached: when a tick may try again, and how
+    /// long the wait after that will be.
+    retry_at: Option<Instant>,
+    retry_wait: Duration,
 }
 
 impl<C, E> Worker<C, E>
@@ -601,6 +615,8 @@ where
             device_help: Default::default(),
             qemu_3d: Default::default(),
             history: None,
+            retry_at: None,
+            retry_wait: RETRY_FIRST,
         }
     }
 
@@ -618,7 +634,7 @@ where
             let msg = match poll {
                 Some(p) => match rx.recv_timeout(p) {
                     Ok(m) => m,
-                    Err(RecvTimeoutError::Timeout) => Msg::Cmd(HostCommand::Refresh),
+                    Err(RecvTimeoutError::Timeout) => Msg::Tick,
                     Err(RecvTimeoutError::Disconnected) => return,
                 },
                 None => match rx.recv() {
@@ -628,6 +644,12 @@ where
             };
             match msg {
                 Msg::Cmd(cmd) => self.handle(cmd),
+                Msg::Tick if self.hv.is_some() => self.refresh(),
+                Msg::Tick => {
+                    if self.retry_at.is_none_or(|at| Instant::now() >= at) {
+                        self.connect();
+                    }
+                }
                 Msg::Stop => return,
             }
         }
@@ -645,11 +667,24 @@ where
                 *self.device_help.borrow_mut() = None;
                 *self.qemu_3d.borrow_mut() = None;
                 self.last = None;
+                self.retry_at = None;
+                self.retry_wait = RETRY_FIRST;
                 (self.emit)(HostEvent::Connected);
                 self.refresh();
             }
-            Err(e) => (self.emit)(HostEvent::Disconnected(e.to_string())),
+            Err(e) => self.lost(e),
         }
+    }
+
+    /// The host can't be reached (now, or any more): say so, and wait
+    /// longer before each try again, so an unreachable host isn't hammered.
+    fn lost(&mut self, e: HypervisorError) {
+        self.hv = None;
+        // Its events went with the connection: poll to find it again.
+        self.watching = false;
+        self.retry_at = Some(Instant::now() + self.retry_wait);
+        self.retry_wait = (self.retry_wait * 2).min(RETRY_MAX);
+        (self.emit)(HostEvent::Disconnected(e.to_string()));
     }
 
     fn handle(&mut self, cmd: HostCommand) {
@@ -1195,11 +1230,8 @@ where
                 (self.emit)(HostEvent::Domains(vms));
             }
             Ok(_) => {}
-            Err(e) => {
-                // A failed listing usually means the connection dropped.
-                self.hv = None;
-                (self.emit)(HostEvent::Disconnected(e.to_string()));
-            }
+            // A failed listing usually means the connection dropped.
+            Err(e) => self.lost(e),
         }
     }
 }

@@ -880,6 +880,8 @@ pub struct FakeHypervisor {
     host_memory_kib: Option<u64>,
     /// Paths of volumes downloaded, shared by clones of the fake.
     downloads: Arc<Mutex<Vec<String>>>,
+    /// The connection holds while this is true (see [`Self::with_line`]).
+    line: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl std::fmt::Debug for FakeHypervisor {
@@ -897,6 +899,13 @@ impl FakeHypervisor {
             uri: uri.into(),
             ..Default::default()
         }
+    }
+
+    /// The connection holds while `up` is true. Once it's false, listing
+    /// VMs fails as it does when libvirt's connection drops.
+    pub fn with_line(mut self, up: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.line = Some(up);
+        self
     }
 
     /// Builder for fixtures: what `screenshot` returns for `name` while it
@@ -1156,6 +1165,15 @@ impl Hypervisor for FakeHypervisor {
     }
 
     fn list_domains(&self) -> Result<Vec<DomainInfo>> {
+        if self
+            .line
+            .as_ref()
+            .is_some_and(|up| !up.load(std::sync::atomic::Ordering::SeqCst))
+        {
+            return Err(HypervisorError::Libvirt(
+                "Cannot recv data: Connection reset by peer".into(),
+            ));
+        }
         Ok(self
             .domains
             .iter()

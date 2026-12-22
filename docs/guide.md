@@ -60,7 +60,9 @@ connect. Remote hosts use your normal ssh setup (`~/.ssh/config`, ssh-agent,
 known_hosts). There is no password prompt, so use keys or an agent.
 
 Hosts can be reordered, removed and folded shut in the library, and
-virt-oxide remembers all of that.
+virt-oxide remembers all of that. Right-click a host in the library to
+Connect or Disconnect it, tick Connect at Start, move it up or down, or
+remove it.
 
 ![The Connection Manager, numbered 1 to 3](images/connection_manager.png)
 
@@ -68,9 +70,18 @@ The **Connection Manager** (Home) lists the saved hosts. This computer
 connects when virt-oxide starts; remote hosts wait until you connect them,
 so an unreachable one never holds anything up.
 
-1. **Connect** a host now (or click it in the library).
+1. **Connect** a host now (or click it in the library). A connected host
+   has **Disconnect** here instead, which closes its tabs and leaves it
+   waiting to be connected again.
 2. **Connect at start**: connect this host whenever virt-oxide starts.
 3. **Add Connection…** opens Connect to a Host.
+
+If a host's connection drops, or it can't be reached, virt-oxide says so
+once in the status bar and keeps trying it: after a second, then waiting
+twice as long each time, up to a minute. Its VM tabs stay open and say the
+connection was lost; once the host is back, they show the VMs again and
+reopen running VMs' consoles. **Reconnect** tries at once, and
+**Disconnect** stops trying.
 
 Each host has its own worker thread that owns the libvirt connection, so the
 UI never blocks on a slow or dead host. The library follows power state live

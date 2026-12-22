@@ -3,6 +3,8 @@
 //! disconnected again, and each host remembers whether it connects at start.
 
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use vo_core::connection::{HostsFile, SavedHost};
@@ -15,19 +17,30 @@ use vo_ui::main_window::MainWindow;
 use vo_ui::theme::UI_FONT;
 
 fn connector() -> vo_ui::main_window::Connector {
-    Rc::new(|uri: &str| {
+    connector_with_line(Arc::new(AtomicBool::new(true)))
+}
+
+/// Remote hosts are reachable while `up` is true; once it's false their
+/// connections drop and can't be opened again until it's true again.
+fn connector_with_line(up: Arc<AtomicBool>) -> vo_ui::main_window::Connector {
+    Rc::new(move |uri: &str| {
         let uri = uri.to_owned();
+        let up = up.clone();
         Box::new(move || {
-            Ok(
-                Box::new(vo_libvirt::FakeHypervisor::new(uri.clone()).with_domain(
-                    &vo_ui::fixtures::minimal_domain(if uri.contains("ssh") {
-                        "nas-vm"
-                    } else {
-                        "local-vm"
-                    }),
-                    PowerState::ShutOff,
-                )) as Box<dyn Hypervisor>,
-            )
+            let remote = uri.contains("ssh");
+            if remote && !up.load(Ordering::SeqCst) {
+                return Err(vo_libvirt::HypervisorError::Libvirt(
+                    "Cannot recv data: ssh: connect to host nas port 22: No route to host".into(),
+                ));
+            }
+            let mut fake = vo_libvirt::FakeHypervisor::new(uri.clone()).with_domain(
+                &vo_ui::fixtures::minimal_domain(if remote { "nas-vm" } else { "local-vm" }),
+                PowerState::ShutOff,
+            );
+            if remote {
+                fake = fake.with_line(up.clone());
+            }
+            Ok(Box::new(fake) as Box<dyn Hypervisor>)
         })
     })
 }
@@ -36,6 +49,18 @@ fn connector() -> vo_ui::main_window::Connector {
 fn window<'a>(
     cx: &'a mut TestAppContext,
     tag: &str,
+) -> (
+    Entity<MainWindow>,
+    &'a mut VisualTestContext,
+    std::path::PathBuf,
+) {
+    window_with(cx, tag, connector())
+}
+
+fn window_with<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+    connector: vo_ui::main_window::Connector,
 ) -> (
     Entity<MainWindow>,
     &'a mut VisualTestContext,
@@ -51,7 +76,7 @@ fn window<'a>(
     let path = file.clone();
     let (view, cx) = cx.add_window_view(move |_, cx| {
         let mut w = MainWindow::new(Vec::new(), cx);
-        w.set_connector(connector());
+        w.set_connector(connector);
         let file = HostsFile::at(path);
         for h in file.entries().unwrap() {
             w.add_saved_host(&h, cx);
@@ -98,6 +123,63 @@ fn click_host_control(cx: &mut VisualTestContext, hi: usize, id: &str) {
     cx.simulate_mouse_move(row.center(), None, Modifiers::none());
     cx.run_until_parked();
     click(cx, id);
+}
+
+fn right_click(cx: &mut VisualTestContext, id: &str) {
+    cx.run_until_parked();
+    let b = cx
+        .debug_bounds(Box::leak(id.to_owned().into_boxed_str()))
+        .unwrap_or_else(|| panic!("{id} is drawn"));
+    cx.simulate_mouse_down(b.center(), gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(b.center(), gpui::MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Right-clicks host `hi` and picks `item` from its menu.
+fn host_menu(cx: &mut VisualTestContext, hi: usize, item: &str) {
+    right_click(cx, &format!("library-host-{hi}"));
+    click(cx, &format!("host-menu-{item}"));
+}
+
+fn menu_item_enabled(view: &Entity<MainWindow>, cx: &mut VisualTestContext, id: &str) -> bool {
+    view.read_with(cx, |w, _| {
+        w.host_menu_items()
+            .into_iter()
+            .find(|(i, _)| *i == id)
+            .unwrap_or_else(|| panic!("the host menu has {id}"))
+            .1
+    })
+}
+
+/// Host 1 (nas) connected, with nas-vm open in a tab, then its line goes
+/// down and the connection drops.
+fn lose_nas<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+) -> (
+    Entity<MainWindow>,
+    &'a mut VisualTestContext,
+    Arc<AtomicBool>,
+) {
+    let up = Arc::new(AtomicBool::new(true));
+    let (view, cx, _) = window_with(cx, tag, connector_with_line(up.clone()));
+    view.update(cx, |w, cx| w.connect_host(1, cx));
+    wait(&view, cx, 1, HostStatus::Connected);
+    view.update(cx, |w, cx| w.request_open(1, "nas-vm", cx));
+    cx.run_until_parked();
+    up.store(false, Ordering::SeqCst);
+    // What the worker sends when its next look at the host fails.
+    view.update(cx, |w, cx| {
+        w.apply(
+            1,
+            vo_core::host::HostEvent::Disconnected(
+                "libvirt: Cannot recv data: Connection reset by peer".into(),
+            ),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    (view, cx, up)
 }
 
 fn tag(cx: &mut VisualTestContext, hi: usize) -> bool {
@@ -242,6 +324,7 @@ fn every_row_has_its_buttons(cx: &mut TestAppContext) {
     click(cx, "conn-disconnect-0");
     click(cx, "conn-connect-1");
     click(cx, "conn-connect-2");
+    click(cx, "conn-disconnect-2");
     click(cx, "conn-auto-2");
     click(cx, "conn-remove-1");
     assert_eq!(
@@ -250,6 +333,7 @@ fn every_row_has_its_buttons(cx: &mut TestAppContext) {
             ConnectionsEvent::Disconnect(0),
             ConnectionsEvent::Connect(1),
             ConnectionsEvent::Connect(2),
+            ConnectionsEvent::Disconnect(2),
             ConnectionsEvent::SetAutoconnect(2, false),
             ConnectionsEvent::Remove(1),
         ]
@@ -314,4 +398,225 @@ fn a_hosts_controls_never_sit_on_its_status(cx: &mut TestAppContext) {
     click_host_control(cx, 1, "host-connect-1");
     wait(&view, cx, 1, HostStatus::Connected);
     controls_clear_the_status(cx, 1, &["host-up-1", "host-disconnect-1", "host-remove-1"]);
+}
+
+#[gpui::test]
+fn right_clicking_a_host_connects_and_disconnects_it(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx, "menu-connect");
+    right_click(cx, "library-host-1");
+    assert!(view.read_with(cx, |w, _| w.host_menu_open()));
+    assert!(menu_item_enabled(&view, cx, "connect"));
+    assert!(
+        !menu_item_enabled(&view, cx, "disconnect"),
+        "not connected yet"
+    );
+    click(cx, "host-menu-connect");
+    assert!(
+        !view.read_with(cx, |w, _| w.host_menu_open()),
+        "picking closes it"
+    );
+    wait(&view, cx, 1, HostStatus::Connected);
+    view.update(cx, |w, cx| w.request_open(1, "nas-vm", cx));
+    cx.run_until_parked();
+    right_click(cx, "library-host-1");
+    assert!(
+        !menu_item_enabled(&view, cx, "connect"),
+        "already connected"
+    );
+    assert!(menu_item_enabled(&view, cx, "disconnect"));
+    click(cx, "host-menu-disconnect");
+    assert_eq!(status(&view, cx, 1), HostStatus::Disconnected);
+    assert_eq!(
+        view.read_with(cx, |w, _| w
+            .tab_titles()
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()),
+        vec!["Home"]
+    );
+    assert!(cx.debug_bounds("library-vm-nas-vm").is_none());
+    // And back again.
+    host_menu(cx, 1, "connect");
+    wait(&view, cx, 1, HostStatus::Connected);
+    assert!(cx.debug_bounds("library-vm-nas-vm").is_some());
+    assert_eq!(
+        status(&view, cx, 0),
+        HostStatus::Connected,
+        "this computer stays"
+    );
+}
+
+#[gpui::test]
+fn the_host_menu_sets_connect_at_start_moves_and_removes(cx: &mut TestAppContext) {
+    let (view, cx, file) = window(cx, "menu-more");
+    right_click(cx, "library-host-1");
+    assert!(!menu_item_enabled(&view, cx, "move-down"), "nas is last");
+    click(cx, "host-menu-autoconnect");
+    assert!(HostsFile::at(&file).entries().unwrap()[1].autoconnect);
+    host_menu(cx, 1, "move-up");
+    assert_eq!(view.read_with(cx, |w, _| w.host_order()), vec![1, 0]);
+    right_click(cx, "library-host-1");
+    assert!(!menu_item_enabled(&view, cx, "move-up"), "nas is first now");
+    click(cx, "host-menu-remove");
+    assert_eq!(view.read_with(cx, |w, _| w.host_order()), vec![0]);
+    let saved = HostsFile::at(&file).entries().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].uri, "qemu:///system");
+}
+
+#[gpui::test]
+fn clicking_elsewhere_closes_the_host_menu(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx, "menu-away");
+    right_click(cx, "library-host-0");
+    assert!(view.read_with(cx, |w, _| w.host_menu_open()));
+    click(cx, "tab-home");
+    assert!(!view.read_with(cx, |w, _| w.host_menu_open()));
+    assert_eq!(status(&view, cx, 0), HostStatus::Connected);
+}
+
+#[gpui::test]
+fn a_lost_host_keeps_its_tabs_and_says_it_is_reconnecting(cx: &mut TestAppContext) {
+    let (view, cx, _up) = lose_nas(cx, "lost-tabs");
+    assert_eq!(status(&view, cx, 1), HostStatus::Offline);
+    assert_eq!(
+        view.read_with(cx, |w, _| w
+            .tab_titles()
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()),
+        vec!["Home", "nas-vm"],
+        "its tab stays open, to come back to"
+    );
+    // The tab says what happened instead of showing the VM powered off
+    // with buttons that can't reach it.
+    assert!(cx.debug_bounds("host-lost").is_some());
+    assert!(cx.debug_bounds("summary-primary").is_none());
+    assert!(cx.debug_bounds("host-lost-reconnect").is_some());
+    assert!(cx.debug_bounds("host-lost-disconnect").is_some());
+}
+
+#[gpui::test]
+fn a_lost_host_is_reconnected_and_its_tabs_come_back(cx: &mut TestAppContext) {
+    let (view, cx, up) = lose_nas(cx, "lost-back");
+    // Still unreachable: trying again says so and leaves the tab as is.
+    click(cx, "host-lost-reconnect");
+    wait(&view, cx, 1, HostStatus::Offline);
+    assert!(cx.debug_bounds("host-lost").is_some());
+    up.store(true, Ordering::SeqCst);
+    click(cx, "host-lost-reconnect");
+    wait(&view, cx, 1, HostStatus::Connected);
+    assert_eq!(
+        view.read_with(cx, |w, _| w
+            .tab_titles()
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()),
+        vec!["Home", "nas-vm"]
+    );
+    assert!(cx.debug_bounds("host-lost").is_none());
+    assert!(cx.debug_bounds("library-vm-nas-vm").is_some());
+}
+
+#[gpui::test]
+fn a_lost_host_can_be_disconnected_so_it_stops_trying(cx: &mut TestAppContext) {
+    let (view, cx, _up) = lose_nas(cx, "lost-stop");
+    right_click(cx, "library-host-1");
+    assert!(menu_item_enabled(&view, cx, "connect"), "to try again now");
+    assert!(menu_item_enabled(&view, cx, "disconnect"), "to stop trying");
+    click(cx, "host-menu-disconnect");
+    assert_eq!(status(&view, cx, 1), HostStatus::Disconnected);
+    assert_eq!(
+        view.read_with(cx, |w, _| w
+            .tab_titles()
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()),
+        vec!["Home"]
+    );
+    // The old connection's retries don't bring it back.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(status(&view, cx, 1), HostStatus::Disconnected);
+}
+
+#[gpui::test]
+fn the_lost_page_disconnects_too(cx: &mut TestAppContext) {
+    let (view, cx, _up) = lose_nas(cx, "lost-page-stop");
+    click(cx, "host-lost-disconnect");
+    assert_eq!(status(&view, cx, 1), HostStatus::Disconnected);
+    assert_eq!(
+        view.read_with(cx, |w, _| w
+            .tab_titles()
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()),
+        vec!["Home"]
+    );
+}
+
+#[gpui::test]
+fn losing_a_host_is_said_once_not_at_every_retry(cx: &mut TestAppContext) {
+    let (view, cx, _up) = lose_nas(cx, "lost-notice");
+    assert_eq!(
+        view.read_with(cx, |w, _| w.notice().map(str::to_owned)),
+        Some("nas: libvirt: Cannot recv data: Connection reset by peer".into())
+    );
+    view.update(cx, |w, cx| w.dismiss_notice(cx));
+    // Another failed try while it's still down.
+    view.update(cx, |w, cx| {
+        w.apply(
+            1,
+            vo_core::host::HostEvent::Disconnected("libvirt: No route to host".into()),
+            cx,
+        )
+    });
+    assert_eq!(
+        view.read_with(cx, |w, _| w.notice().map(str::to_owned)),
+        None
+    );
+}
+
+#[gpui::test]
+fn a_lost_host_can_be_reconnected_or_disconnected_in_the_manager(cx: &mut TestAppContext) {
+    let (view, cx, up) = lose_nas(cx, "lost-manager");
+    view.update_in(cx, |w, window, cx| w.open_connections(window, cx));
+    assert!(cx.debug_bounds("conn-connect-1").is_some(), "Reconnect");
+    assert!(cx.debug_bounds("conn-disconnect-1").is_some());
+    up.store(true, Ordering::SeqCst);
+    click(cx, "conn-connect-1");
+    wait(&view, cx, 1, HostStatus::Connected);
+    assert!(cx.debug_bounds("conn-connect-1").is_none());
+    click(cx, "conn-disconnect-1");
+    assert_eq!(status(&view, cx, 1), HostStatus::Disconnected);
+}
+
+#[test]
+fn library_host_menu() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    s.update(vo_ui::init_components);
+    let image = s.render_view(size(px(1280.), px(800.)), |_, cx| {
+        let mut w = MainWindow::new(vo_ui::fixtures::demo_hosts(), cx);
+        w.open_host_menu(0, gpui::point(px(120.), px(112.)), cx);
+        w
+    });
+    assert_snapshot!("library_host_menu", image);
+}
+
+#[test]
+fn main_window_host_lost() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    s.update(vo_ui::init_components);
+    let image = s.render_view(size(px(1280.), px(800.)), |_, cx| {
+        let mut w = MainWindow::new(vo_ui::fixtures::demo_hosts(), cx);
+        w.open_vm("win11-dev", vo_ui::fixtures::WIN11_XML, cx);
+        w.apply(
+            0,
+            vo_core::host::HostEvent::Disconnected(
+                "libvirt: Cannot recv data: Connection reset by peer".into(),
+            ),
+            cx,
+        );
+        w
+    });
+    assert_snapshot!("main_window_host_lost", image);
 }
