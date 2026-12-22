@@ -1272,6 +1272,47 @@ fn watch_pointer_capture(cx: &mut VisualTestContext) -> CaptureLog {
     log
 }
 
+/// The console reaches the window's right and bottom edges, so a pointer
+/// leaving it there leaves the window without moving over anything else of
+/// it: the window only hears that the pointer left. That lets a tablet go
+/// too. Found by the real X11 session test (`virt-oxide/tests/session.rs`):
+/// the keyboard stayed with the guest after the pointer left.
+#[gpui::test]
+fn leaving_the_window_from_the_console_lets_a_tablet_go(cx: &mut TestAppContext) {
+    let h = fixtures::local_system()
+        .with_domain(fixtures::ARCH_GPU_XML, PowerState::Running)
+        .with_guest_cursor();
+    let (view, cx) = window(h.clone(), cx);
+    wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    wait_until(&view, cx, "console picture", |w, cx| {
+        w.active_console().is_some_and(|c| c.read(cx).has_picture())
+    });
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    wait_until(&view, cx, "the guest's cursor shape", |_, cx| {
+        console.read(cx).shows_guest_cursor()
+    });
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    // The last move the window heard was over the guest's picture (a
+    // quick hand, or a picture that fills the console to the edge).
+    let edge = gpui::point(b.center().x + px(40.), b.center().y);
+    cx.simulate_mouse_move(edge, None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(console.read_with(cx, |c, _| c.grabbed()), "still inside");
+    cx.simulate_event(gpui::MouseExitEvent {
+        position: edge,
+        pressed_button: None,
+        modifiers: Modifiers::none(),
+    });
+    cx.run_until_parked();
+    assert!(
+        !console.read_with(cx, |c, _| c.grabbed()),
+        "leaving the window lets go"
+    );
+}
+
 #[gpui::test]
 fn a_usb_tablet_never_traps_the_host_pointer(cx: &mut TestAppContext) {
     // Will: "seems like fucking usb tablet is capturing my fucking mouse".

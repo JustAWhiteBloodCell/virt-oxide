@@ -101,6 +101,7 @@ fn becomes_a_new_vm_with_converted_disks() {
     vm.storage = Some(StorageChoice {
         pool: "default".into(),
         dir: "/var/lib/libvirt/images".into(),
+        kind: "dir".into(),
     });
     let vols = vm.volumes();
     assert_eq!(vols.len(), 1);
@@ -131,6 +132,7 @@ fn linux_vm_gets_virtio_and_keeps_every_disk() {
     vm.storage = Some(StorageChoice {
         pool: "default".into(),
         dir: "/pool".into(),
+        kind: "dir".into(),
     });
     let names: Vec<_> = vm.volumes().into_iter().map(|v| v.name).collect();
     assert_eq!(names, ["Ubuntu 64-bit-2.qcow2", "Ubuntu 64-bit-2-2.qcow2"]);

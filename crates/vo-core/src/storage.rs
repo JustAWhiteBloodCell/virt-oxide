@@ -129,6 +129,31 @@ fn check_name(name: &str, existing: &[VolumeInfo], pool: &PoolInfo) -> Result<()
     Ok(())
 }
 
+/// A block device pool (ZFS, LVM) takes raw volumes only: QEMU would read a
+/// zvol named `x.qcow2` as raw anyway, or not boot from it at all.
+fn check_format(format: &str, pool: &PoolInfo) -> Result<(), String> {
+    if !formats_for(&pool.kind).contains(&format) {
+        return Err(format!(
+            "{} holds block devices ({}), which hold a disk as raw only.",
+            pool.name,
+            pool_kind_label(&pool.kind)
+        ));
+    }
+    Ok(())
+}
+
+/// "ZFS", "LVM": the storage behind a pool of libvirt type `kind`.
+pub fn pool_kind_label(kind: &str) -> &str {
+    match kind {
+        "zfs" => "ZFS",
+        "logical" => "LVM",
+        "disk" => "disk partitions",
+        "iscsi" | "iscsi-direct" => "iSCSI",
+        "dir" => "a folder",
+        other => other,
+    }
+}
+
 /// Checks a new, empty disk.
 pub fn check_new(
     name: &str,
@@ -138,6 +163,7 @@ pub fn check_new(
     pool: &PoolInfo,
 ) -> Result<(), String> {
     check_name(name, existing, pool)?;
+    check_format(format, pool)?;
     if capacity == 0 {
         return Err("Give the disk a size.".into());
     }
@@ -208,6 +234,7 @@ pub fn check_copy(
     users: &[DiskUser],
 ) -> Result<(), String> {
     check_name(new_name, existing, pool)?;
+    check_format(format, pool)?;
     if let Some(u) = running_user(users) {
         return Err(format!(
             "Shut down {} first: a copy of a disk in use comes out broken.",
@@ -242,6 +269,45 @@ pub fn check_delete(_vol: &VolumeInfo, users: &[DiskUser]) -> Result<(), String>
             "{vm} uses this disk. Remove it from {vm}'s settings first.",
             vm = u.vm
         )),
+    }
+}
+
+/// Whether a pool of libvirt type `kind` holds block devices (ZFS zvols,
+/// LVM logical volumes, partitions, LUNs) rather than image files. Their
+/// volumes are raw, and attached as `<disk type='block'>`.
+pub fn holds_block_devices(kind: &str) -> bool {
+    matches!(
+        kind,
+        "logical" | "zfs" | "disk" | "iscsi" | "iscsi-direct" | "scsi" | "mpath"
+    )
+}
+
+/// Whether libvirt can make new volumes in a pool of type `kind`. iSCSI,
+/// SCSI and multipath pools only list the LUNs the storage already has.
+pub fn makes_volumes(kind: &str) -> bool {
+    !matches!(kind, "iscsi" | "iscsi-direct" | "scsi" | "mpath")
+}
+
+/// The formats a new disk in a pool of type `kind` can have, the usual
+/// first: qcow2 or raw in a directory, raw only on a block device.
+pub fn formats_for(kind: &str) -> &'static [&'static str] {
+    if holds_block_devices(kind) {
+        &["raw"]
+    } else {
+        &["qcow2", "raw"]
+    }
+}
+
+/// A new disk's volume name in a pool of type `kind`: `vm.qcow2` or
+/// `vm.img` for a file, plain `vm` for a block device (a zvol named
+/// `vm.qcow2` would still be raw).
+pub fn volume_name(base: &str, format: &str, kind: &str) -> String {
+    if holds_block_devices(kind) {
+        base.to_owned()
+    } else if format == "raw" {
+        format!("{base}.img")
+    } else {
+        format!("{base}.{format}")
     }
 }
 

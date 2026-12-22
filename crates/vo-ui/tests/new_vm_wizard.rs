@@ -1184,3 +1184,95 @@ fn wizard_ready_windows_98_advanced() {
     });
     assert_snapshot!("wizard_ready_windows_98_advanced", image);
 }
+
+fn zfs_pool() -> vo_libvirt::PoolInfo {
+    vo_libvirt::PoolInfo {
+        name: "tank".into(),
+        active: true,
+        path: Some("/dev/zvol/tank".into()),
+        available: 500 << 30,
+        capacity: 1 << 40,
+        allocation: 0,
+        kind: "zfs".into(),
+    }
+}
+
+/// Will picked qcow2 for a disk on his ZFS pool and got a zvol named
+/// `.qcow2`, raw inside, attached as a file: the VM wouldn't start. A ZFS
+/// or LVM pool offers raw only, and the disk is its block device.
+#[gpui::test]
+fn a_zfs_pool_offers_only_raw_and_the_disk_is_its_block_device(cx: &mut TestAppContext) {
+    let (view, cx, events) = wizard_with(cx, vec![host_with_pools(vec![zfs_pool()])]);
+    type_into(cx, "iso-path", "/isos/minix.iso");
+    click(cx, "wizard-next");
+    assert!(cx.debug_bounds("pool-tank").is_some());
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Disk);
+    click(cx, "disk-advanced");
+    assert!(
+        cx.debug_bounds("disk-format-qcow2").is_none(),
+        "qcow2 is not offered on ZFS"
+    );
+    assert!(cx.debug_bounds("disk-format-raw").is_some());
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    click(cx, "wizard-finish");
+    let events = events.borrow();
+    let [WizardEvent::Create { volumes, xml, .. }] = events.as_slice() else {
+        panic!("one Create, got {events:?}")
+    };
+    assert_eq!(volumes[0].pool, "tank");
+    assert_eq!(volumes[0].format, "raw");
+    assert!(!volumes[0].name.contains('.'), "{}", volumes[0].name);
+    let disk = xml
+        .split("<disk ")
+        .find(|d| d.contains("device=\"disk\""))
+        .unwrap();
+    assert!(disk.starts_with("type=\"block\""), "{disk}");
+    assert!(
+        disk.contains(&format!("dev=\"/dev/zvol/tank/{}\"", volumes[0].name)),
+        "{disk}"
+    );
+    assert!(disk.contains("type=\"raw\""), "{disk}");
+}
+
+/// When the host can't make the VM (a pool that can't create its disk),
+/// the window says why, not the "no domain named …" that powering on the
+/// VM that was never made adds after it. Found by the real-host test on
+/// an LVM pool.
+#[gpui::test]
+fn a_vm_the_host_could_not_make_says_why_not_that_it_cant_power_on(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(0, Rc::new(Recorder::default()));
+        w
+    });
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Failed {
+                name: "fedora41".into(),
+                action: HostCommand::define(String::new()).verb(),
+                error: "lvcreate failed: Volume group \"vg0\" has insufficient free space".into(),
+            },
+            cx,
+        );
+        w.apply(
+            0,
+            HostEvent::Failed {
+                name: "fedora41".into(),
+                action: HostCommand::Start(String::new()).verb(),
+                error: "no domain named fedora41".into(),
+            },
+            cx,
+        );
+    });
+    let notice = view.read_with(cx, |w, _| w.notice().map(str::to_owned));
+    assert!(
+        notice
+            .as_deref()
+            .is_some_and(|n| n.contains("insufficient free space")),
+        "{notice:?}"
+    );
+}

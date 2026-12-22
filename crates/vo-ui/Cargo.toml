@@ -15,6 +15,7 @@ vo-model.workspace = true
 vo-core = { workspace = true, default-features = false }
 vo-libvirt = { workspace = true, default-features = false }
 futures.workspace = true
+log.workspace = true
 vo-vnc.workspace = true
 image.workspace = true
 raw-window-handle = "0.6"

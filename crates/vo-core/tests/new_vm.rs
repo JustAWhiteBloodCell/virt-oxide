@@ -23,6 +23,7 @@ fn pool() -> StorageChoice {
     StorageChoice {
         pool: "default".into(),
         dir: "/var/lib/libvirt/images".into(),
+        kind: "dir".into(),
     }
 }
 
@@ -265,6 +266,7 @@ fn bhyve_pool() -> StorageChoice {
     StorageChoice {
         pool: "vms".into(),
         dir: "/vm-images/vms".into(),
+        kind: "dir".into(),
     }
 }
 
@@ -489,4 +491,64 @@ fn a_host_without_spice_gets_a_vnc_console() {
     )
     .to_xml();
     assert!(xml.contains("<graphics type=\"spice\""), "{xml}");
+}
+
+/// A new VM's disk in a ZFS or LVM pool is a raw volume named after the VM
+/// (no `.qcow2`), attached as the block device it is. Will's first VM on a
+/// ZFS pool got `vm.qcow2`, raw inside, attached as a file, and wouldn't
+/// start.
+#[test]
+fn a_disk_in_a_zfs_or_lvm_pool_is_a_raw_block_device() {
+    let db = OsDb::builtin();
+    for (kind, dir) in [("zfs", "/dev/zvol/tank"), ("logical", "/dev/vg0")] {
+        let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps(), &[]);
+        vm.storage = Some(StorageChoice {
+            pool: "fast".into(),
+            dir: dir.into(),
+            kind: kind.into(),
+        });
+        // Even when qcow2 was picked in a directory pool first.
+        vm.disk_format = vo_core::new_vm::DiskFormat::Qcow2;
+        assert_eq!(vm.disk_formats(), [vo_core::new_vm::DiskFormat::Raw]);
+        let vols = vm.volumes();
+        assert_eq!(vols.len(), 1);
+        assert_eq!(vols[0].name, "fedora41", "{kind}");
+        assert_eq!(vols[0].format, "raw", "{kind}");
+        let xml = vm.to_xml();
+        let disk = xml
+            .split("<disk ")
+            .find(|d| d.contains("device=\"disk\""))
+            .unwrap();
+        assert!(disk.starts_with("type=\"block\""), "{kind}: {disk}");
+        assert!(disk.contains(&format!("dev=\"{dir}/fedora41\"")), "{disk}");
+        assert!(disk.contains("type=\"raw\""), "{disk}");
+    }
+    // A directory pool still offers both, qcow2 first.
+    let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps(), &[]);
+    vm.storage = Some(pool());
+    assert_eq!(
+        vm.disk_formats(),
+        [
+            vo_core::new_vm::DiskFormat::Qcow2,
+            vo_core::new_vm::DiskFormat::Raw
+        ]
+    );
+    assert_eq!(vm.volumes()[0].name, "fedora41.qcow2");
+}
+
+/// Every new UEFI VM on QEMU asks for flash firmware with its own
+/// variables, so libvirt never picks a stateless SEV or TDX image.
+#[test]
+fn new_uefi_vms_ask_for_firmware_that_keeps_its_variables() {
+    let db = OsDb::builtin();
+    for id in ["win11", "fedora41", "ubuntu24.04"] {
+        let Some(p) = db.profile(id) else { continue };
+        let mut vm = NewVm::new(&p, &caps(), &[]);
+        vm.storage = Some(pool());
+        let xml = vm.to_xml();
+        assert!(
+            xml.contains("<loader type=\"pflash\" stateless=\"no\""),
+            "{id}: {xml}"
+        );
+    }
 }

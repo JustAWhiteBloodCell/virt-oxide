@@ -126,6 +126,7 @@ fn an_ova_becomes_a_new_vm() {
     vm.storage = Some(StorageChoice {
         pool: "default".into(),
         dir: "/pool".into(),
+        kind: "dir".into(),
     });
     assert_eq!(vm.volumes().len(), 2);
     let d = Domain::parse(&vm.to_xml()).unwrap();

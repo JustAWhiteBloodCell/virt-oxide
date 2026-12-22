@@ -199,18 +199,38 @@ impl SettingsDialog {
         self
     }
 
-    /// Pools a new disk can go in: active, with a directory.
-    fn disk_pools(&self) -> Vec<(String, String)> {
-        let mut pools: Vec<(String, String)> = self
+    /// Pools a new disk can go in: active, with a directory (or a `/dev`
+    /// one for ZFS and LVM), as (name, directory, libvirt pool type).
+    fn disk_pools(&self) -> Vec<(String, String, String)> {
+        let mut pools: Vec<(String, String, String)> = self
             .resources
             .pools
             .iter()
-            .filter(|p| p.active)
-            .filter_map(|p| Some((p.name.clone(), p.path.clone()?)))
+            .filter(|p| p.active && vo_core::storage::makes_volumes(&p.kind))
+            .filter_map(|p| Some((p.name.clone(), p.path.clone()?, p.kind.clone())))
             .collect();
         // libvirt's usual pool first.
-        pools.sort_by_key(|(n, _)| n != "default");
+        pools.sort_by_key(|(n, ..)| n != "default");
         pools
+    }
+
+    /// A free name for this VM's next new disk in a pool of type `kind`,
+    /// and its format: qcow2 in a directory, raw on a block device.
+    fn new_disk_name(&self, kind: &str, skip: Option<&str>) -> (String, String) {
+        let format = vo_core::storage::formats_for(kind)[0];
+        let taken: Vec<String> = self
+            .disks()
+            .into_iter()
+            .filter_map(|d| d.source)
+            .chain(self.new_volumes.iter().map(|(p, _)| p.clone()))
+            .filter(|p| Some(p.as_str()) != skip)
+            .collect();
+        let vm = self.domain.name().to_owned();
+        let name = (1..)
+            .map(|i| vo_core::storage::volume_name(&format!("{vm}-{i}"), format, kind))
+            .find(|n| !taken.iter().any(|t| t.ends_with(&format!("/{n}"))))
+            .expect("a free name exists");
+        (name, format.to_owned())
     }
 
     /// Disk images that OK will create.
@@ -221,20 +241,10 @@ impl SettingsDialog {
     /// Adds a new 40 GiB qcow2 hard disk in the host's first pool and
     /// shows it. Does nothing if the host has no pool to put it in.
     pub fn add_hard_disk(&mut self, cx: &mut Context<Self>) {
-        let Some((pool, dir)) = self.disk_pools().into_iter().next() else {
+        let Some((pool, dir, kind)) = self.disk_pools().into_iter().next() else {
             return;
         };
-        let taken: Vec<String> = self
-            .disks()
-            .into_iter()
-            .filter_map(|d| d.source)
-            .chain(self.new_volumes.iter().map(|(p, _)| p.clone()))
-            .collect();
-        let vm = self.domain.name().to_owned();
-        let name = (1..)
-            .map(|i| format!("{vm}-{i}.qcow2"))
-            .find(|n| !taken.iter().any(|t| t.ends_with(&format!("/{n}"))))
-            .expect("a free name exists");
+        let (name, format) = self.new_disk_name(&kind, None);
         let path = format!("{}/{name}", dir.trim_end_matches('/'));
         let target = self.edited.add_disk(&NewDisk::file(&path, DiskBus::Virtio));
         self.new_volumes.push((
@@ -243,7 +253,7 @@ impl SettingsDialog {
                 pool,
                 name,
                 capacity: 40 * GIB * 1024,
-                format: "qcow2".into(),
+                format,
                 source: None,
                 pool_dir: None,
             },
@@ -272,17 +282,22 @@ impl SettingsDialog {
 
     /// Moves the current page's new disk to another pool.
     pub fn set_new_disk_pool(&mut self, pool: String, cx: &mut Context<Self>) {
-        let Some((_, dir)) = self.disk_pools().into_iter().find(|(n, _)| *n == pool) else {
+        let Some((_, dir, kind)) = self.disk_pools().into_iter().find(|(n, ..)| *n == pool) else {
             return;
         };
         let SettingsPage::Disk(i) = self.page else {
             return;
         };
-        let Some(target) = self.disks().get(i).map(|d| d.target.clone()) else {
+        let Some(disk) = self.disks().get(i).cloned() else {
             return;
         };
+        let target = disk.target;
+        // Named and formatted for its new pool: a ZFS or LVM volume is raw.
+        let (name, format) = self.new_disk_name(&kind, disk.source.as_deref());
         if let Some((path, v)) = self.current_new_volume() {
             v.pool = pool;
+            v.name = name;
+            v.format = format;
             *path = format!("{}/{}", dir.trim_end_matches('/'), v.name);
             let path = path.clone();
             let _ = self.edited.set_media(&target, Some(&path));
@@ -1212,7 +1227,7 @@ impl SettingsDialog {
                 let pools: Vec<(String, String)> = self
                     .disk_pools()
                     .into_iter()
-                    .map(|(n, _)| (n.clone(), n))
+                    .map(|(n, ..)| (n.clone(), n))
                     .collect();
                 page = page
                     .child(self.stepper(

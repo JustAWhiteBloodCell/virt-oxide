@@ -15,8 +15,19 @@ const GIB: u64 = 1024 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageChoice {
     pub pool: String,
-    /// The pool's directory, where the image will live.
+    /// The pool's directory, where the image will live (`/dev/zvol/tank`
+    /// for a ZFS pool, `/dev/vg0` for LVM).
     pub dir: String,
+    /// libvirt's pool type: `dir`, `zfs`, `logical`…
+    pub kind: String,
+}
+
+impl StorageChoice {
+    /// The pool's volumes are block devices: raw, with no file name
+    /// extension, attached as `<disk type='block'>`.
+    pub fn holds_block_devices(&self) -> bool {
+        crate::storage::holds_block_devices(&self.kind)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -339,25 +350,42 @@ impl NewVm {
         self.domain_type == "bhyve"
     }
 
-    /// As chosen under QEMU; bhyve reads raw images only.
-    fn image_format(&self) -> &'static str {
-        if self.is_bhyve() {
-            "raw"
+    /// The formats the new disk can have: qcow2 or raw in a directory
+    /// under QEMU, raw only on bhyve or a pool of block devices (ZFS, LVM).
+    pub fn disk_formats(&self) -> &'static [DiskFormat] {
+        if self.is_bhyve()
+            || self
+                .storage
+                .as_ref()
+                .is_some_and(|s| s.holds_block_devices())
+        {
+            &[DiskFormat::Raw]
         } else {
-            self.disk_format.as_str()
+            &[DiskFormat::Qcow2, DiskFormat::Raw]
         }
     }
 
-    fn image_ext(&self) -> &'static str {
-        if self.image_format() == "raw" {
-            "img"
+    /// The new disk's format: as chosen, where the pool and hypervisor
+    /// allow it.
+    pub fn image_format(&self) -> &'static str {
+        let formats = self.disk_formats();
+        if formats.contains(&self.disk_format) {
+            self.disk_format.as_str()
         } else {
-            "qcow2"
+            formats[0].as_str()
         }
+    }
+
+    fn pool_kind(&self) -> &str {
+        self.storage.as_ref().map_or("dir", |s| s.kind.as_str())
+    }
+
+    fn volume_name(&self, base: &str) -> String {
+        crate::storage::volume_name(base, self.image_format(), self.pool_kind())
     }
 
     fn disk_file_name(&self) -> String {
-        format!("{}.{}", self.name.trim(), self.image_ext())
+        self.volume_name(self.name.trim())
     }
 
     /// A VMware VM's settings on top of its OS's defaults. Its disks are
@@ -419,11 +447,10 @@ impl NewVm {
     /// File names, in the pool, of the converted copies of `imports`.
     fn import_names(&self) -> Vec<String> {
         let base = self.name.trim();
-        let ext = self.image_ext();
         (0..self.imports.len())
             .map(|i| match i {
-                0 => format!("{base}.{ext}"),
-                n => format!("{base}-{}.{ext}", n + 1),
+                0 => self.volume_name(base),
+                n => self.volume_name(&format!("{base}-{}", n + 1)),
             })
             .collect()
     }

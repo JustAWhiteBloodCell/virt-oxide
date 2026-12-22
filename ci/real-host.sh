@@ -6,6 +6,8 @@
 #
 #   ci/real-host.sh setup     # as root; prints the pools it made
 #   ci/real-host.sh libs BIN… # as root: installs the libraries BIN… lack
+#   ci/real-host.sh guest     # as root: a small Linux guest (Ubuntu's cloud
+#                             # kernel and initrd) in /var/lib/libvirt/boot
 #
 # CI runs it on Ubuntu runners and inside a Fedora VM (.github/workflows/
 # ci.yml, "real-host" jobs). The pools are on sparse loop files, so they
@@ -98,6 +100,16 @@ setup)
     if have getenforce; then echo "SELinux: $(getenforce)"; fi
     echo "VO_REAL_POOLS=$pools"
     ;;
+guest)
+    # Boots to the initrd's shell with no disk, and drives a USB tablet.
+    dir=/var/lib/libvirt/boot
+    mkdir -p "$dir"
+    base=https://cloud-images.ubuntu.com/noble/current/unpacked/noble-server-cloudimg-amd64
+    curl -sSfL -o "$dir/vmlinuz" "$base-vmlinuz-generic"
+    curl -sSfL -o "$dir/initrd" "$base-initrd-generic"
+    chmod 644 "$dir/vmlinuz" "$dir/initrd"
+    ls -l "$dir"
+    ;;
 libs)
     shift
     # Test binaries built on another distro: whatever shared library they
@@ -111,7 +123,7 @@ libs)
     done
     ;;
 *)
-    echo "usage: $0 setup | libs BIN..." >&2
+    echo "usage: $0 setup | guest | libs BIN..." >&2
     exit 2
     ;;
 esac

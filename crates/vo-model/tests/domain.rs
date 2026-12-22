@@ -117,6 +117,32 @@ fn set_firmware_uses_libvirt_autoselection() {
     assert!(!d.to_xml().contains("efi"));
 }
 
+/// libvirt 12 takes a stateless image (Ubuntu's AMD SEV build,
+/// OVMF.amdsev.fd, which sorts first) for UEFI without Secure Boot unless
+/// asked for flash firmware that keeps its variables. AppArmor then
+/// refuses the VM. QEMU VMs ask for that; bhyve has its own firmware.
+#[test]
+fn uefi_asks_for_flash_firmware_that_keeps_its_variables() {
+    for secure_boot in [false, true] {
+        let mut d = Domain::parse(LEGACY_LOADER).unwrap();
+        d.set_firmware(Firmware::Uefi { secure_boot });
+        let xml = d.to_xml();
+        assert!(
+            xml.contains("<loader type=\"pflash\" stateless=\"no\" />")
+                || xml.contains("<loader type=\"pflash\" stateless=\"no\"/>"),
+            "{xml}"
+        );
+        assert_eq!(d.firmware(), Firmware::Uefi { secure_boot });
+        d.set_firmware(Firmware::Bios);
+        assert!(!d.to_xml().contains("<loader"), "{}", d.to_xml());
+    }
+    let mut bhyve =
+        Domain::parse("<domain type='bhyve'><name>b</name><os><type>hvm</type></os></domain>")
+            .unwrap();
+    bhyve.set_firmware(Firmware::Uefi { secure_boot: false });
+    assert!(!bhyve.to_xml().contains("<loader"), "{}", bhyve.to_xml());
+}
+
 #[test]
 fn rejects_non_domain_xml() {
     assert!(matches!(

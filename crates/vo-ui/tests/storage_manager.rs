@@ -102,6 +102,41 @@ fn picking_raw_renames_the_new_disk(cx: &mut TestAppContext) {
     assert_eq!((name.as_str(), format.as_str()), ("disk1.raw", "raw"));
 }
 
+/// A ZFS or LVM pool holds raw volumes only: qcow2 isn't offered there,
+/// and new disks get plain names.
+#[gpui::test]
+fn a_zfs_pool_makes_raw_volumes_only(cx: &mut TestAppContext) {
+    let (view, cx, events) = manager(cx);
+    let mut storage = fixtures::demo_storage();
+    storage.pools.push(vo_libvirt::PoolInfo {
+        name: "tank".into(),
+        active: true,
+        path: Some("/dev/zvol/tank".into()),
+        available: 500 * GIB,
+        capacity: 1000 * GIB,
+        allocation: 0,
+        kind: "zfs".into(),
+    });
+    view.update(cx, |m, cx| m.set_storage(storage, cx));
+    click(cx, "sto-pool-tank");
+    click(cx, "sto-new");
+    assert!(
+        cx.debug_bounds("sto-fmt-qcow2").is_none(),
+        "no qcow2 on ZFS"
+    );
+    view.update(cx, |m, cx| m.set_size_text("8G", cx));
+    click(cx, "sto-go");
+    assert_eq!(
+        ran(&events),
+        Some(StorageOp::Create {
+            pool: "tank".into(),
+            name: "disk1".into(),
+            capacity: 8 * GIB,
+            format: "raw".into(),
+        })
+    );
+}
+
 #[gpui::test]
 fn expanding_a_disk_in_use_is_refused_with_the_reason(cx: &mut TestAppContext) {
     let (view, cx, events) = manager(cx);

@@ -281,6 +281,46 @@ fn a_new_hard_disk_is_created_in_a_pool_on_ok(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |d, _| d.new_volumes().len()), 1);
 }
 
+/// A new disk moved onto a ZFS pool becomes a raw volume named without
+/// `.qcow2`, attached as a block device.
+#[gpui::test]
+fn a_new_disk_on_a_zfs_pool_is_a_raw_block_device(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let mut res = resources();
+    res.pools.push(vo_libvirt::PoolInfo {
+        name: "tank".into(),
+        active: true,
+        path: Some("/dev/zvol/tank".into()),
+        available: 900 << 30,
+        kind: "zfs".into(),
+        ..Default::default()
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx).with_resources(res)
+    });
+    cx.run_until_parked();
+    click(cx, "add-disk");
+    click(cx, "disk-pool-tank");
+    let vols = view.read_with(cx, |d, _| d.new_volumes());
+    assert_eq!(vols[0].pool, "tank");
+    assert_eq!(vols[0].name, "arch-gpu-1");
+    assert_eq!(vols[0].format, "raw");
+    let xml = saved(&view, cx).to_xml();
+    let disk = xml
+        .split("<disk ")
+        .find(|d| d.contains("/dev/zvol/tank/arch-gpu-1"))
+        .expect("the disk is on the pool");
+    assert!(disk.starts_with("type=\"block\""), "{disk}");
+    assert!(disk.contains("type=\"raw\""), "{disk}");
+    // And back to a folder: qcow2 again.
+    click(cx, "disk-pool-default");
+    let vols = view.read_with(cx, |d, _| d.new_volumes());
+    assert_eq!(
+        (vols[0].name.as_str(), vols[0].format.as_str()),
+        ("arch-gpu-1.qcow2", "qcow2")
+    );
+}
+
 #[gpui::test]
 fn without_a_pool_there_is_no_new_disk(cx: &mut TestAppContext) {
     let (view, cx) = dialog(cx);

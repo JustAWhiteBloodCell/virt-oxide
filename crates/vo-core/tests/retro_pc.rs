@@ -34,6 +34,7 @@ fn new_vm(id: &str) -> NewVm {
     vm.storage = Some(StorageChoice {
         pool: "default".into(),
         dir: "/var/lib/libvirt/images".into(),
+        kind: "dir".into(),
     });
     vm
 }

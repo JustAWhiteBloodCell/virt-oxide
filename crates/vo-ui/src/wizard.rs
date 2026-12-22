@@ -342,10 +342,12 @@ impl NewVmWizard {
             .resources
             .pools
             .iter()
+            .filter(|p| vo_core::storage::makes_volumes(&p.kind))
             .filter_map(|p| {
                 Some(StorageChoice {
                     pool: p.name.clone(),
                     dir: p.path.clone()?,
+                    kind: p.kind.clone(),
                 })
             })
             .collect();
@@ -354,6 +356,7 @@ impl NewVmWizard {
             pools.push(StorageChoice {
                 pool: DEFAULT_POOL.into(),
                 dir: DEFAULT_POOL_DIR.into(),
+                kind: "dir".into(),
             });
         }
         pools
@@ -1385,10 +1388,12 @@ impl NewVmWizard {
                 self.vm.os.name, self.vm.os.disk_gib
             )))
             .child(div().text_color(t.text_muted).child(format!(
-                "{} file, {} bus.",
-                match self.vm.disk_format {
-                    DiskFormat::Qcow2 => "One qcow2",
-                    DiskFormat::Raw => "One raw",
+                "One {} {}, {} bus.",
+                self.vm.image_format(),
+                if self.vm.storage.as_ref().is_some_and(|s| s.holds_block_devices()) {
+                    "volume"
+                } else {
+                    "file"
                 },
                 bus_label(&self.vm.disk_bus)
             )))
@@ -1421,10 +1426,17 @@ impl NewVmWizard {
             ("scsi", "SCSI", DiskBus::Scsi),
             ("ide", "IDE", DiskBus::Ide),
         ];
-        let formats = [
-            ("qcow2", "qcow2", DiskFormat::Qcow2),
-            ("raw", "raw", DiskFormat::Raw),
-        ];
+        let formats: Vec<(&str, DiskFormat)> = self
+            .vm
+            .disk_formats()
+            .iter()
+            .map(|&f| (f.as_str(), f))
+            .collect();
+        let block = self
+            .vm
+            .storage
+            .as_ref()
+            .is_some_and(|s| s.holds_block_devices());
         let hint = |text: &'static str| {
             div()
                 .pl(px(LABEL_W + 6.))
@@ -1460,17 +1472,21 @@ impl NewVmWizard {
                     .items_center()
                     .gap(px(6.))
                     .child(self.label("Format"))
-                    .children(formats.map(|(slug, label, f)| {
-                        let on = self.vm.disk_format == f;
-                        self.chip(format!("disk-format-{slug}"), label.into(), on)
+                    .children(formats.into_iter().map(|(slug, f)| {
+                        let on = self.vm.image_format() == f.as_str();
+                        self.chip(format!("disk-format-{slug}"), slug.into(), on)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.set_disk_format(f, cx)
                             }))
                     })),
             )
-            .child(hint(
-                "qcow2 grows as the guest writes and can take snapshots while off. raw is a little faster.",
-            ))
+            .child(hint(if block {
+                "This pool's volumes are block devices (ZFS or LVM), which hold the disk as raw."
+            } else if self.vm.disk_formats().len() == 1 {
+                "bhyve reads raw disks only."
+            } else {
+                "qcow2 grows as the guest writes and can take snapshots while off. raw is a little faster."
+            }))
     }
 
     /// How the VM is run: KVM or QEMU's emulator, the PC it is, its CPU.

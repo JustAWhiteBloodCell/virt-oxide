@@ -188,6 +188,40 @@ impl NewDisk {
 
 /// QEMU's name for a disk image's format, from its file name: `qcow2`,
 /// `vmdk` (VMware), `vdi` (VirtualBox), `vhdx` and `vpc` (Hyper-V), or `raw`.
+/// Whether `path` is a block device rather than an image file: the
+/// volumes of ZFS, LVM, disk and iSCSI pools all live under `/dev`.
+pub fn is_block_device(path: &str) -> bool {
+    path.starts_with("/dev/")
+}
+
+/// `<disk type>` for a source at `path`: `block` for a device, `file`
+/// otherwise.
+fn source_type(path: &str) -> &'static str {
+    if is_block_device(path) {
+        "block"
+    } else {
+        "file"
+    }
+}
+
+/// `<source dev>` for a device, `<source file>` for an image.
+fn source_element(path: &str) -> Element {
+    let mut source = Element::new("source");
+    let attr = if is_block_device(path) { "dev" } else { "file" };
+    source.attributes.insert(attr.into(), path.into());
+    source
+}
+
+/// The format QEMU should read the disk at `path` as. A block device
+/// holds the guest's bytes as they are, whatever its name says.
+fn disk_format(path: &str) -> &'static str {
+    if is_block_device(path) {
+        "raw"
+    } else {
+        image_format(path)
+    }
+}
+
 pub fn image_format(path: &str) -> &'static str {
     let ext = path
         .rsplit_once('.')
@@ -417,6 +451,23 @@ impl Domain {
                     .position(|n| n.as_element().is_some_and(|e| e.name == "type"))
                     .map_or(0, |i| i + 1);
                 os.children.insert(at, XMLNode::Element(fw));
+                // Flash firmware that keeps its variables. Without this,
+                // libvirt 12 may pick a stateless image such as Ubuntu's
+                // AMD SEV build (OVMF.amdsev.fd), which AppArmor refuses
+                // and which loses the boot entries the guest installs.
+                // bhyve has its own firmware and autoselection.
+                if self
+                    .root
+                    .attributes
+                    .get("type")
+                    .is_none_or(|t| t != "bhyve")
+                {
+                    let os = child_or_insert(&mut self.root, "os");
+                    let mut loader = Element::new("loader");
+                    loader.attributes.insert("type".into(), "pflash".into());
+                    loader.attributes.insert("stateless".into(), "no".into());
+                    os.children.insert(at + 1, XMLNode::Element(loader));
+                }
             }
         }
         if matches!(firmware, Firmware::Uefi { .. }) {
@@ -617,15 +668,15 @@ impl Domain {
         let mut driver = Element::new("driver");
         driver.attributes.insert("name".into(), "qemu".into());
         let format = match &new.device {
-            DiskDevice::Disk => new.source.as_deref().map_or("raw", image_format),
+            DiskDevice::Disk => new.source.as_deref().map_or("raw", disk_format),
             _ => "raw",
         };
         driver.attributes.insert("type".into(), format.into());
         disk.children.push(XMLNode::Element(driver));
         if let Some(path) = &new.source {
-            let mut source = Element::new("source");
-            source.attributes.insert("file".into(), path.clone());
-            disk.children.push(XMLNode::Element(source));
+            disk.attributes
+                .insert("type".into(), source_type(path).into());
+            disk.children.push(XMLNode::Element(source_element(path)));
         }
         let mut t = Element::new("target");
         t.attributes.insert("dev".into(), target.clone());
@@ -728,9 +779,16 @@ impl Domain {
             .ok_or_else(|| ModelError::NoSuchDisk(target.to_owned()))?;
         remove_children(disk, "source");
         if let Some(path) = iso {
-            disk.attributes.insert("type".into(), "file".into());
-            let mut source = Element::new("source");
-            source.attributes.insert("file".into(), path.into());
+            disk.attributes
+                .insert("type".into(), source_type(path).into());
+            let source = source_element(path);
+            if disk.attributes.get("device").is_none_or(|d| d == "disk")
+                && let Some(driver) = disk.get_mut_child("driver")
+            {
+                driver
+                    .attributes
+                    .insert("type".into(), disk_format(path).into());
+            }
             // libvirt wants <source> before <target>.
             let at = disk
                 .children

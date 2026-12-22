@@ -185,8 +185,8 @@ impl StorageManager {
         self.tool = Some(tool);
         match tool {
             Tool::New => {
-                self.format = "qcow2".into();
-                self.name_text = self.free_name("qcow2");
+                self.format = self.formats_here()[0].into();
+                self.name_text = self.free_name(&self.format);
                 self.size_text = "40 GiB".into();
             }
             Tool::Expand => {
@@ -197,8 +197,18 @@ impl StorageManager {
             }
             Tool::Convert => {
                 let v = vol.expect("checked");
-                self.format = if v.format == "qcow2" { "raw" } else { "qcow2" }.into();
-                self.name_text = converted_name(&v.name, &self.format);
+                let other = if v.format == "qcow2" { "raw" } else { "qcow2" };
+                self.format = if self.formats_here().contains(&other) {
+                    other
+                } else {
+                    self.formats_here()[0]
+                }
+                .into();
+                self.name_text = if self.block_pool() {
+                    format!("{}-{}", v.name, self.format)
+                } else {
+                    converted_name(&v.name, &self.format)
+                };
             }
             Tool::Compact | Tool::Delete => {}
         }
@@ -256,9 +266,27 @@ impl StorageManager {
         self.view.users.get(&vol.path).map_or(&[], Vec::as_slice)
     }
 
+    /// The formats a disk in the selected pool can have: raw only on a
+    /// block device pool (ZFS, LVM).
+    fn formats_here(&self) -> &'static [&'static str] {
+        vo_core::storage::formats_for(self.pool_info().map_or("dir", |p| p.kind.as_str()))
+    }
+
+    fn block_pool(&self) -> bool {
+        self.pool_info()
+            .is_some_and(|p| vo_core::storage::holds_block_devices(&p.kind))
+    }
+
     fn free_name(&self, format: &str) -> String {
+        let block = self.block_pool();
         (1..)
-            .map(|i| format!("disk{i}.{format}"))
+            .map(|i| {
+                if block {
+                    format!("disk{i}")
+                } else {
+                    format!("disk{i}.{format}")
+                }
+            })
             .find(|n| !self.volumes().iter().any(|v| &v.name == n))
             .expect("a free name exists")
     }
@@ -635,8 +663,17 @@ impl StorageManager {
                 div()
                     .flex()
                     .gap(px(24.))
-                    .child(option("qcow2", "Grows as it fills; snapshots"))
-                    .child(option("raw", "Full size up front; a little faster")),
+                    .when(!self.block_pool(), |d| {
+                        d.child(option("qcow2", "Grows as it fills; snapshots"))
+                    })
+                    .child(option(
+                        "raw",
+                        if self.block_pool() {
+                            "The only format a ZFS or LVM volume holds"
+                        } else {
+                            "Full size up front; a little faster"
+                        },
+                    )),
             )
     }
 

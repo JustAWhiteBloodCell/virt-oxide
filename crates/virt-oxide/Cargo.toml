@@ -15,6 +15,16 @@ vo-libvirt.workspace = true
 vo-ui.workspace = true
 env_logger.workspace = true
 
+[dev-dependencies]
+vo-model.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { workspace = true, features = ["x11", "wayland"] }
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+
+# tests/session.rs moves a pointer in a real Wayland session with it.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+xkbcommon = "0.8"

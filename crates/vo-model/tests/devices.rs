@@ -546,3 +546,34 @@ fn a_vm_without_spice_has_no_clipboard_to_share() {
         "VNC has no such setting"
     );
 }
+
+/// A ZFS zvol or LVM volume lives under /dev: QEMU opens it as a block
+/// device, and it holds the guest's bytes as they are (raw), whatever its
+/// name says. Attached as a file, libvirt refuses to start the VM.
+#[test]
+fn a_volume_under_dev_is_attached_as_a_raw_block_device() {
+    let mut d = arch();
+    let t = d.add_disk(&NewDisk::file("/dev/zvol/tank/vm.qcow2", DiskBus::Virtio));
+    let xml = d.to_xml();
+    let disk = &xml[xml.find("/dev/zvol").unwrap() - 200..xml.find("/dev/zvol").unwrap() + 80];
+    assert!(disk.contains("type=\"block\""), "{disk}");
+    assert!(disk.contains("dev=\"/dev/zvol/tank/vm.qcow2\""), "{disk}");
+    assert!(disk.contains("type=\"raw\""), "{disk}");
+    assert!(!disk.contains("file="), "{disk}");
+    let again = Domain::parse(&xml).unwrap();
+    let added = again.disks().into_iter().find(|x| x.target == t).unwrap();
+    assert_eq!(added.source.as_deref(), Some("/dev/zvol/tank/vm.qcow2"));
+
+    // Moving a disk onto one (Settings, changing a new disk's pool) does
+    // the same, and back onto a file makes it a file again.
+    d.set_media(&t, Some("/dev/vg0/vm")).unwrap();
+    let xml = d.to_xml();
+    assert!(xml.contains("dev=\"/dev/vg0/vm\""), "{xml}");
+    d.set_media(&t, Some("/var/lib/libvirt/images/vm.qcow2"))
+        .unwrap();
+    let xml = d.to_xml();
+    let at = xml.find("images/vm.qcow2").unwrap();
+    let disk = &xml[at - 200..at];
+    assert!(disk.contains("type=\"file\""), "{disk}");
+    assert!(disk.contains("type=\"qcow2\""), "{disk}");
+}

@@ -201,9 +201,10 @@ fn main() {
     }
     if std::env::args().skip(1).any(|a| a == "--help" || a == "-h") {
         println!(
-            "Usage: virt-oxide [--uri URI ...] [--demo]\n\
+            "Usage: virt-oxide [--uri URI ...] [--open VM] [--demo]\n\
              \x20      virt-oxide --probe-gl VM [--uri URI] [--seconds N] [--multi-plane]\n\n\
              Opens the hosts you've added, or just the given libvirt URIs.\n\
+             --open VM opens that VM of the first host once it is listed.\n\
              --demo shows example hosts without touching libvirt.\n\
              --probe-gl reports what VM's SPICE OpenGL display hands over\n\
              (default host qemu:///system, for 10 seconds)."
@@ -212,6 +213,12 @@ fn main() {
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(LOG_FILTER)).init();
     let mode = mode_from_args();
+    let open_vm = {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        args.windows(2)
+            .find(|w| w[0] == "--open")
+            .map(|w| w[1].clone())
+    };
     gpui_platform::application().run(move |cx: &mut App| {
         cx.text_system()
             .add_fonts(vo_ui::assets::fonts())
@@ -254,6 +261,9 @@ fn main() {
             w.start_screenshot_refresh(cx);
             w.start_usage_refresh(cx);
             w.load_system_os_db(cx);
+            if let Some(name) = &open_vm {
+                w.open_when_listed(0, name);
+            }
             if let Some(a) = vo_ui::path_access::LocalAccess::detect() {
                 w.set_path_access(std::rc::Rc::new(a));
             }
