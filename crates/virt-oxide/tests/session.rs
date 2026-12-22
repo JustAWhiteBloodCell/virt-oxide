@@ -104,6 +104,10 @@ impl Vms {
                     xml.replace_range(at..end, "");
                 }
                 assert!(!xml.contains("com.redhat.spice.0"), "{xml}");
+                // Nor VMware's mouse: on a KVM host a Linux guest drives
+                // QEMU's vmmouse, an absolute pointer.
+                assert!(xml.contains("<features>"), "{xml}");
+                xml = xml.replacen("<features>", "<features><vmport state=\"off\"/>", 1);
             }
             hv.define_xml(&xml).expect("libvirt takes the VM");
             hv.start(name).expect("the VM starts");

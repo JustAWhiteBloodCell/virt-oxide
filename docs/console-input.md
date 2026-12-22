@@ -13,8 +13,9 @@ CI's `console-session` job runs it.
 - **Grab**: the console has the keyboard and mouse. Keys and clicks go to
   the guest.
 - **Absolute pointer**: the guest takes positions, so its cursor goes where
-  the host's is. A USB tablet the guest drives, a VNC console, or SPICE in
-  client mouse mode.
+  the host's is. A USB tablet the guest drives, QEMU's VMware mouse
+  (vmmouse, which Linux guests drive on KVM hosts), a VNC console, or SPICE
+  in client mouse mode.
 - **Relative pointer**: the guest takes motion, so its cursor moves by what
   the hand moves. A PS/2 mouse, or a USB tablet the guest has no driver for.
 
@@ -47,7 +48,7 @@ CI's `console-session` job runs it.
    Ctrl+Alt.
    (`a_relative_mouse_is_captured_by_a_click_and_moves_by_what_the_hand_moves`;
    real sessions: the same session test)
-7. **A tablet counts as absolute only once the guest drives it.** QEMU
+7. **A tablet (or vmmouse) counts as absolute only once the guest drives it.** QEMU
    makes a USB tablet the active mouse only when the guest's USB driver
    polls it. Until then (the BIOS, firmware menus, an installer's early
    boot, or a guest with no USB tablet driver, such as MINIX) QEMU uses the
