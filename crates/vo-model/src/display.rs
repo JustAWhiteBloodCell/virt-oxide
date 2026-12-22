@@ -92,6 +92,60 @@ impl Domain {
         self.set_display3d(&d);
     }
 
+    /// SPICE OpenGL: the SPICE display draws 3D itself and hands the
+    /// client GPU buffers, on a local socket only (buffers can't cross a
+    /// network), in place of rendering off-screen with egl-headless. Off
+    /// renders off-screen again and listens on 127.0.0.1. Turning it on
+    /// needs 3D and a SPICE display; returns whether the VM is as asked.
+    pub fn set_spice_gl(&mut self, on: bool) -> bool {
+        if !on {
+            if self.spice_gl() {
+                self.render_gl_off_screen();
+            }
+            return true;
+        }
+        let d3 = self.display3d();
+        if d3.accel == Accel::Basic {
+            return false;
+        }
+        let Some(devices) = self.root.get_mut_child("devices") else {
+            return false;
+        };
+        let is = |e: &Element, kind: &str| e.name == "graphics" && attr(e, "type") == Some(kind);
+        if !devices
+            .children
+            .iter()
+            .filter_map(XMLNode::as_element)
+            .any(|e| is(e, "spice"))
+        {
+            return false;
+        }
+        devices
+            .children
+            .retain(|n| !n.as_element().is_some_and(|e| is(e, "egl-headless")));
+        let spice = devices
+            .children
+            .iter_mut()
+            .filter_map(XMLNode::as_mut_element)
+            .find(|e| is(e, "spice"))
+            .expect("checked above");
+        for k in ["port", "tlsPort", "autoport", "listen"] {
+            spice.attributes.shift_remove(k);
+        }
+        remove_children(spice, "listen");
+        remove_children(spice, "gl");
+        let mut listen = Element::new("listen");
+        listen.attributes.insert("type".into(), "none".into());
+        spice.children.insert(0, XMLNode::Element(listen));
+        let mut gl = Element::new("gl");
+        gl.attributes.insert("enable".into(), "yes".into());
+        if let Some(n) = d3.render_node {
+            gl.attributes.insert("rendernode".into(), n);
+        }
+        spice.children.push(XMLNode::Element(gl));
+        true
+    }
+
     /// Switches 3D acceleration, rewriting only the elements it owns.
     pub fn set_display3d(&mut self, want: &Display3d) {
         self.clear_3d();
@@ -588,7 +642,28 @@ impl Domain {
                             remove_children(e, "alias");
                         }
                     }
-                    "graphics" => remove_children(e, "gl"),
+                    "graphics" => {
+                        let spice_gl = attr(e, "type") == Some("spice")
+                            && e.get_child("gl")
+                                .is_some_and(|gl| attr(gl, "enable") == Some("yes"));
+                        remove_children(e, "gl");
+                        if spice_gl {
+                            // SPICE OpenGL's local-only socket goes back to
+                            // a port, which remote consoles tunnel to.
+                            for k in ["port", "tlsPort", "autoport", "listen"] {
+                                e.attributes.shift_remove(k);
+                            }
+                            e.attributes.insert("port".into(), "-1".into());
+                            e.attributes.insert("autoport".into(), "yes".into());
+                            remove_children(e, "listen");
+                            let mut listen = Element::new("listen");
+                            listen.attributes.insert("type".into(), "address".into());
+                            listen
+                                .attributes
+                                .insert("address".into(), "127.0.0.1".into());
+                            e.children.insert(0, XMLNode::Element(listen));
+                        }
+                    }
                     _ => {}
                 }
             }

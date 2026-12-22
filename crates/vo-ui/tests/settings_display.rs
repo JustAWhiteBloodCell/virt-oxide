@@ -294,3 +294,105 @@ fn settings_display_venus() {
     });
     assert_snapshot!("settings_display_venus", image);
 }
+
+fn ticked(view: &Entity<SettingsDialog>, cx: &mut VisualTestContext) -> bool {
+    view.read_with(cx, |d, _| d.spice_gl())
+}
+
+/// SPICE OpenGL is a clearly named switch under 3D, off unless ticked,
+/// and says the console shows black while it is on.
+#[gpui::test]
+fn spice_opengl_is_off_until_ticked_and_warns_the_console_goes_black(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-display");
+    assert!(
+        cx.debug_bounds("settings-spice-gl").is_none(),
+        "2D has no OpenGL"
+    );
+    click(cx, "settings-accel-virgl");
+    assert!(!ticked(&view, cx));
+    assert!(!saved(&view, cx).spice_gl(), "off by default");
+    assert!(cx.debug_bounds("settings-spice-gl-black").is_none());
+
+    click(cx, "settings-spice-gl");
+    let d = saved(&view, cx);
+    assert!(d.spice_gl(), "{}", d.to_xml());
+    assert!(!d.to_xml().contains("egl-headless"), "{}", d.to_xml());
+    assert_eq!(
+        d.display3d().render_node.as_deref(),
+        Some("/dev/dri/renderD128")
+    );
+    assert!(
+        cx.debug_bounds("settings-spice-gl-black").is_some(),
+        "the switch says the console will be black"
+    );
+
+    click(cx, "settings-spice-gl");
+    assert!(!saved(&view, cx).spice_gl());
+    // Back to 2D takes OpenGL with it.
+    click(cx, "settings-spice-gl");
+    click(cx, "settings-accel-basic");
+    assert_eq!(view.read_with(cx, |d, _| d.pending_xml()), None);
+    assert!(!ticked(&view, cx));
+}
+
+#[gpui::test]
+fn a_spice_opengl_vm_opens_ticked_and_can_be_switched_off(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let mut domain = fixtures::arch_gpu();
+    domain.set_display3d(&vo_model::Display3d {
+        accel: Accel::Virgl,
+        render_node: Some("/dev/dri/renderD128".into()),
+    });
+    assert!(domain.set_spice_gl(true));
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        SettingsDialog::new(domain, fixtures::modern_caps(), cx)
+            .with_resources(fixtures::local_resources())
+    });
+    view.update(cx, |d, cx| d.show(SettingsPage::Display, cx));
+    assert!(ticked(&view, cx));
+    assert_eq!(
+        view.read_with(cx, |d, _| d.pending_xml()),
+        None,
+        "untouched"
+    );
+    click(cx, "settings-spice-gl");
+    let d = saved(&view, cx);
+    assert!(!d.spice_gl());
+    assert!(d.to_xml().contains("egl-headless"), "{}", d.to_xml());
+}
+
+/// GPU buffers can't cross the network, so a VM on a remote host keeps
+/// rendering off-screen.
+#[gpui::test]
+fn spice_opengl_cannot_be_ticked_for_a_remote_host(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx).with_resources(
+            vo_core::host::HostResources {
+                remote: true,
+                ..fixtures::local_resources()
+            },
+        )
+    });
+    view.update(cx, |d, cx| d.show(SettingsPage::Display, cx));
+    click(cx, "settings-accel-virgl");
+    click(cx, "settings-spice-gl");
+    assert!(!ticked(&view, cx));
+    assert!(!saved(&view, cx).spice_gl());
+}
+
+#[test]
+fn settings_display_spice_gl() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(760.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_resources(fixtures::local_resources());
+        d.show(SettingsPage::Display, cx);
+        d.set_accel(Accel::Virgl, cx);
+        d.set_spice_gl(true, cx);
+        d
+    });
+    assert_snapshot!("settings_display_spice_gl", image);
+}

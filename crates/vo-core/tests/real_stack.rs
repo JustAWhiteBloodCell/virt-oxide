@@ -175,6 +175,38 @@ fn libvirt_accepts_a_spice_gl_vm_switched_to_off_screen_3d() {
     assert!(back.displays().iter().any(|k| k == "egl-headless"));
 }
 
+/// The SPICE OpenGL switch in VM Settings, on and back off, gives XML
+/// libvirt takes: SPICE on a local socket with OpenGL, then a port again
+/// with egl-headless.
+#[test]
+fn libvirt_accepts_spice_opengl_switched_on_and_off_in_settings() {
+    let mut hv = real_or_skip!();
+    let xml = "<domain type='qemu'><name>vo-real-spicegl</name><memory unit='MiB'>64</memory>\
+        <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+        <graphics type='spice' port='-1' autoport='yes'><listen type='address' address='127.0.0.1'/></graphics>\
+        <video><model type='virtio'/></video>\
+        </devices></domain>";
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(xml).expect("the starting point is valid");
+    let mut d = Domain::parse(&c.0.domain_xml("vo-real-spicegl").unwrap()).unwrap();
+    d.set_display3d(&vo_model::Display3d {
+        accel: vo_model::Accel::Virgl,
+        render_node: None,
+    });
+    assert!(d.set_spice_gl(true));
+    c.define(&d.to_xml())
+        .unwrap_or_else(|e| panic!("libvirt refused SPICE OpenGL: {e}\n{}", d.to_xml()));
+    let mut back = Domain::parse(&c.0.domain_xml("vo-real-spicegl").unwrap()).unwrap();
+    assert!(back.spice_gl());
+    assert!(!back.displays().iter().any(|k| k == "egl-headless"));
+    assert!(back.set_spice_gl(false));
+    c.define(&back.to_xml())
+        .unwrap_or_else(|e| panic!("libvirt refused switching it off: {e}"));
+    let off = Domain::parse(&c.0.domain_xml("vo-real-spicegl").unwrap()).unwrap();
+    assert!(!off.spice_gl());
+    assert!(off.displays().iter().any(|k| k == "egl-headless"));
+}
+
 /// Will moved a disk from virtio to SATA next to a SATA CD and libvirt
 /// refused the save ("target 'sda' duplicated"). The real libvirt takes it.
 #[test]

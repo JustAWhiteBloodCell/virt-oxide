@@ -389,3 +389,76 @@ fn venus_leaves_hand_made_qemu_arguments_alone() {
     );
     assert!(!xml.contains(vo_model::SANDBOX_SPAWN_ENV), "{xml}");
 }
+
+const SPICE_VIRGL: &str = "<domain type='kvm'>
+  <name>ubuntu</name>
+  <devices>
+    <graphics type='spice' port='-1' autoport='yes'>
+      <listen type='address' address='127.0.0.1'/>
+      <image compression='off'/>
+    </graphics>
+    <video><model type='virtio'><acceleration accel3d='yes'/></model></video>
+    <graphics type='egl-headless'><gl rendernode='/dev/dri/renderD128'/></graphics>
+  </devices>
+</domain>";
+
+/// SPICE OpenGL draws on SPICE's own socket (a local one: GPU buffers
+/// can't cross a network), in place of egl-headless; off puts it back.
+#[test]
+fn spice_opengl_draws_3d_on_spices_own_local_socket_and_switches_back() {
+    let mut d = Domain::parse(SPICE_VIRGL).unwrap();
+    assert!(!d.spice_gl());
+    assert!(d.set_spice_gl(true));
+    let xml = d.to_xml();
+    assert!(d.spice_gl(), "{xml}");
+    assert!(!xml.contains("egl-headless"), "{xml}");
+    assert!(xml.contains("<listen type=\"none\""), "{xml}");
+    assert!(!xml.contains("127.0.0.1"), "{xml}");
+    assert!(!xml.contains("autoport"), "{xml}");
+    assert!(
+        xml.contains("<image compression=\"off\""),
+        "the rest stays: {xml}"
+    );
+    assert_eq!(
+        reparse(&d).display3d(),
+        virgl(Some("/dev/dri/renderD128")),
+        "{xml}"
+    );
+    assert!(reparse(&d).spice_gl());
+
+    assert!(d.set_spice_gl(false));
+    let xml = d.to_xml();
+    assert!(!d.spice_gl(), "{xml}");
+    assert_eq!(xml.matches("egl-headless").count(), 1, "{xml}");
+    assert!(xml.contains("address=\"127.0.0.1\""), "{xml}");
+    assert!(xml.contains("autoport=\"yes\""), "{xml}");
+    assert!(!xml.contains("type=\"none\""), "{xml}");
+    assert_eq!(reparse(&d).display3d(), virgl(Some("/dev/dri/renderD128")));
+}
+
+#[test]
+fn spice_opengl_needs_3d_and_a_spice_display() {
+    let mut basic =
+        Domain::parse(&SPICE_VIRGL.replace("<acceleration accel3d='yes'/>", "")).unwrap();
+    assert!(!basic.set_spice_gl(true));
+    assert!(!basic.spice_gl());
+    let mut vnc = vnc();
+    vnc.set_display3d(&virgl(None));
+    assert!(!vnc.set_spice_gl(true));
+    assert!(!vnc.spice_gl());
+}
+
+/// Changing 3D (or the render node) keeps SPICE OpenGL out: set_display3d
+/// always renders off-screen, and the switch goes on after it.
+#[test]
+fn changing_the_render_node_keeps_spice_opengl_on_the_new_node() {
+    let mut d = Domain::parse(SPICE_VIRGL).unwrap();
+    d.set_spice_gl(true);
+    d.set_display3d(&virgl(Some("/dev/dri/renderD129")));
+    d.set_spice_gl(true);
+    let xml = d.to_xml();
+    assert!(d.spice_gl(), "{xml}");
+    assert!(!xml.contains("egl-headless"), "{xml}");
+    assert_eq!(xml.matches("<listen").count(), 1, "{xml}");
+    assert_eq!(d.display3d(), virgl(Some("/dev/dri/renderD129")));
+}

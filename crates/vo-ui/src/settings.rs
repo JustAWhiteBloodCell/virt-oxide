@@ -136,6 +136,9 @@ pub struct SettingsDialog {
     /// 3D acceleration as edited; written into the definition at OK only
     /// if it changed, so an untouched VM keeps its XML as it is.
     d3: vo_model::Display3d,
+    /// SPICE OpenGL as edited (only with 3D, a SPICE display and a host
+    /// on this computer).
+    spice_gl: bool,
     plan: Result<FirmwarePlan, PlanError>,
     /// Drawn over the main window: no backdrop of its own.
     modal: bool,
@@ -165,6 +168,7 @@ impl SettingsDialog {
             vcpus: domain.vcpus(),
             selected: domain.firmware(),
             d3: domain.display3d(),
+            spice_gl: domain.spice_gl(),
             edited: domain.clone(),
             text: Vec::new(),
             nic_menu: false,
@@ -493,8 +497,12 @@ impl SettingsDialog {
         if self.vcpus != self.domain.vcpus() {
             d.set_vcpus(self.vcpus);
         }
-        if self.d3 != self.domain.display3d() {
+        let d3_changed = self.d3 != self.domain.display3d();
+        if d3_changed {
             d.set_display3d(&self.d3);
+        }
+        if d3_changed || self.spice_gl != self.domain.spice_gl() {
+            d.set_spice_gl(self.spice_gl);
         }
         Some(d)
     }
@@ -1787,10 +1795,96 @@ impl SettingsDialog {
         self.d3.accel = accel;
         if accel == Accel::Basic {
             self.d3.render_node = None;
+            self.spice_gl = false;
         } else if self.d3.render_node.is_none() {
             self.d3.render_node = pick_render_node(&self.host_gpus(), &self.edited.pci_hostdevs());
         }
         cx.notify();
+    }
+
+    /// SPICE OpenGL as edited.
+    pub fn spice_gl(&self) -> bool {
+        self.spice_gl
+    }
+
+    /// Why SPICE OpenGL can't be switched on, if it can't.
+    fn spice_gl_unavailable(&self) -> Option<&'static str> {
+        if self.d3.accel == Accel::Basic {
+            Some("Needs 3D acceleration.")
+        } else if !self.edited.displays().iter().any(|k| k == "spice") {
+            Some("Needs a SPICE display; this VM has none.")
+        } else if self.resources.remote {
+            Some(
+                "Only for VMs on this computer: GPU buffers can't cross the network, so \
+                 3D is rendered off-screen.",
+            )
+        } else {
+            None
+        }
+    }
+
+    /// Ticks SPICE OpenGL, where it can be.
+    pub fn set_spice_gl(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.spice_gl = on && self.spice_gl_unavailable().is_none();
+        cx.notify();
+    }
+
+    /// The SPICE OpenGL switch, under the 3D choices.
+    fn spice_gl_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let why_not = self.spice_gl_unavailable();
+        let can = why_not.is_none();
+        let on = self.spice_gl;
+        div()
+            .id("settings-spice-gl")
+            .group(crate::widgets::CHOICE)
+            .debug_selector(|| "settings-spice-gl".into())
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(12.))
+            .py(px(9.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(t.border_strong)
+            .when(can, |d| d.cursor_pointer())
+            .when(!can, |d| d.opacity(0.5))
+            .child(checkbox(&t, on))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Draw 3D with SPICE OpenGL"),
+                    )
+                    .child(div().text_size(text_xs()).text_color(t.text_muted).child(
+                        why_not.unwrap_or(
+                            "SPICE hands the viewer the GPU's frames instead of copying \
+                             them. Off, 3D is rendered off-screen and the console shows \
+                             it as usual.",
+                        ),
+                    ))
+                    .when(on, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "settings-spice-gl-black".into())
+                                .text_size(text_xs())
+                                .text_color(t.warn_text)
+                                .child(
+                                    "virt-oxide's console can't show these frames yet: \
+                                     it will be black while this is on. Other SPICE \
+                                     viewers on this computer (virt-viewer) show them.",
+                                ),
+                        )
+                    }),
+            )
+            .when(can, |d| {
+                d.on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.set_spice_gl(!on, cx)),
+                )
+            })
     }
 
     /// Renders on `node`, unless its GPU is passed through to the VM.
@@ -2981,6 +3075,7 @@ impl SettingsDialog {
                 d.child(crate::widgets::venus_security_notice(&t, "settings"))
             })
             .child(render)
+            .when(d3.accel != Accel::Basic, |d| d.child(self.spice_gl_box(cx)))
             .child(
                 div()
                     .flex()

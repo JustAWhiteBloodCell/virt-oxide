@@ -122,6 +122,7 @@ pub fn local_resources() -> vo_core::host::HostResources {
         }),
         vulkan: Some(vec!["radeon".into()]),
         memory_kib: Some(32 << 20),
+        remote: false,
     }
 }
 

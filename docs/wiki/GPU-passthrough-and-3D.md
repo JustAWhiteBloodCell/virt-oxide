@@ -37,6 +37,13 @@ GPUI, can't show those on Linux yet. Opened in virt-oxide, such a VM shows a
 note over its console with a **Draw 3D off-screen** link. It keeps the VM's
 3D and render node and switches it to egl-headless at the next power on.
 
+To try it anyway (in virt-viewer, or to run `--probe-gl`), tick **Draw 3D with
+SPICE OpenGL** under VM Settings > Display and GPU. It is off by default,
+needs virgl or Venus and a SPICE display, and only works for VMs on this
+computer: SPICE then listens on a local socket, since GPU buffers can't cross
+a network. virt-oxide's console is black while it is on. Unticking it goes
+back to egl-headless and a port on 127.0.0.1.
+
 The cost: QEMU reads each frame back from the GPU and the console copies the
 parts that changed, so a busy 3D guest uses some CPU that true zero-copy
 scanout wouldn't. This is a known gap. Closing it needs dmabuf import in

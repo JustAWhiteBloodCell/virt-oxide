@@ -219,6 +219,9 @@ pub struct HostResources {
     pub vulkan: Option<Vec<String>>,
     /// The host's physical memory in KiB, if known.
     pub memory_kib: Option<u64>,
+    /// The host is reached over a network: file descriptors (SPICE's
+    /// local socket, OpenGL's GPU buffers) can't come from it.
+    pub remote: bool,
 }
 
 /// The 3D display devices a host's QEMU has.
@@ -1034,6 +1037,7 @@ where
             qemu_3d,
             vulkan: is_local(hv.uri()).then(crate::gpu::vulkan_drivers),
             memory_kib: hv.host_memory_kib().ok(),
+            remote: !is_local(hv.uri()),
         }));
     }
 
