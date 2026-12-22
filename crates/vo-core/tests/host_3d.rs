@@ -729,3 +729,27 @@ fn apparmor_takes_the_rules_in_libvirts_qemu_profile() {
     // And the check can fail.
     assert!(!check("/foo bogus,\n").status.success());
 }
+
+/// A changed wrapper must reach hosts that have the old one: its version
+/// goes up with every change, and the probe only takes the current one, so
+/// setup offers to install it again. If this fails, the wrapper changed:
+/// raise `WRAPPER_VERSION` (and the probe's pattern), then this hash.
+#[test]
+fn a_changed_qemu_wrapper_is_installed_again() {
+    use vo_core::host_3d::{VENUS_CHECK, WRAPPER_VERSION};
+    let wrapper = qemu_wrapper("/usr/bin/qemu-system-x86_64");
+    // FNV-1a: stable across Rust versions, unlike the std hasher.
+    let hash = wrapper.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let mark = format!("# virt-oxide qemu wrapper {WRAPPER_VERSION}");
+    assert!(wrapper.contains(&format!("\n{mark}\n")), "{wrapper}");
+    for script in [PROBE_SCRIPT, VENUS_CHECK] {
+        assert!(script.contains(&format!("'^{mark}$'")), "{script}");
+    }
+    assert_eq!(
+        (WRAPPER_VERSION, hash),
+        (1, 0xa4d0_ba1c_d2b9_cdb2),
+        "the wrapper changed: raise WRAPPER_VERSION, then this hash"
+    );
+}

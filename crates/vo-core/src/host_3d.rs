@@ -139,6 +139,11 @@ pub const VENUS_CHECK: &str = concat!(
     "venus_check\nwrapper_check\n"
 );
 
+/// The wrapper's version. Raise it with any change to the wrapper (and in
+/// `wrapper_check!`'s pattern): hosts with an older one are then told to
+/// run setup again, which overwrites it. A test holds the two together.
+pub const WRAPPER_VERSION: u32 = 1;
+
 /// The wrapper's second line, which says it is ours and which version.
 const WRAPPER_MARK: &str = "# virt-oxide qemu wrapper 1";
 
