@@ -5,9 +5,10 @@
 //!   are a separate package. Without them libvirt quietly gives a 3D VM a
 //!   2D `virtio-vga`, which then refuses `venus`.
 //! - Venus runs in virglrenderer's render server, a process QEMU starts.
-//!   libvirt's seccomp sandbox (`spawn=deny`) forbids that. The host's
+//!   libvirt's seccomp sandbox forbids that (`spawn=deny`, and
+//!   `elevateprivileges=deny` for the `setpgid` it makes). The host's
 //!   sandbox stays on: Venus VMs run QEMU through a wrapper setup installs
-//!   ([`qemu_wrapper`]), which turns that one rule into `spawn=allow` for
+//!   ([`qemu_wrapper`]), which turns those two rules to `allow` for
 //!   VMs whose XML asks for it (`vo_model::SANDBOX_SPAWN_ENV`). SELinux
 //!   (`setpgid` for `svirt_t`) and AppArmor (the render server, Vulkan
 //!   drivers and `/dev/dri`) block it too, and need telling the wrapper is
@@ -49,7 +50,7 @@ macro_rules! wrapper_check {
     () => {
         r#"wrapper_check() {
   w="${R:-}/usr/local/libexec/virt-oxide$QEMU"
-  if [ -x "$w" ] && grep -qs '^# virt-oxide qemu wrapper 1$' "$w"; then echo "wrapper=1"; fi
+  if [ -x "$w" ] && grep -qs '^# virt-oxide qemu wrapper 2$' "$w"; then echo "wrapper=1"; fi
 }
 "#
     };
@@ -142,26 +143,30 @@ pub const VENUS_CHECK: &str = concat!(
 /// The wrapper's version. Raise it with any change to the wrapper (and in
 /// `wrapper_check!`'s pattern): hosts with an older one are then told to
 /// run setup again, which overwrites it. A test holds the two together.
-pub const WRAPPER_VERSION: u32 = 1;
+pub const WRAPPER_VERSION: u32 = 2;
 
 /// The wrapper's second line, which says it is ours and which version.
-const WRAPPER_MARK: &str = "# virt-oxide qemu wrapper 1";
+const WRAPPER_MARK: &str = "# virt-oxide qemu wrapper 2";
 
 /// The wrapper after its first lines (which set `real`, the QEMU it runs).
 const WRAPPER_BODY: &str = r#"# Runs QEMU for libvirt, with the arguments libvirt gave, except for VMs
 # whose XML asks (virt-oxide sets it for Venus VMs):
 #   <qemu:env name='VIRT_OXIDE_SANDBOX_SPAWN' value='allow'/>
-# For those, the spawn=deny in libvirt's own -sandbox becomes spawn=allow,
-# so QEMU can start virglrenderer's render server. Every other rule of
+# For those, libvirt's own -sandbox lets QEMU start virglrenderer's render
+# server, which it forks, puts in a process group of its own (setpgid,
+# which QEMU's sandbox counts among elevateprivileges) and execs:
+# spawn=deny and elevateprivileges=deny become =allow. Every other rule of
 # libvirt's sandbox stays, and the host's setting is not changed.
 if [ "${VIRT_OXIDE_SANDBOX_SPAWN:-}" = allow ]; then
   n=$#
   next=0
   for a in "$@"; do
     if [ "$next" = 1 ]; then
-      case $a in
-        *spawn=deny*) a="${a%%spawn=deny*}spawn=allow${a#*spawn=deny}" ;;
-      esac
+      for r in spawn elevateprivileges; do
+        case $a in
+          *"$r=deny"*) a="${a%%"$r=deny"*}$r=allow${a#*"$r=deny"}" ;;
+        esac
+      done
     fi
     next=0
     if [ "$a" = -sandbox ]; then next=1; fi
@@ -663,7 +668,8 @@ pub fn steps(p: &Probe) -> Vec<Step> {
         .fix(Some(Fix::Shell(format!("usermod -a -G {group} {user}"))))
     });
 
-    // libvirt's seccomp sandbox (`spawn=deny`) would stop QEMU starting the
+    // libvirt's seccomp sandbox (`spawn=deny`, `elevateprivileges=deny`
+    // for setpgid) would stop QEMU starting the
     // render server. The host's setting is left alone: Venus VMs run QEMU
     // through the wrapper, which lets only them spawn.
     let dir = vo_model::QEMU_WRAPPER_DIR;
@@ -672,14 +678,14 @@ pub fn steps(p: &Probe) -> Vec<Step> {
             StepId::Seccomp,
             "QEMU sandbox lets Venus start",
             State::Ready,
-            format!("Venus VMs run QEMU through virt-oxide's wrapper in {dir}, which changes spawn=deny in libvirt's seccomp sandbox to spawn=allow for those VMs alone, so QEMU can start the render server. Every other rule stays, and other VMs keep libvirt's sandbox as it is."),
+            format!("Venus VMs run QEMU through virt-oxide's wrapper in {dir}, which lets those VMs alone start the render server: in libvirt's seccomp sandbox, spawn and elevateprivileges (which covers the setpgid it makes) go from deny to allow. Every other rule stays, and other VMs keep libvirt's sandbox as it is."),
         )
     } else {
         Step::new(
             StepId::Seccomp,
             "QEMU sandbox lets Venus start",
             if p.qemu.is_some() { State::Needed } else { State::Unknown },
-            format!("libvirt's seccomp sandbox stops QEMU starting other programs (spawn=deny), and Venus needs it to start the render server. Setup installs a small wrapper in {dir} that Venus VMs run QEMU through: for them alone it changes spawn=deny to spawn=allow. The host's sandbox setting isn't changed."),
+            format!("libvirt's seccomp sandbox stops QEMU starting the render server Venus runs in (spawn=deny, and elevateprivileges=deny for the setpgid it makes). Setup installs a small wrapper in {dir} that Venus VMs run QEMU through: for them alone it allows those two. The host's sandbox setting isn't changed."),
         )
         .fix(Some(Fix::Shell(wrapper_fix(p.qemu.as_deref()))))
     });

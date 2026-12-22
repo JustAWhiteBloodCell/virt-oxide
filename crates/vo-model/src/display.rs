@@ -23,8 +23,9 @@ const OLD_VENUS_SANDBOX: &str = "on,obsolete=deny,elevateprivileges=deny,resourc
 /// [`SANDBOX_SPAWN_ENV`] says.
 pub const QEMU_WRAPPER_DIR: &str = "/usr/local/libexec/virt-oxide";
 /// Set to `allow` in a VM's `<qemu:commandline>` environment, it has the
-/// wrapper turn the `spawn=deny` in libvirt's `-sandbox` into
-/// `spawn=allow`, so QEMU can start Venus's render server. Every other
+/// wrapper turn `spawn=deny` and `elevateprivileges=deny` (setpgid) in
+/// libvirt's `-sandbox` to `allow`, so QEMU can start Venus's render
+/// server. Every other
 /// rule of libvirt's sandbox stays, and other VMs aren't touched.
 pub const SANDBOX_SPAWN_ENV: &str = "VIRT_OXIDE_SANDBOX_SPAWN";
 /// Host memory window for Venus blob resources (4 GiB).

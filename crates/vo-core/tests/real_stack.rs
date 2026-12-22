@@ -778,8 +778,8 @@ fn setting_up_3d_on_the_real_host_leaves_it_ready_and_vms_starting() {
     );
 }
 
-/// A Venus VM's seccomp sandbox: libvirt's own, with only `spawn=deny`
-/// turned into `spawn=allow` by virt-oxide's QEMU wrapper (so QEMU can
+/// A Venus VM's seccomp sandbox: libvirt's own, with only `spawn` and
+/// `elevateprivileges` turned to `allow` by virt-oxide's QEMU wrapper (so QEMU can
 /// start Venus's render server). A VM without the flag, through the same
 /// wrapper, keeps libvirt's sandbox exactly. Setup installs the wrapper,
 /// so this runs only where `VO_REAL_3D_SETUP` is set.
@@ -838,7 +838,9 @@ fn a_venus_vm_runs_with_libvirts_sandbox_except_spawn() {
     assert!(plain[0].contains("spawn=deny"), "{plain:?}");
     assert_eq!(
         venus,
-        [plain[0].replace("spawn=deny", "spawn=allow")],
-        "only spawn changes"
+        [plain[0]
+            .replace("spawn=deny", "spawn=allow")
+            .replace("elevateprivileges=deny", "elevateprivileges=allow")],
+        "only spawn and elevateprivileges change"
     );
 }

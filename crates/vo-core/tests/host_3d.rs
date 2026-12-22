@@ -377,11 +377,17 @@ fn setup_fixes_fedora_and_reads_the_host_back() {
     ));
 }
 
-/// The wrapper Venus VMs run QEMU through: with the VM's flag it changes
-/// libvirt's `spawn=deny` to `spawn=allow` and nothing else; without it,
-/// QEMU gets exactly what libvirt gave.
+/// The wrapper Venus VMs run QEMU through. virglrenderer starts its render
+/// server by forking, calling `setpgid(0, 0)` and exec'ing it
+/// (`src/proxy/proxy_server.c`). libvirt's sandbox kills QEMU's child for
+/// the first (`spawn=deny`) and, with that allowed, for the second: QEMU
+/// counts setpgid among `elevateprivileges` (Will's Fedora: SECCOMP kill,
+/// syscall 109). So with the VM's flag the wrapper allows both, and
+/// nothing else; without it, QEMU gets exactly what libvirt gave.
+/// `resourcecontrol=deny` stays: the render server's only call in it,
+/// `setpriority` for its ring thread, just fails (EPERM) and is ignored.
 #[test]
-fn the_qemu_wrapper_lets_only_flagged_vms_spawn() {
+fn the_qemu_wrapper_lets_only_flagged_vms_start_the_render_server() {
     let root = scratch("wrapper");
     let real = executable(
         &root,
@@ -401,7 +407,7 @@ for a in \"$@\"; do printf '%s\\n' \"$a\"; done\necho \"flag=${VIRT_OXIDE_SANDBO
         "-sandbox",
         sandbox,
         "-append",
-        "spawn=deny",
+        "spawn=deny elevateprivileges=deny",
         "",
     ];
     let run = |flag: Option<&str>| {
@@ -431,11 +437,11 @@ for a in \"$@\"; do printf '%s\\n' \"$a\"; done\necho \"flag=${VIRT_OXIDE_SANDBO
             "{}flag=\n",
             plain.replacen(
                 sandbox,
-                "on,obsolete=deny,elevateprivileges=deny,spawn=allow,resourcecontrol=deny",
+                "on,obsolete=deny,elevateprivileges=allow,spawn=allow,resourcecontrol=deny",
                 1
             )
         ),
-        "only the sandbox's spawn changes, and QEMU doesn't see the flag"
+        "only the sandbox's spawn and elevateprivileges change, and QEMU doesn't see the flag"
     );
 }
 
@@ -749,7 +755,7 @@ fn a_changed_qemu_wrapper_is_installed_again() {
     }
     assert_eq!(
         (WRAPPER_VERSION, hash),
-        (1, 0xa4d0_ba1c_d2b9_cdb2),
+        (2, 0x8e9b_32aa_01b4_f390),
         "the wrapper changed: raise WRAPPER_VERSION, then this hash"
     );
 }
