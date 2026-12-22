@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        2
+Version:        3
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Tue Dec 22 2026 virt-oxide contributors - 3-1
+- Save a VM to a folder from the VM menu, and bring it back on this or another computer with File > Open.
+
 * Tue Dec 22 2026 virt-oxide contributors - 2-1
 - The console shows 3D VMs through SPICE OpenGL, on by default for virgl and Venus VMs on this computer.
 
