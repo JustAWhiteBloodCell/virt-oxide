@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v8
+
+- After you click in a VM, the keyboard stays with it when the pointer leaves the console, until Ctrl+Alt, a click elsewhere or switching windows; Preferences > Input can make leaving let go instead.
+
 ## v7
 
 - Change a hard disk's format (qcow2 or raw), type (file or block device) and image, picked from the host's storage, in VM Settings.
