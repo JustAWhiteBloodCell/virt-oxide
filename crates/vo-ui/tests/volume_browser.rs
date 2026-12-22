@@ -307,3 +307,85 @@ fn volume_browser_scrollbar() {
     });
     vo_snap::assert_snapshot!("volume_browser_scrollbar", image);
 }
+
+/// Will's screenshot: the hard disk's image is changed with a picker.
+#[gpui::test]
+fn settings_browses_the_hosts_disk_images_for_a_hard_disk(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| {
+        w.open_vm("arch-gpu", fixtures::ARCH_GPU_XML, cx);
+        w.open_settings(cx);
+    });
+    click(cx, "hardware-disk-0");
+    sent.0.borrow_mut().clear();
+    click(cx, "disk-browse");
+    assert!(sent.0.borrow().contains(&HostCommand::FetchStorage));
+    view.update(cx, |w, cx| w.apply(0, HostEvent::Storage(storage()), cx));
+    let b = view.read_with(cx, |w, _| w.volume_browser()).expect("open");
+    let listed: Vec<String> =
+        b.read_with(cx, |b, _| b.listed().into_iter().map(|v| v.name).collect());
+    assert_eq!(listed, ["win11.qcow2"], "disk images, not ISOs");
+    click(cx, "browse-vol-0");
+    click(cx, "browse-choose");
+    let d = view
+        .read_with(cx, |w, _| w.settings_dialog())
+        .expect("settings stays");
+    let xml = d.read_with(cx, |d, _| d.pending_xml()).expect("a change");
+    assert!(
+        xml.contains("<source file=\"/var/lib/libvirt/images/win11.qcow2\""),
+        "{xml}"
+    );
+}
+
+/// The format libvirt reads in each image is what the Hard disk page
+/// checks a change against, so Settings asks the host for its storage.
+#[gpui::test]
+fn settings_reads_the_disks_formats_from_the_host(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| {
+        w.open_vm("arch-gpu", fixtures::ARCH_GPU_XML, cx);
+    });
+    sent.0.borrow_mut().clear();
+    view.update(cx, |w, cx| w.open_settings(cx));
+    assert!(
+        sent.0.borrow().is_empty(),
+        "nothing asked until a disk shows"
+    );
+    click(cx, "hardware-disk-0");
+    assert!(sent.0.borrow().contains(&HostCommand::FetchStorage));
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Storage(fixtures::demo_storage()), cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("disk-format-read").is_some());
+    // Once is enough.
+    sent.0.borrow_mut().clear();
+    click(cx, "hardware-disk-1");
+    click(cx, "hardware-disk-0");
+    assert!(sent.0.borrow().is_empty());
+}
+
+/// On a host reached over SSH the picker lists the host's own paths and
+/// offers nothing from this computer.
+#[gpui::test]
+fn a_remote_hosts_disk_is_picked_from_the_hosts_paths(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx);
+    let remote = Recorder::default();
+    let link = remote.clone();
+    view.update(cx, |w, _| w.set_link(2, Rc::new(link)));
+    let xml = fixtures::ARCH_GPU_XML.replace("<name>arch-gpu</name>", "<name>truenas</name>");
+    view.update(cx, |w, cx| {
+        w.open_vm("truenas", &xml, cx);
+        w.open_settings(cx);
+    });
+    click(cx, "hardware-disk-0");
+    click(cx, "disk-browse");
+    assert!(remote.0.borrow().contains(&HostCommand::FetchStorage));
+    view.update(cx, |w, cx| w.apply(2, HostEvent::Storage(storage()), cx));
+    assert!(cx.debug_bounds("browse-local").is_none());
+    click(cx, "browse-vol-0");
+    click(cx, "browse-choose");
+    let d = view.read_with(cx, |w, _| w.settings_dialog()).unwrap();
+    let xml = d.read_with(cx, |d, _| d.pending_xml()).expect("a change");
+    assert!(xml.contains("/var/lib/libvirt/images/win11.qcow2"), "{xml}");
+}

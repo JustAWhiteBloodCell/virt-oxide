@@ -14,12 +14,14 @@ use vo_core::gpu::{
     Check, HostGpu, Level, gpu_name, gpus, passthrough_addresses, passthrough_checks,
     pick_render_node, render_checks,
 };
-use vo_core::host::{HostResources, NewVolume};
+use vo_core::host::{HostResources, NewVolume, StorageView};
 use vo_core::memory::{
     MAX_MEMORY_KIB, MIN_MEMORY_KIB, MemoryError, memory_text, memory_warning, parse_memory,
 };
 use vo_core::summary::{device_rows, format_kib};
-use vo_model::{Accel, DiskBus, DiskDevice, Domain, Firmware, Interface, NetSource, NewDisk};
+use vo_model::{
+    Accel, DiskBus, DiskDevice, DiskKind, Domain, Firmware, Interface, NetSource, NewDisk,
+};
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, checkbox, input_box, mono, primary_button, radio};
@@ -72,6 +74,11 @@ pub enum SettingsEvent {
     },
     /// Browse… for an ISO for the CD/DVD drive shown.
     BrowseIso,
+    /// Browse… for an image for the hard disk shown.
+    BrowseDisk,
+    /// A Hard disk page is showing: list the host's storage (see
+    /// [`SettingsDialog::set_storage`]) so its format can be checked.
+    FetchStorage,
     /// Set Up 3D… on the Display page: check and fix the host for 3D.
     Setup3d,
     /// Cancel, or OK with nothing changed.
@@ -119,6 +126,11 @@ pub struct SettingsDialog {
     /// An ISO picked with Browse…, put in the field at the next draw.
     chosen_media: Option<String>,
     resources: HostResources,
+    /// The host's pools and volumes, once it has listed them: libvirt's
+    /// reading of each image's format.
+    storage: Option<StorageView>,
+    /// [`SettingsEvent::FetchStorage`] was sent.
+    storage_asked: bool,
     /// Disks added here whose images don't exist yet, by image path.
     new_volumes: Vec<(String, NewVolume)>,
     caps: FirmwareCaps,
@@ -180,6 +192,8 @@ impl SettingsDialog {
             renaming_folder: None,
             folder_problem: None,
             resources: HostResources::default(),
+            storage: None,
+            storage_asked: false,
             new_volumes: Vec::new(),
             domain,
             caps,
@@ -197,6 +211,35 @@ impl SettingsDialog {
     pub fn with_resources(mut self, resources: HostResources) -> Self {
         self.resources = resources;
         self
+    }
+
+    /// The host's pools and their volumes, for the format libvirt reads
+    /// in each image.
+    pub fn with_storage(mut self, storage: StorageView) -> Self {
+        self.storage = Some(storage);
+        self
+    }
+
+    pub fn set_storage(&mut self, storage: StorageView, cx: &mut Context<Self>) {
+        self.storage = Some(storage);
+        cx.notify();
+    }
+
+    /// The format libvirt reads in the image at `path` (a disk ISO reads as
+    /// raw), if it is in one of the host's pools and libvirt says.
+    pub fn format_on_host(&self, path: &str) -> Option<String> {
+        let v = self
+            .storage
+            .as_ref()?
+            .volumes
+            .values()
+            .flatten()
+            .find(|v| v.path == path)?;
+        match v.format.as_str() {
+            "" => None,
+            "iso" => Some("raw".into()),
+            f => Some(f.to_owned()),
+        }
     }
 
     /// Pools a new disk can go in: active, with a directory.
@@ -314,6 +357,21 @@ impl SettingsDialog {
             self.folder_problem = None;
         }
         self.page = page;
+        // Only an existing hard disk has an image whose format to check.
+        let existing_disk = match page {
+            SettingsPage::Disk(i) => self.disks().get(i).is_some_and(|d| {
+                d.device == DiskDevice::Disk
+                    && !self
+                        .new_volumes
+                        .iter()
+                        .any(|(p, _)| Some(p) == d.source.as_ref())
+            }),
+            _ => false,
+        };
+        if existing_disk && self.storage.is_none() && !self.storage_asked {
+            self.storage_asked = true;
+            cx.emit(SettingsEvent::FetchStorage);
+        }
         cx.notify();
     }
 
@@ -450,6 +508,176 @@ impl SettingsDialog {
             let _ = self.edited.set_disk_bus(&d.target, bus);
             cx.notify();
         }
+    }
+
+    /// The current page's hard disk, by target.
+    fn current_disk_target(&self) -> Option<String> {
+        let SettingsPage::Disk(i) = self.page else {
+            return None;
+        };
+        self.disks().get(i).map(|d| d.target.clone())
+    }
+
+    /// Opens the current page's hard disk image as `format` (`qcow2`,
+    /// `raw`). The image itself is left as it is. qcow2 isn't taken for a
+    /// block device unless libvirt reads qcow2 on it.
+    pub fn set_disk_format(&mut self, format: String, cx: &mut Context<Self>) {
+        let Some(target) = self.current_disk_target() else {
+            return;
+        };
+        if !self.format_offered(&target, &format) {
+            return;
+        }
+        let _ = self.edited.set_disk_format(&target, &format);
+        cx.notify();
+    }
+
+    /// Opens the current page's hard disk as a file or a block device,
+    /// keeping its path. bhyve takes only files.
+    pub fn set_disk_kind(&mut self, kind: DiskKind, cx: &mut Context<Self>) {
+        let Some(target) = self.current_disk_target() else {
+            return;
+        };
+        if kind == DiskKind::Block && self.edited.is_bhyve() {
+            return;
+        }
+        let _ = self.edited.set_disk_kind(&target, kind);
+        cx.notify();
+    }
+
+    /// Whether the format chip `format` can be picked for disk `target`.
+    fn format_offered(&self, target: &str, format: &str) -> bool {
+        if format != "qcow2" || self.edited.disk_kind(target) != Some(DiskKind::Block) {
+            return true;
+        }
+        let source = self
+            .disks()
+            .into_iter()
+            .find(|d| d.target == target)
+            .and_then(|d| d.source);
+        source
+            .and_then(|p| self.format_on_host(&p))
+            .is_some_and(|f| f == "qcow2")
+    }
+
+    /// Points the current page's hard disk at the image picked with
+    /// Browse…, opened as a block device or a file by its path and in the
+    /// format libvirt reads in it (else the one its name says).
+    pub fn choose_disk_image(&mut self, path: String, cx: &mut Context<Self>) {
+        self.set_disk_image(path.clone(), cx);
+        self.chosen_media = Some(path);
+        cx.notify();
+    }
+
+    fn set_disk_image(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(target) = self.current_disk_target() else {
+            return;
+        };
+        let path = path.trim();
+        if path.is_empty() {
+            return;
+        }
+        let _ = self.edited.set_media(&target, Some(path));
+        if let Some(format) = self.format_on_host(path) {
+            let _ = self.edited.set_disk_format(&target, &format);
+        }
+        cx.notify();
+    }
+
+    /// Why hard disk `i` can't be saved as it is set, if it can't: a file
+    /// opened as a block device or the other way round, a format that
+    /// isn't what libvirt reads in the image, or qcow2 on a block device.
+    /// A disk left as it was isn't questioned.
+    pub fn disk_problem(&self, i: usize) -> Option<String> {
+        let disk = self.disks().get(i)?.clone();
+        if disk.device != DiskDevice::Disk {
+            return None;
+        }
+        let path = disk.source.clone()?;
+        let format = self.edited.disk_format(&disk.target);
+        let kind = self.edited.disk_kind(&disk.target)?;
+        let unchanged = self.domain.disks().iter().any(|d| {
+            d.source.as_deref() == Some(path.as_str())
+                && self.domain.disk_format(&d.target) == format
+                && self.domain.disk_kind(&d.target).as_ref() == Some(&kind)
+        });
+        if unchanged || self.new_volumes.iter().any(|(p, _)| *p == path) {
+            return None;
+        }
+        let block_path = vo_model::is_block_path(&path);
+        match kind {
+            DiskKind::Block if !block_path => {
+                return Some(format!(
+                    "{path} is a file, not a block device. Pick File, or choose a ZFS or \
+                     LVM volume (a path under /dev) with Browse…."
+                ));
+            }
+            DiskKind::File if block_path && !self.edited.is_bhyve() => {
+                return Some(format!(
+                    "{path} is a block device, and QEMU won't open a device as a file. \
+                     Pick Block device."
+                ));
+            }
+            _ => {}
+        }
+        let format = format.unwrap_or_else(|| "raw".into());
+        let on_host = self.format_on_host(&path);
+        if let Some(actual) = &on_host
+            && *actual != format
+        {
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            let outcome = if actual == "qcow2" {
+                "the guest would see qcow2's own bookkeeping instead of its disk and \
+                 wouldn't boot"
+            } else {
+                "QEMU would refuse to open it"
+            };
+            return Some(format!(
+                "libvirt reads {name} as a {actual} image. Opened as {format}, {outcome}. \
+                 Changing the format here doesn't convert the image: Convert in the \
+                 Storage Manager makes a {format} copy, which you can then choose here."
+            ));
+        }
+        if kind == DiskKind::Block && format == "qcow2" && on_host.is_none() {
+            return Some(
+                "A block device holds a raw disk: new disks on ZFS and LVM are made raw, \
+                 and qcow2 isn't put on one. Pick raw."
+                    .into(),
+            );
+        }
+        None
+    }
+
+    /// A caution for a format change libvirt can't check: the image isn't
+    /// in one of the host's pools, or libvirt doesn't say its format.
+    fn disk_caution(&self, i: usize) -> Option<String> {
+        let disk = self.disks().get(i)?.clone();
+        let path = disk.source.clone()?;
+        let format = self.edited.disk_format(&disk.target)?;
+        let before = self
+            .domain
+            .disks()
+            .into_iter()
+            .find(|d| d.source.as_deref() == Some(path.as_str()))
+            .and_then(|d| self.domain.disk_format(&d.target));
+        // A block device is raw, and qcow2 isn't offered for one.
+        let block = self.edited.disk_kind(&disk.target) == Some(DiskKind::Block);
+        if before.as_deref() == Some(format.as_str())
+            || block
+            || self.format_on_host(&path).is_some()
+            || self.new_volumes.iter().any(|(p, _)| *p == path)
+        {
+            return None;
+        }
+        let why = if self.storage.is_none() {
+            "the host hasn't listed its storage yet"
+        } else {
+            "it isn't in one of the host's storage pools, or libvirt doesn't say"
+        };
+        Some(format!(
+            "virt-oxide can't check what format this image is ({why}). If it isn't \
+             really {format}, the VM won't boot. Nothing in the image is changed either way."
+        ))
     }
 
     /// Puts an ISO in the current page's drive; `None` or blank ejects.
@@ -694,6 +922,12 @@ impl SettingsDialog {
             cx.notify();
             return;
         }
+        if let Some(i) = (0..self.disks().len()).find(|&i| self.disk_problem(i).is_some()) {
+            // Show why rather than save a disk that can't be opened.
+            self.xml_mode = false;
+            self.show(SettingsPage::Disk(i), cx);
+            return;
+        }
         cx.emit(match self.pending_xml() {
             Some(xml) => SettingsEvent::Save {
                 xml,
@@ -934,6 +1168,21 @@ impl SettingsDialog {
         on_pick: fn(&mut Self, T, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<T> {
+        let options = options.into_iter().map(|(v, n)| (v, n, true)).collect();
+        self.gated_chips(slug, label, options, current, on_pick, cx)
+    }
+
+    /// [`Self::chips`] where some choices are greyed out (the page says
+    /// why) and do nothing when clicked.
+    fn gated_chips<T: Clone + PartialEq + 'static>(
+        &self,
+        slug: &'static str,
+        label: &'static str,
+        options: Vec<(T, String, bool)>,
+        current: &T,
+        on_pick: fn(&mut Self, T, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<T> {
         let t = self.theme;
         div()
             .flex()
@@ -956,8 +1205,8 @@ impl SettingsDialog {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .children(options.into_iter().map(|(v, name)| {
-                        let id = format!("{slug}-{}", name.to_lowercase());
+                    .children(options.into_iter().map(|(v, name, enabled)| {
+                        let id = format!("{slug}-{}", name.to_lowercase().replace(' ', "-"));
                         let sel = id.clone();
                         let on = &v == current;
                         div()
@@ -971,12 +1220,21 @@ impl SettingsDialog {
                             .border_1()
                             .border_color(if on { t.accent } else { t.border_strong })
                             .when(on, |d| d.bg(t.selection).text_color(gpui::white()))
-                            .when(!on, |d| d.text_color(t.text_body).hover(|d| d.bg(t.border)))
+                            .when(!on && enabled, |d| {
+                                d.text_color(t.text_body).hover(|d| d.bg(t.border))
+                            })
+                            .when(!on && !enabled, |d| {
+                                d.text_color(t.text_muted)
+                                    .border_color(t.border)
+                                    .opacity(0.6)
+                            })
                             .text_size(text_xs())
                             .child(name)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                on_pick(this, v.clone(), cx)
-                            }))
+                            .when(enabled, |d| {
+                                d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    on_pick(this, v.clone(), cx)
+                                }))
+                            })
                     })),
             )
     }
@@ -1100,6 +1358,156 @@ impl SettingsDialog {
         )
     }
 
+    /// An existing hard disk's image (typed, or picked with Browse…), the
+    /// kind of source it is, and the format it is opened as, with why a
+    /// choice is greyed out or can't be saved.
+    fn disk_image_controls(
+        &mut self,
+        mut page: gpui::Div,
+        i: usize,
+        disk: &vo_model::Disk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let t = self.theme;
+        let note = |id: &'static str, text: String, bg, border, fg| {
+            div()
+                .debug_selector(move || id.into())
+                .ml(px(176.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .bg(bg)
+                .border_color(border)
+                .text_color(fg)
+                .line_height(px(19.))
+                .min_w_0()
+                .child(text)
+        };
+        let hint = |id: &'static str, text: String| {
+            div()
+                .debug_selector(move || id.into())
+                .ml(px(176.))
+                .min_w_0()
+                .text_size(text_xs())
+                .text_color(t.text_muted)
+                .child(text)
+        };
+        let kind = self
+            .edited
+            .disk_kind(&disk.target)
+            .unwrap_or(DiskKind::File);
+        let path = disk.source.clone().unwrap_or_default();
+        if let DiskKind::Other(other) = &kind {
+            // A pool volume or network disk: its source isn't a path here.
+            page = page
+                .child(self.info_row("Image", path.clone()))
+                .child(self.info_row("Type", other.clone()));
+        } else {
+            let input = self.text_field(
+                format!("image-{}", disk.target),
+                &path,
+                "/var/lib/libvirt/images/disk.qcow2",
+                |this, text, cx| this.set_disk_image(text, cx),
+                window,
+                cx,
+            );
+            if let Some(p) = self.chosen_media.take() {
+                input.update(cx, |i, cx| i.set_value(p, window, cx));
+            }
+            let bhyve = self.edited.is_bhyve();
+            page = page
+                .child(self.field("disk-image", "Image", input))
+                .child(
+                    div().ml(px(176.)).flex().gap(px(8.)).child(
+                        button(&self.theme, "Browse…")
+                            .id("disk-browse")
+                            .active(|s| s.opacity(0.75))
+                            .debug_selector(|| "disk-browse".into())
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                cx.emit(SettingsEvent::BrowseDisk)
+                            })),
+                    ),
+                )
+                .child(self.gated_chips(
+                    "disk-type",
+                    "Type",
+                    vec![
+                        (DiskKind::File, "File".to_owned(), true),
+                        (DiskKind::Block, "Block device".to_owned(), !bhyve),
+                    ],
+                    &kind,
+                    |this, kind, cx| this.set_disk_kind(kind, cx),
+                    cx,
+                ))
+                .when(bhyve, |p| {
+                    p.child(hint(
+                        "disk-type-bhyve-note",
+                        "libvirt's bhyve driver takes a device as a file, and bhyve opens it \
+                         as one, so Block device isn't offered."
+                            .into(),
+                    ))
+                });
+        }
+        let format = self
+            .edited
+            .disk_format(&disk.target)
+            .unwrap_or_else(|| "raw".into());
+        let on_host = self.format_on_host(&path);
+        let mut formats: Vec<String> = vec!["qcow2".into(), "raw".into()];
+        for f in [Some(format.clone()), on_host.clone()]
+            .into_iter()
+            .flatten()
+        {
+            if !formats.contains(&f) {
+                formats.push(f);
+            }
+        }
+        let options: Vec<(String, String, bool)> = formats
+            .into_iter()
+            .map(|f| {
+                let ok = self.format_offered(&disk.target, &f);
+                (f.clone(), f, ok)
+            })
+            .collect();
+        let qcow2_greyed = options.iter().any(|(f, _, ok)| f == "qcow2" && !ok);
+        page = page.child(self.gated_chips(
+            "disk-format",
+            "Format",
+            options,
+            &format,
+            |this, f, cx| this.set_disk_format(f, cx),
+            cx,
+        ));
+        if let Some(actual) = &on_host {
+            page = page.child(hint(
+                "disk-format-read",
+                format!("libvirt reads this image as {actual}."),
+            ));
+        }
+        if qcow2_greyed {
+            page = page.child(hint(
+                "disk-format-block-note",
+                "qcow2 isn't offered for a block device: it holds a raw disk, as new disks \
+                 on ZFS and LVM are."
+                    .into(),
+            ));
+        }
+        if let Some(why) = self.disk_problem(i) {
+            page = page.child(note("disk-problem", why, t.warn_bg, t.fail, t.fail));
+        } else if let Some(c) = self.disk_caution(i) {
+            page = page.child(note(
+                "disk-format-caution",
+                c,
+                t.warn_bg,
+                t.warn_border,
+                t.warn_text,
+            ));
+        }
+        page
+    }
+
     fn disk_page(
         &mut self,
         i: usize,
@@ -1124,7 +1532,13 @@ impl SettingsDialog {
             // i440fx has an IDE controller; q35 has none.
             buses.push((DiskBus::Ide, "IDE"));
         }
-        let changed = self.edited.disks() != self.domain.disks();
+        let opened_as = |d: &Domain| {
+            d.disks()
+                .into_iter()
+                .map(|x| (d.disk_format(&x.target), d.disk_kind(&x.target), x))
+                .collect::<Vec<_>>()
+        };
+        let changed = opened_as(&self.edited) != opened_as(&self.domain);
         let mut page = div()
             .flex()
             .flex_col()
@@ -1197,15 +1611,19 @@ impl SettingsDialog {
                         ),
                 );
         } else {
-            page = page.child(self.info_row(
-                "Image",
-                disk.source.clone().unwrap_or_else(|| "none".into()),
-            ));
             let new = self
                 .new_volumes
                 .iter()
                 .find(|(p, _)| Some(p) == disk.source.as_ref())
                 .map(|(_, v)| v.clone());
+            if new.is_none() {
+                page = self.disk_image_controls(page, i, &disk, window, cx);
+            } else {
+                page = page.child(self.info_row(
+                    "Image",
+                    disk.source.clone().unwrap_or_else(|| "none".into()),
+                ));
+            }
             if let Some(v) = new {
                 let gib = v.capacity / (GIB * 1024);
                 let presets = [
@@ -3494,7 +3912,7 @@ fn page_help(page: SettingsPage) -> (&'static str, &'static str) {
         ),
         SettingsPage::Disk(_) => (
             "Disk",
-            "A hard disk or CD/DVD drive. The bus decides how the guest sees it: virtio is fastest but Windows needs drivers, SATA works everywhere. For a CD/DVD drive you can change or eject the disc while the VM runs.",
+            "A hard disk or CD/DVD drive. The bus decides how the guest sees it: virtio is fastest but Windows needs drivers, SATA works everywhere. For a CD/DVD drive you can change or eject the disc while the VM runs.\n\nA hard disk's image can be typed or picked with Browse…, from the host's storage pools (on a remote host, the host's own paths). Type says whether it is a file or a block device (a ZFS or LVM volume, a partition); Format says how it is opened, qcow2 or raw. Neither converts the image: they change how the VM opens it, so they must match what's in it. The page shows what libvirt reads in the image and won't save a format that isn't it; to really change the format, Convert in the Storage Manager makes a copy. A block device holds a raw disk, so qcow2 isn't offered for one.",
         ),
         SettingsPage::Network(_) => (
             "Network adapter",

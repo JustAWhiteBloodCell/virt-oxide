@@ -118,7 +118,10 @@ struct VmTab {
 #[derive(Debug, Clone, Copy)]
 enum BrowseFor {
     Wizard,
+    /// The CD/DVD drive shown in Settings.
     Settings,
+    /// The hard disk shown in Settings.
+    SettingsDisk,
 }
 
 /// A VM, by host index and name.
@@ -1613,6 +1616,16 @@ impl MainWindow {
                 this.open_browser(host, BrowseKind::Iso, BrowseFor::Settings, cx);
                 return;
             }
+            if *ev == SettingsEvent::FetchStorage {
+                // The Hard disk page checks format changes against what
+                // libvirt reads in each image.
+                this.send(host, HostCommand::FetchStorage);
+                return;
+            }
+            if *ev == SettingsEvent::BrowseDisk {
+                this.open_browser(host, BrowseKind::Disk, BrowseFor::SettingsDisk, cx);
+                return;
+            }
             if *ev == SettingsEvent::Setup3d {
                 this.open_host_3d(host, None, cx);
                 return;
@@ -2332,6 +2345,11 @@ impl MainWindow {
                     d.update(cx, |d, cx| d.choose_media(path, cx));
                 }
             }
+            BrowseFor::SettingsDisk => {
+                if let Some((_, d, _)) = &self.settings {
+                    d.update(cx, |d, cx| d.choose_disk_image(path, cx));
+                }
+            }
         }
         cx.notify();
     }
@@ -3030,6 +3048,12 @@ impl MainWindow {
                 self.no_vnc.insert(key, kind);
             }
             HostEvent::Storage(view) => {
+                if let Some((h, d, _)) = &self.settings
+                    && *h == host
+                {
+                    let v = view.clone();
+                    d.update(cx, |d, cx| d.set_storage(v, cx));
+                }
                 if let Some((h, b, _)) = &self.browser
                     && *h == host
                 {

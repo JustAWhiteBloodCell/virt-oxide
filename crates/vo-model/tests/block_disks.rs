@@ -2,7 +2,7 @@
 //! driver refuses a device ("requires … to be a regular file"), and a
 //! device holds a raw disk whatever its name says.
 
-use vo_model::{DiskBus, Domain, NewDisk};
+use vo_model::{DiskBus, DiskKind, Domain, NewDisk};
 
 const ZVOL: &str = "/dev/zvol/tank0/vms/minix.qcow2";
 
@@ -59,4 +59,55 @@ fn bhyve_keeps_a_zvol_as_a_file() {
     assert!(xml.contains("<disk type=\"file\""), "{xml}");
     assert!(xml.contains(&format!("<source file=\"{ZVOL}\"")), "{xml}");
     assert!(xml.contains("type=\"raw\""), "{xml}");
+}
+
+/// Will's screenshot: the Hard disk page needs the format (qcow2, raw) and
+/// the kind of source (file, block device) changeable. Changing them edits
+/// only how the VM opens the image; the image itself is never touched.
+#[test]
+fn a_disks_format_changes_without_moving_its_image() {
+    let mut d = domain("kvm");
+    let target = d.add_disk(&NewDisk::file("/vms/minix.qcow2", DiskBus::Virtio));
+    assert_eq!(d.disk_format(&target).as_deref(), Some("qcow2"));
+    d.set_disk_format(&target, "raw").unwrap();
+    assert_eq!(d.disk_format(&target).as_deref(), Some("raw"));
+    let xml = d.to_xml();
+    assert!(xml.contains("<source file=\"/vms/minix.qcow2\""), "{xml}");
+    assert!(
+        !xml.contains("qcow2\"/>") && !xml.contains("type=\"qcow2\""),
+        "{xml}"
+    );
+    assert!(d.set_disk_format("vdz", "raw").is_err());
+}
+
+#[test]
+fn a_disk_switched_between_file_and_block_keeps_its_path() {
+    let mut d = domain("kvm");
+    let target = d.add_disk(&NewDisk::file("/vms/a.img", DiskBus::Virtio));
+    assert_eq!(d.disk_kind(&target), Some(DiskKind::File));
+    d.set_disk_kind(&target, DiskKind::Block).unwrap();
+    assert_eq!(d.disk_kind(&target), Some(DiskKind::Block));
+    let xml = d.to_xml();
+    assert!(xml.contains("<disk type=\"block\""), "{xml}");
+    assert!(xml.contains("<source dev=\"/vms/a.img\""), "{xml}");
+    assert_eq!(d.disks()[0].source.as_deref(), Some("/vms/a.img"));
+    d.set_disk_kind(&target, DiskKind::File).unwrap();
+    let xml = d.to_xml();
+    assert!(xml.contains("<disk type=\"file\""), "{xml}");
+    assert!(xml.contains("<source file=\"/vms/a.img\""), "{xml}");
+    // The format is left as it was.
+    assert_eq!(d.disk_format(&target).as_deref(), Some("raw"));
+}
+
+#[test]
+fn a_disk_from_a_pool_volume_is_neither_file_nor_block() {
+    let d = Domain::parse(
+        "<domain type='kvm'><name>v</name><devices><disk type='volume' device='disk'>\
+         <driver name='qemu' type='qcow2'/><source pool='default' volume='a.qcow2'/>\
+         <target dev='vda' bus='virtio'/></disk></devices></domain>",
+    )
+    .unwrap();
+    assert_eq!(d.disk_kind("vda"), Some(DiskKind::Other("volume".into())));
+    assert_eq!(d.disk_format("vda").as_deref(), Some("qcow2"));
+    assert!(!d.is_bhyve());
 }

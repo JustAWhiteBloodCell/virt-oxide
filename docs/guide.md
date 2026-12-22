@@ -273,8 +273,14 @@ Pages:
 - **Firmware**: switch between BIOS and UEFI. virt-oxide takes a snapshot
   before the switch.
 - **Boot order.**
-- **Hard disks**: add (new qcow2 images are created in a storage pool) and
-  remove.
+- **Hard disks**: add (new qcow2 images are created in a storage pool, raw
+  block devices on ZFS and LVM) and remove. Change a disk's image by typing
+  its path or with Browse… (the host's own pools, also on a remote host), its
+  type (file or block device) and its format (qcow2 or raw). These change
+  how the VM opens the image, never what's in it: the page shows the format
+  libvirt reads in the image and won't save one that doesn't match, and
+  qcow2 isn't offered for a block device. To really change a format, use
+  Convert in the Storage Manager, which makes a copy.
 - **CD/DVD**: add drives with an ISO; the same Browse… button as the wizard.
 - **Network adapters** on NAT, a virtual network, a bridge or macvtap.
 - **USB devices**: lists what's plugged into the host. Tick a device to pass

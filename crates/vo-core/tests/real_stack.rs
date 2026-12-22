@@ -984,3 +984,46 @@ fn a_venus_vm_runs_with_libvirts_sandbox_except_spawn() {
         "only spawn and elevateprivileges change"
     );
 }
+
+/// The Hard disk page checks a format change against the format libvirt
+/// reads in the image, not its name: a raw image called `.qcow2` is listed
+/// as raw, and the definition switched to raw (nothing converted) is one
+/// libvirt takes.
+#[test]
+fn libvirt_reads_an_images_format_from_its_contents_and_takes_the_switch() {
+    use vo_libvirt::Hypervisor;
+    let Some(mut hv) = hypervisor() else { return };
+    let name = format!("vo-test-format-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&name);
+    let dir = dir.to_str().unwrap().to_owned();
+    let _cleanup = PoolCleanup(name.clone());
+    hv.ensure_dir_pool(&name, &dir).expect("made");
+    hv.create_volume(&name, "mislabelled.qcow2", 1 << 20, "raw")
+        .expect("a raw image");
+    hv.create_volume(&name, "real.qcow2", 1 << 20, "qcow2")
+        .expect("a qcow2 image");
+    let vols = hv.volumes(&name).expect("listed");
+    let format = |n: &str| vols.iter().find(|v| v.name == n).unwrap().format.clone();
+    assert_eq!(format("mislabelled.qcow2"), "raw");
+    assert_eq!(format("real.qcow2"), "qcow2");
+
+    let path = format!("{dir}/mislabelled.qcow2");
+    let xml = format!(
+        "<domain type='qemu'><name>vo-real-format</name><memory unit='MiB'>64</memory>\
+         <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+         <disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+         <source file='{path}'/><target dev='vda' bus='virtio'/></disk></devices></domain>"
+    );
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(&xml).expect("the starting point is valid");
+    let mut d = Domain::parse(&c.0.domain_xml("vo-real-format").unwrap()).unwrap();
+    d.set_disk_format("vda", "raw").unwrap();
+    c.define(&d.to_xml())
+        .unwrap_or_else(|e| panic!("libvirt refused the format change: {e}"));
+    let back = Domain::parse(&c.0.domain_xml("vo-real-format").unwrap()).unwrap();
+    assert_eq!(back.disk_format("vda").as_deref(), Some("raw"));
+    assert_eq!(back.disks()[0].source.as_deref(), Some(path.as_str()));
+    drop(c);
+    let _ = hv.delete_volume(&name, "mislabelled.qcow2");
+    let _ = hv.delete_volume(&name, "real.qcow2");
+}

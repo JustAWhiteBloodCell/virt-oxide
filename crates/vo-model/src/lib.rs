@@ -149,6 +149,18 @@ pub struct Disk {
     pub source: Option<String>,
 }
 
+/// What a disk's source is, by `<disk type>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiskKind {
+    /// An image file (`type='file'`).
+    File,
+    /// A device on the host (`type='block'`): a ZFS or LVM volume, a
+    /// partition, a whole disk.
+    Block,
+    /// `volume`, `network`, `dir`…: shown, not switched.
+    Other(String),
+}
+
 /// An image file a VM reads: a disk's own source, or (`backing`) a file
 /// under it in a snapshot chain, which the VM needs but doesn't write.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -507,7 +519,9 @@ impl Domain {
             })
     }
 
-    fn is_bhyve(&self) -> bool {
+    /// The VM runs on FreeBSD's bhyve, whose libvirt driver takes disks
+    /// only as files.
+    pub fn is_bhyve(&self) -> bool {
         self.root
             .attributes
             .get("type")
@@ -819,6 +833,97 @@ impl Domain {
             }
         }
         Ok(())
+    }
+
+    /// The format a disk's image is opened as (`<driver type>`): `qcow2`,
+    /// `raw`… `None` without one.
+    pub fn disk_format(&self, target: &str) -> Option<String> {
+        self.disk_element(target)?
+            .get_child("driver")?
+            .attributes
+            .get("type")
+            .cloned()
+    }
+
+    /// Opens a disk's image as `format` from now on. Only the definition
+    /// changes: what's in the image stays as it is.
+    pub fn set_disk_format(&mut self, target: &str, format: &str) -> Result<(), ModelError> {
+        let bhyve = self.is_bhyve();
+        let disk = self
+            .disk_element_mut(target)
+            .ok_or_else(|| ModelError::NoSuchDisk(target.to_owned()))?;
+        if disk.get_child("driver").is_none() {
+            let mut driver = Element::new("driver");
+            if !bhyve {
+                driver.attributes.insert("name".into(), "qemu".into());
+            }
+            disk.children.insert(0, XMLNode::Element(driver));
+        }
+        let driver = disk.get_mut_child("driver").expect("inserted above");
+        driver.attributes.insert("type".into(), format.into());
+        Ok(())
+    }
+
+    /// What a disk's source is: a file, a block device, or another kind
+    /// (`volume`, `network`…).
+    pub fn disk_kind(&self, target: &str) -> Option<DiskKind> {
+        let disk = self.disk_element(target)?;
+        Some(
+            match disk.attributes.get("type").map_or("file", String::as_str) {
+                "file" => DiskKind::File,
+                "block" => DiskKind::Block,
+                other => DiskKind::Other(other.to_owned()),
+            },
+        )
+    }
+
+    /// Opens a file or block device disk's source as the other kind,
+    /// keeping its path. Disks of other kinds are left alone.
+    pub fn set_disk_kind(&mut self, target: &str, kind: DiskKind) -> Result<(), ModelError> {
+        let disk = self
+            .disk_element_mut(target)
+            .ok_or_else(|| ModelError::NoSuchDisk(target.to_owned()))?;
+        let (ty, attr) = match kind {
+            DiskKind::File => ("file", "file"),
+            DiskKind::Block => ("block", "dev"),
+            DiskKind::Other(_) => return Ok(()),
+        };
+        let path = disk.get_child("source").and_then(|s| {
+            ["file", "dev"]
+                .iter()
+                .find_map(|k| s.attributes.get(*k).cloned())
+        });
+        let now = disk.attributes.get("type").map_or("file", String::as_str);
+        if !matches!(now, "file" | "block") {
+            return Ok(());
+        }
+        disk.attributes.insert("type".into(), ty.into());
+        if let Some(path) = path
+            && let Some(source) = disk.get_mut_child("source")
+        {
+            source.attributes.shift_remove("file");
+            source.attributes.shift_remove("dev");
+            source.attributes.insert(attr.into(), path);
+        }
+        Ok(())
+    }
+
+    fn disk_element(&self, target: &str) -> Option<&Element> {
+        self.root
+            .get_child("devices")?
+            .children
+            .iter()
+            .filter_map(XMLNode::as_element)
+            .find(|e| is_disk(e, target))
+    }
+
+    fn disk_element_mut(&mut self, target: &str) -> Option<&mut Element> {
+        self.root
+            .get_mut_child("devices")?
+            .children
+            .iter_mut()
+            .filter_map(XMLNode::as_mut_element)
+            .find(|e| is_disk(e, target))
     }
 
     /// Points every disk reading file `old` at `new` instead. Whether any
