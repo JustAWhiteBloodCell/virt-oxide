@@ -29,8 +29,6 @@ passes. If a feature has no test, adding one comes before changing it.
   with `debug_selector` + `cx.debug_bounds(id)`, then `simulate_click`,
   `simulate_mouse_move`, `simulate_keystrokes` or `simulate_resize`.
 - Never delete or weaken an existing regression test to get green.
-- Never add UI text that points to where else a control lives ("Also in
-  the Edit menu."). Say what the control does, nothing more.
 
 Known traps, each covered by a test:
 
