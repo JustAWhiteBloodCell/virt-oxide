@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        4
+Version:        5
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Tue Dec 22 2026 virt-oxide contributors - 5-1
+- Right-click a VM tab to pop it out, or close it, the other tabs, or the tabs to its left or right.
+
 * Tue Dec 22 2026 virt-oxide contributors - 4-1
 - New UEFI VMs get ordinary firmware that powers on under AppArmor, and new disks on ZFS or LVM are raw block devices instead of qcow2.
 

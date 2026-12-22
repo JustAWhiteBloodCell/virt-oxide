@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v5
+
+- Right-click a VM tab to pop it out, or close it, the other tabs, or the tabs to its left or right.
+
 ## v4
 
 - New UEFI VMs get ordinary firmware that powers on under AppArmor, and new disks on ZFS or LVM are raw block devices instead of qcow2.
