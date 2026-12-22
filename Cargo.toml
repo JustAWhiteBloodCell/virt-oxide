@@ -31,6 +31,7 @@ image = { version = "0.25", default-features = false, features = ["png", "pnm"] 
 insta = "1.49"
 virt = "0.5"
 env_logger = "0.11"
+log = "0.4"
 futures = "0.3"
 regex = "1"
 tar = { version = "0.4", default-features = false }

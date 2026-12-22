@@ -392,6 +392,18 @@ impl NewVmWizard {
         cx.notify();
     }
 
+    /// Host `index`'s firmware, machine and engine, when they arrive after
+    /// the wizard opened. The VM is remade from them, keeping what the user
+    /// set.
+    pub fn set_caps(&mut self, index: usize, caps: FirmwareCaps, cx: &mut Context<Self>) {
+        let Some(h) = self.hosts.iter_mut().find(|h| h.index == index) else {
+            return;
+        };
+        h.caps = caps;
+        self.rebuild();
+        cx.notify();
+    }
+
     /// Sets the installer ISO and detects its OS. Updates the text field
     /// too, for paths that come from the file picker.
     pub fn set_iso(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
