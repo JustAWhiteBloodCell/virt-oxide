@@ -354,3 +354,45 @@ fn with_clipboard_sharing_off_nothing_crosses_either_way() {
         "the host's clipboard reached the guest"
     );
 }
+
+/// Will's first probe named only llvmpipe, the last device vulkaninfo
+/// lists, though the host has a GPU: every device is reported, each with
+/// its own extensions.
+#[test]
+fn the_gl_probe_reports_every_vulkan_device() {
+    let text = "\
+==========
+VULKANINFO
+==========
+
+Device Properties and Extensions:
+=================================
+GPU0:
+VkPhysicalDeviceProperties:
+---------------------------
+\tapiVersion        = 1.4.311
+\tdeviceType        = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+\tdeviceName        = AMD Radeon RX 7900 XTX (RADV NAVI31)
+
+Device Extensions: count = 3
+\tVK_EXT_external_memory_dma_buf   : extension revision 1
+\tVK_EXT_image_drm_format_modifier : extension revision 2
+\tVK_KHR_swapchain                 : extension revision 70
+
+GPU1:
+VkPhysicalDeviceProperties:
+---------------------------
+\tdeviceType        = PHYSICAL_DEVICE_TYPE_CPU
+\tdeviceName        = llvmpipe (LLVM 23.1.5, 256 bits)
+
+Device Extensions: count = 1
+\tVK_KHR_swapchain                 : extension revision 70
+";
+    let d = vo_core::gl_probe::vulkan_devices(text);
+    assert_eq!(d.len(), 2, "{d:?}");
+    assert_eq!(d[0].name, "AMD Radeon RX 7900 XTX (RADV NAVI31)");
+    assert_eq!(d[0].kind, "discrete gpu");
+    assert!(d[0].dma_buf && d[0].modifiers);
+    assert_eq!(d[1].kind, "cpu");
+    assert!(!d[1].dma_buf && !d[1].modifiers);
+}

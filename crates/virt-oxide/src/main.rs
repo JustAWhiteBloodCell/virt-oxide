@@ -180,6 +180,10 @@ fn probe_gl(args: &[String], at: usize) -> i32 {
     }
 }
 
+/// Warnings, plus which GPU GPUI draws with (a handful of lines at
+/// start), so a slow window can be told apart from software rendering.
+const LOG_FILTER: &str = "warn,gpui_renderer_wgpu::wgpu_context=info";
+
 fn main() {
     // Outside a package, give the desktop our icon to show.
     #[cfg(target_os = "linux")]
@@ -206,7 +210,7 @@ fn main() {
         );
         return;
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(LOG_FILTER)).init();
     let mode = mode_from_args();
     gpui_platform::application().run(move |cx: &mut App| {
         cx.text_system()

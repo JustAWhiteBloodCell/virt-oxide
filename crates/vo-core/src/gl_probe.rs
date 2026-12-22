@@ -48,37 +48,76 @@ pub fn run(
 }
 
 /// Whether the host's Vulkan drivers can take a dmabuf in, from
-/// `vulkaninfo` if it's installed.
+/// `vulkaninfo` if it's installed: one line per device.
 fn vulkan_report() -> Vec<String> {
     let Ok(o) = std::process::Command::new("vulkaninfo").output() else {
         return vec!["vulkaninfo isn't installed (vulkan-tools); can't check dmabuf import".into()];
     };
-    let text = String::from_utf8_lossy(&o.stdout);
-    let mut out = Vec::new();
-    let mut gpu = None;
+    let devices = vulkan_devices(&String::from_utf8_lossy(&o.stdout));
+    if devices.is_empty() {
+        return vec!["vulkaninfo listed no devices".into()];
+    }
+    let yes = |b: bool| if b { "yes" } else { "no" };
+    devices
+        .into_iter()
+        .map(|d| {
+            format!(
+                "Vulkan {} ({}): VK_EXT_external_memory_dma_buf {}, VK_EXT_image_drm_format_modifier {}",
+                d.name,
+                d.kind,
+                yes(d.dma_buf),
+                yes(d.modifiers)
+            )
+        })
+        .collect()
+}
+
+/// A device in `vulkaninfo`'s output and what it can import.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VulkanDevice {
+    pub name: String,
+    /// `PHYSICAL_DEVICE_TYPE_DISCRETE_GPU` and so on, shortened.
+    pub kind: String,
+    pub dma_buf: bool,
+    pub modifiers: bool,
+}
+
+/// Every device in `vulkaninfo`'s full output, each section starting at
+/// a `GPUn:` line.
+pub fn vulkan_devices(text: &str) -> Vec<VulkanDevice> {
+    let mut out: Vec<VulkanDevice> = Vec::new();
     for line in text.lines() {
-        let l = line.trim();
-        if let Some(name) = l
+        let t = line.trim();
+        let is_header = line.starts_with("GPU")
+            && t.trim_end_matches(':').len() > 3
+            && t.ends_with(':')
+            && t[3..t.len() - 1].chars().all(|c| c.is_ascii_digit());
+        if is_header {
+            out.push(VulkanDevice::default());
+            continue;
+        }
+        let Some(d) = out.last_mut() else { continue };
+        if let Some(v) = t
             .strip_prefix("deviceName")
             .and_then(|r| r.split('=').nth(1))
+            && d.name.is_empty()
         {
-            gpu = Some(name.trim().to_owned());
+            d.name = v.trim().to_owned();
+        } else if let Some(v) = t
+            .strip_prefix("deviceType")
+            .and_then(|r| r.split('=').nth(1))
+            && d.kind.is_empty()
+        {
+            d.kind = v
+                .trim()
+                .trim_start_matches("PHYSICAL_DEVICE_TYPE_")
+                .to_lowercase()
+                .replace('_', " ");
+        } else if t.starts_with("VK_EXT_external_memory_dma_buf") {
+            d.dma_buf = true;
+        } else if t.starts_with("VK_EXT_image_drm_format_modifier") {
+            d.modifiers = true;
         }
     }
-    let has = |ext: &str| text.contains(ext);
-    out.push(format!(
-        "Vulkan ({}): VK_EXT_external_memory_dma_buf {}, VK_EXT_image_drm_format_modifier {}",
-        gpu.unwrap_or_else(|| "device unknown".into()),
-        if has("VK_EXT_external_memory_dma_buf") {
-            "yes"
-        } else {
-            "no"
-        },
-        if has("VK_EXT_image_drm_format_modifier") {
-            "yes"
-        } else {
-            "no"
-        },
-    ));
     out
 }
