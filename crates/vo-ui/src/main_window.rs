@@ -3134,6 +3134,20 @@ impl MainWindow {
         self.notice.as_deref()
     }
 
+    /// Closes the notice, as its × does.
+    pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        self.notice_open = false;
+        cx.notify();
+    }
+
+    /// Closes every tab, as closing them one by one does.
+    pub fn close_all_tabs(&mut self, cx: &mut Context<Self>) {
+        while !self.tabs.is_empty() {
+            self.close_tab(self.tabs.len() - 1, cx);
+        }
+    }
+
     fn send(&mut self, host: usize, cmd: HostCommand) {
         match &self.links[host] {
             Some(link) => link.send(cmd),

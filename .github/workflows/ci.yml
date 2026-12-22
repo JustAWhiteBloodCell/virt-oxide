@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # Threads' branches too, so work can be checked on real hosts first.
+    branches: [main, "claude/**"]
   pull_request:
   workflow_call:  # release.yml runs all of this on a tag
 
@@ -41,30 +42,35 @@ jobs:
             crates/*/tests/snapshots/*.diff.png
           if-no-files-found: ignore
 
-  real-stack:
-    # The same app code against a real libvirtd running QEMU, not the
-    # fakes: definitions libvirt must accept, consoles that must show the
-    # guest. Uses KVM when the runner has it, plain QEMU otherwise.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+  real-host:
+    # The app against real hosts, set up the way people run them
+    # (ci/real-host.sh): libvirt with KVM, the distro's UEFI builds (SEV and
+    # Secure Boot included), a TPM, AppArmor enforcing, and VMs on a folder,
+    # ZFS and LVM. New VM is clicked through in the real main window and
+    # each VM boots to a picture; then what libvirt resolved is checked
+    # against what was asked for (tests/real_new_vm.rs). Ubuntu 26.04 has
+    # libvirt 12, which picked the SEV firmware Will's VM got.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
-      - name: System packages
+      - name: Build packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libvirt-dev libasound2-dev pkg-config clang \
-            libvirt-daemon-system qemu-system-x86 qemu-system-modules-spice qemu-utils ovmf \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libvulkan-dev libfontconfig-dev
-      - name: Let the runner use libvirt and KVM
+            libvulkan-dev mesa-vulkan-drivers libfontconfig-dev
+      - name: Make this runner a virtualization host
         run: |
-          [ -e /dev/kvm ] && sudo chmod 666 /dev/kvm || echo "no KVM: QEMU emulates"
-          sudo systemctl start libvirtd
-          sudo chmod 666 /var/run/libvirt/libvirt-sock
-          virsh -c qemu:///system version
+          sudo ci/real-host.sh setup | tee host.log
+          grep '^VO_REAL_POOLS=' host.log >> "$GITHUB_ENV"
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -73,7 +79,66 @@ jobs:
           VO_REAL_LIBVIRT: qemu:///system
           # Set Up 3D runs for real here: the runner is thrown away after.
           VO_REAL_3D_SETUP: "1"
-        run: cargo test -p vo-core --test real_stack --test host_3d -- --test-threads=1
+        run: |
+          tests="--test real_stack"
+          # Set Up 3D is written for, and checked on, 24.04's AppArmor.
+          [ "${{ matrix.os }}" = ubuntu-24.04 ] && tests="$tests --test host_3d"
+          cargo test -p vo-core $tests -- --test-threads=1
+      - name: New VM on this host's firmware and storage
+        env:
+          VO_REAL_LIBVIRT: qemu:///system
+        run: cargo test -p vo-ui --test real_new_vm -- --nocapture
+      - name: What libvirt and AppArmor said
+        if: failure()
+        run: |
+          sudo journalctl -b --no-pager | grep -iE 'libvirt|apparmor|qemu' | tail -n 200 || true
+          sudo tail -n 50 /var/log/libvirt/qemu/*.log || true
+
+  real-host-fedora:
+    # The same, on Fedora with SELinux enforcing, in a VM on the runner
+    # (nested KVM). The tests are built here and run there.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - name: Build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvirt-dev libasound2-dev pkg-config clang jq \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libfontconfig-dev \
+            qemu-system-x86 qemu-utils cloud-image-utils
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the real-host tests
+        run: |
+          mkdir -p real-bin
+          cargo test -p vo-core --test real_stack -p vo-ui --test real_new_vm \
+            --no-run --message-format=json |
+            jq -r 'select(.executable != null) | .executable' |
+            xargs -I{} cp {} real-bin/
+          ls -l real-bin
+      - name: Boot Fedora
+        run: ci/fedora-vm.sh boot
+      - name: Make the VM a virtualization host
+        run: |
+          ci/fedora-vm.sh copy
+          ci/fedora-vm.sh run "sudo $PWD/ci/real-host.sh setup" | tee host.log
+          grep '^VO_REAL_POOLS=' host.log >> "$GITHUB_ENV"
+          ci/fedora-vm.sh run "cd $PWD && sudo ci/real-host.sh libs real-bin/*"
+      - name: Real-stack and New VM tests under SELinux
+        run: |
+          for t in real-bin/*; do
+            ci/fedora-vm.sh run "cd $PWD && sudo VO_REAL_LIBVIRT=qemu:///system VO_REAL_POOLS=$VO_REAL_POOLS $PWD/$t --test-threads=1"
+          done
+      - name: What libvirt and SELinux said
+        if: failure()
+        run: |
+          ci/fedora-vm.sh run "sudo ausearch -m avc -ts boot 2>/dev/null | tail -n 50; sudo journalctl -b --no-pager | grep -iE 'libvirt|qemu' | tail -n 200" || true
 
   rpm:
     # Builds the Fedora package the way Copr would: vendored crates, no

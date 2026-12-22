@@ -28,6 +28,9 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 
 [dev-dependencies]
+xmltree.workspace = true
+# The real-host tests (tests/real_new_vm.rs) open a real libvirt.
+vo-libvirt.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 vo-snap.workspace = true
 gpui-component.workspace = true
