@@ -815,6 +815,9 @@ pub trait Hypervisor: Send {
 /// One fake SPICE display's record of what its console sent.
 type SpiceLog = Arc<Mutex<Vec<vo_spice::fake::Input>>>;
 
+/// Moves a fake SPICE guest's cursor (kept to hold its channel open).
+type CursorMover = std::sync::mpsc::Sender<(i16, i16)>;
+
 /// In-memory hypervisor. Domains keep their XML exactly as defined.
 #[derive(Clone, Default)]
 pub struct FakeHypervisor {
@@ -845,6 +848,10 @@ pub struct FakeHypervisor {
     guest_clipboard: Option<String>,
     /// SPICE displays offer only server mouse mode (no tablet, no agent).
     server_mouse_only: bool,
+    /// SPICE guests send a cursor shape, as with virtio-gpu's hardware
+    /// cursor; the senders keep their cursor channels open.
+    guest_cursor: bool,
+    cursor_movers: Arc<Mutex<Vec<CursorMover>>>,
     /// What SPICE consoles sent, by VM name.
     spice_logs: Arc<Mutex<BTreeMap<String, SpiceLog>>>,
     restarts: Arc<Mutex<Vec<(String, &'static str)>>>,
@@ -1071,6 +1078,13 @@ impl FakeHypervisor {
     /// does for a guest with no USB tablet and no agent.
     pub fn with_server_mouse_only(mut self) -> Self {
         self.server_mouse_only = true;
+        self
+    }
+
+    /// SPICE guests send their cursor's shape on the cursor channel (a
+    /// 4x4 white square), as virtio-gpu's hardware cursor does.
+    pub fn with_guest_cursor(mut self) -> Self {
+        self.guest_cursor = true;
         self
     }
 
@@ -1495,6 +1509,10 @@ impl Hypervisor for FakeHypervisor {
             fake.guest_clipboard = self.guest_clipboard.clone();
             if self.server_mouse_only {
                 fake.mouse_modes = 1;
+            }
+            if self.guest_cursor {
+                let mover = fake.cursor_at(100, 100);
+                self.cursor_movers.lock().expect("cursors").push(mover);
             }
             self.spice_logs
                 .lock()

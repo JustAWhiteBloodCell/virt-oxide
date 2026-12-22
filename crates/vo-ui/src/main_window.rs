@@ -3270,8 +3270,11 @@ impl MainWindow {
         let key = (tab.host, tab.name);
         self.save_tabs();
         self.close_pop_out(&key, cx);
-        // Dropping the console view hangs up.
-        self.consoles.remove(&key);
+        // Dropping the console view hangs up. Let go of the host's pointer
+        // and keyboard first: the view may outlive the tab for a frame.
+        if let Some((c, _)) = self.consoles.remove(&key) {
+            c.update(cx, |c, cx| c.release(cx));
+        }
         self.serials.remove(&key);
         self.console_pending.remove(&key);
         self.console_off.remove(&key);

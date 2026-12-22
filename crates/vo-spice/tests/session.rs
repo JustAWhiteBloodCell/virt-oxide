@@ -662,3 +662,71 @@ fn a_gpu_buffer_the_console_cant_show_says_why_and_how_to_get_a_picture() {
         "{reason}"
     );
 }
+
+/// Will: with the mouse captured "i can still see the host mouse even
+/// though it doesnt move". With a tablet the guest's cursor shape comes
+/// on the cursor channel, but the guest doesn't draw it: once the console
+/// hides the host pointer, the session draws the guest's cursor where the
+/// pointer was last sent.
+#[test]
+fn a_tablet_guests_cursor_is_drawn_where_the_pointer_is_once_asked() {
+    use vo_vnc::damage::Tile;
+    let mut fake = FakeSpice::new(512, 384);
+    let _mover = fake.cursor_at(10, 10);
+    let (s, rx) = start(fake);
+    let white_at = |tiles: &[Tile], x: u32, y: u32| {
+        tiles.iter().any(|t| {
+            x >= t.x && x < t.x + t.w && y >= t.y && y < t.y + t.h && {
+                let i = (((y - t.y + 1) * (t.w + 2) + (x - t.x + 1)) * 4) as usize;
+                t.bgra[i..i + 3] == [255, 255, 255]
+            }
+        })
+    };
+    let end = Instant::now() + WAIT;
+    while !(s.absolute_pointer() && s.guest_cursor_known() && s.inputs_ready()) {
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+        let _ = s.take_update();
+        assert!(Instant::now() < end, "no tablet or cursor shape");
+    }
+    let mut tiles = Vec::new();
+    while let Some(u) = s.take_update() {
+        tiles.extend(u.tiles);
+    }
+    s.pointer(0, 200, 100);
+    std::thread::sleep(Duration::from_millis(50));
+    while let Some(u) = s.take_update() {
+        tiles.extend(u.tiles);
+    }
+    assert!(
+        !white_at(&tiles, 201, 101),
+        "the host's pointer is the cursor"
+    );
+
+    s.draw_cursor_at_pointer(true);
+    s.pointer(0, 300, 200);
+    let mut tiles = Vec::new();
+    loop {
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+        if let Some(u) = s.take_update() {
+            tiles.extend(u.tiles);
+        }
+        if white_at(&tiles, 301, 201) {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "the guest's cursor wasn't drawn at the pointer"
+        );
+    }
+
+    s.draw_cursor_at_pointer(false);
+    let mut tiles = Vec::new();
+    let _ = rx.recv_timeout(Duration::from_millis(50));
+    while let Some(u) = s.take_update() {
+        tiles.extend(u.tiles);
+    }
+    assert!(
+        !white_at(&tiles, 301, 201),
+        "wiped once the host pointer is back"
+    );
+}

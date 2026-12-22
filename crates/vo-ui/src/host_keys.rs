@@ -74,7 +74,17 @@ pub trait PointerCapture {
     }
 }
 
-type Capturer = Rc<dyn Fn(&Window, Bounds<Pixels>, bool) -> Option<Box<dyn PointerCapture>>>;
+/// What to hold the pointer to: the console's area in window coordinates,
+/// whether to lock it for relative motion, and whether to hide the host
+/// pointer (when the guest's cursor shows in the picture instead).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hold {
+    pub area: Bounds<Pixels>,
+    pub relative: bool,
+    pub hide_cursor: bool,
+}
+
+type Capturer = Rc<dyn Fn(&Window, Hold) -> Option<Box<dyn PointerCapture>>>;
 
 struct PointerCapturer(Capturer);
 
@@ -83,31 +93,26 @@ impl Global for PointerCapturer {}
 /// Replaces how the host pointer is captured (tests watch it with this).
 pub fn set_pointer_capturer(
     cx: &mut App,
-    capture: impl Fn(&Window, Bounds<Pixels>, bool) -> Option<Box<dyn PointerCapture>> + 'static,
+    capture: impl Fn(&Window, Hold) -> Option<Box<dyn PointerCapture>> + 'static,
 ) {
     cx.set_global(PointerCapturer(Rc::new(capture)));
 }
 
-/// Holds the host pointer in `area` (window coordinates) of `window`:
-/// confined there, or locked in place when `relative`.
-pub fn capture_pointer(
-    window: &Window,
-    area: Bounds<Pixels>,
-    relative: bool,
-    cx: &App,
-) -> Option<Box<dyn PointerCapture>> {
+/// Holds the host pointer in the console of `window`: confined there, or
+/// locked in place for relative motion; hidden if asked.
+pub fn capture_pointer(window: &Window, hold: Hold, cx: &App) -> Option<Box<dyn PointerCapture>> {
     match cx.try_global::<PointerCapturer>() {
-        Some(PointerCapturer(c)) => c.clone()(window, area, relative),
-        None => platform::capture_pointer(window, area, relative),
+        Some(PointerCapturer(c)) => c.clone()(window, hold),
+        None => platform::capture_pointer(window, hold),
     }
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod platform {
-    use gpui::{Bounds, Pixels, Window};
+    use gpui::Window;
     use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
-    use super::{HostKeysGrab, PointerCapture};
+    use super::{Hold, HostKeysGrab, PointerCapture};
 
     enum Target {
         X11(*mut std::ffi::c_void, u32),
@@ -135,14 +140,10 @@ mod platform {
         }
     }
 
-    pub fn capture_pointer(
-        window: &Window,
-        area: Bounds<Pixels>,
-        relative: bool,
-    ) -> Option<Box<dyn PointerCapture>> {
+    pub fn capture_pointer(window: &Window, hold: Hold) -> Option<Box<dyn PointerCapture>> {
         match target(window)? {
-            Target::X11(c, w) => x11::grab_pointer(c, w, window.scale_factor(), relative),
-            Target::Wayland(d, s) => wayland::constrain_pointer(d, s, area, relative),
+            Target::X11(c, w) => x11::grab_pointer(c, w, window.scale_factor(), hold.hide_cursor),
+            Target::Wayland(d, s) => wayland::constrain_pointer(d, s, hold),
         }
     }
 
@@ -220,8 +221,8 @@ mod platform {
             }
         }
 
-        /// An empty cursor, so a relative guest's own pointer is the only
-        /// one showing.
+        /// An empty cursor, so the guest's cursor is the only one showing.
+        /// The grab's cursor stands for every window's while it lasts.
         fn blank_cursor(conn: &XCBConnection, window: u32) -> Option<u32> {
             let pixmap = conn.generate_id().ok()?;
             conn.create_pixmap(1, pixmap, window, 1, 1).ok()?;
@@ -236,10 +237,10 @@ mod platform {
             connection_ptr: *mut c_void,
             window: u32,
             scale: f32,
-            relative: bool,
+            hide_cursor: bool,
         ) -> Option<Box<dyn PointerCapture>> {
             let conn = connection(connection_ptr)?;
-            let cursor = if relative {
+            let cursor = if hide_cursor {
                 blank_cursor(&conn, window).unwrap_or(x11rb::NONE)
             } else {
                 x11rb::NONE
@@ -275,7 +276,6 @@ mod platform {
         use std::ffi::c_void;
         use std::sync::{Arc, Mutex};
 
-        use gpui::{Bounds, Pixels};
         use wayland_client::backend::{Backend, ObjectId};
         use wayland_client::protocol::{
             wl_compositor::WlCompositor, wl_pointer::WlPointer, wl_region::WlRegion, wl_registry,
@@ -296,7 +296,12 @@ mod platform {
             zwp_relative_pointer_v1::{self, ZwpRelativePointerV1 as Relative},
         };
 
-        use super::super::{HostKeysGrab, PointerCapture};
+        use wayland_protocols::wp::cursor_shape::v1::client::{
+            wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1 as ShapeDevice},
+            wp_cursor_shape_manager_v1::WpCursorShapeManagerV1 as ShapeManager,
+        };
+
+        use super::super::{Hold, HostKeysGrab, PointerCapture};
 
         /// Motion of a locked pointer, added up until taken.
         type Motion = Arc<Mutex<(f64, f64)>>;
@@ -309,6 +314,11 @@ mod platform {
             compositor: Option<WlCompositor>,
             seat: Option<WlSeat>,
             pointer: Option<WlPointer>,
+            shapes: Option<ShapeManager>,
+            shape_device: Option<ShapeDevice>,
+            /// The last time the pointer entered one of our surfaces, which
+            /// setting its cursor needs.
+            enter_serial: Option<u32>,
         }
 
         /// Our own queue on GPUI's display, bound once. GPUI's event loop
@@ -398,6 +408,8 @@ mod platform {
         struct Held {
             constraint: Constraint,
             conn: Connection,
+            /// The pointer hidden, to show again on release.
+            hidden: Option<WlPointer>,
         }
 
         impl PointerCapture for Held {
@@ -427,16 +439,37 @@ mod platform {
                         r.destroy();
                     }
                 }
+                if self.hidden.is_some() {
+                    show_cursor();
+                }
                 let _ = self.conn.flush();
             }
+        }
+
+        /// Puts the default arrow back after the pointer was hidden. GPUI
+        /// sets the cursor only when its style changes, which it hasn't.
+        /// Needs cursor-shape-v1 (GNOME 46, KDE 6, wlroots); elsewhere it
+        /// comes back when the pointer next enters the window.
+        fn show_cursor() {
+            SESSION.with_borrow_mut(|s| {
+                let Some(s) = s.as_mut() else { return };
+                let _ = s.queue.dispatch_pending(&mut s.state);
+                if let (Some(d), Some(serial)) = (&s.state.shape_device, s.state.enter_serial) {
+                    d.set_shape(serial, Shape::Default);
+                }
+            });
         }
 
         pub fn constrain_pointer(
             display: *mut c_void,
             surface: *mut c_void,
-            area: Bounds<Pixels>,
-            relative: bool,
+            hold: Hold,
         ) -> Option<Box<dyn PointerCapture>> {
+            let Hold {
+                area,
+                relative,
+                hide_cursor,
+            } = hold;
             with_session(display, surface, |s, surface| {
                 let qh = s.queue.handle();
                 let constraints = s.state.constraints.clone()?;
@@ -444,9 +477,21 @@ mod platform {
                     Some(p) => p.clone(),
                     None => {
                         let p = s.state.seat.as_ref()?.get_pointer(&qh, ());
+                        s.state.shape_device =
+                            s.state.shapes.as_ref().map(|m| m.get_pointer(&p, &qh, ()));
                         s.state.pointer = Some(p.clone());
+                        // The compositor says where the pointer is (its
+                        // enter serial) to a new wl_pointer straight away.
+                        let _ = s.queue.roundtrip(&mut s.state);
                         p
                     }
+                };
+                let hidden = match s.state.enter_serial {
+                    Some(serial) if hide_cursor => {
+                        pointer.set_cursor(serial, None, 0, 0);
+                        Some(pointer.clone())
+                    }
+                    _ => None,
                 };
                 let region = s.state.compositor.as_ref().map(|c| {
                     let r = c.create_region(&qh, ());
@@ -488,6 +533,7 @@ mod platform {
                 Some(Box::new(Held {
                     constraint,
                     conn: s.conn.clone(),
+                    hidden,
                 }) as Box<dyn PointerCapture>)
             })
         }
@@ -513,6 +559,9 @@ mod platform {
                         }
                         "zwp_pointer_constraints_v1" => {
                             state.constraints = Some(registry.bind(name, 1, qh, ()));
+                        }
+                        "wp_cursor_shape_manager_v1" => {
+                            state.shapes = Some(registry.bind(name, 1, qh, ()));
                         }
                         "zwp_relative_pointer_manager_v1" => {
                             state.relative = Some(registry.bind(name, 1, qh, ()));
@@ -546,6 +595,21 @@ mod platform {
             }
         }
 
+        impl Dispatch<WlPointer, ()> for State {
+            fn event(
+                state: &mut Self,
+                _: &WlPointer,
+                event: wayland_client::protocol::wl_pointer::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                if let wayland_client::protocol::wl_pointer::Event::Enter { serial, .. } = event {
+                    state.enter_serial = Some(serial);
+                }
+            }
+        }
+
         /// Objects whose events we don't need.
         macro_rules! ignore_events {
             ($($t:ty),*) => {$(
@@ -565,8 +629,9 @@ mod platform {
 
         ignore_events!(
             WlSeat,
-            WlPointer,
             WlCompositor,
+            ShapeManager,
+            ShapeDevice,
             WlRegion,
             InhibitManager,
             Inhibitor,
@@ -580,17 +645,13 @@ mod platform {
 
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 mod platform {
-    use super::{HostKeysGrab, PointerCapture};
+    use super::{Hold, HostKeysGrab, PointerCapture};
 
     pub fn grab(_: &gpui::Window) -> Option<HostKeysGrab> {
         None
     }
 
-    pub fn capture_pointer(
-        _: &gpui::Window,
-        _: gpui::Bounds<gpui::Pixels>,
-        _: bool,
-    ) -> Option<Box<dyn PointerCapture>> {
+    pub fn capture_pointer(_: &gpui::Window, _: Hold) -> Option<Box<dyn PointerCapture>> {
         None
     }
 }

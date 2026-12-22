@@ -231,8 +231,8 @@ fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) 
     assert!(console.read_with(cx, |c, _| c.grabbed()));
     assert_eq!(
         captures.borrow().as_slice(),
-        [(true, false)],
-        "the pointer is held in the console (absolute)"
+        [(true, false, false)],
+        "the pointer is held in the console (absolute); VNC can't draw the guest's cursor, so the host's stays"
     );
     assert_eq!(
         view.read_with(cx, |w, cx| w.console_hint(cx)),
@@ -284,7 +284,16 @@ fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) 
     });
     cx.simulate_modifiers_change(Modifiers::none());
     assert!(!console.read_with(cx, |c, _| c.grabbed()));
-    assert_eq!(captures.borrow().last(), Some(&(false, false)), "let go");
+    assert_eq!(
+        captures.borrow().last(),
+        Some(&(false, false, false)),
+        "let go"
+    );
+    // What the guest saw held (Shift last) is let go of first; it arrives
+    // over the socket, so wait for it before counting.
+    wait_for_input(&h, "win11-dev", |got| {
+        got.last() == Some(&key(false, 0xffe1))
+    });
     let before = h.console_input("win11-dev").len();
     cx.simulate_mouse_move(b.center(), None, Modifiers::none());
     cx.run_until_parked();
@@ -600,8 +609,8 @@ fn a_relative_mouse_is_captured_by_a_click_and_moves_by_what_the_hand_moves(
     assert!(console.read_with(cx, |c, _| c.grabbed()));
     assert_eq!(
         captures.borrow().as_slice(),
-        [(true, true)],
-        "locked, relative"
+        [(true, true, true)],
+        "locked, relative, host pointer hidden (the guest draws its own)"
     );
     cx.simulate_keystrokes("a b c");
     cx.run_until_parked();
@@ -645,7 +654,11 @@ fn a_relative_mouse_is_captured_by_a_click_and_moves_by_what_the_hand_moves(
     });
     cx.simulate_modifiers_change(Modifiers::none());
     assert!(!console.read_with(cx, |c, _| c.grabbed()), "given back");
-    assert_eq!(captures.borrow().last(), Some(&(false, true)));
+    assert_eq!(
+        captures.borrow().last(),
+        Some(&(false, true, true)),
+        "shown again"
+    );
 }
 
 #[gpui::test]
@@ -1220,12 +1233,13 @@ thread_local! {
     static PENDING_MOTION: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0.0, 0.0)) };
 }
 
-/// Records each pointer capture as (held, relative): `true` when taken,
-/// `false` when let go, in place of the desktop's.
-fn watch_pointer_capture(
-    cx: &mut VisualTestContext,
-) -> std::rc::Rc<std::cell::RefCell<Vec<(bool, bool)>>> {
-    struct Held(std::rc::Rc<std::cell::RefCell<Vec<(bool, bool)>>>, bool);
+/// Each pointer capture as (held, relative, host pointer hidden): `held`
+/// is `true` when taken and `false` when let go.
+type CaptureLog = std::rc::Rc<std::cell::RefCell<Vec<(bool, bool, bool)>>>;
+
+/// Records each pointer capture in place of the desktop's.
+fn watch_pointer_capture(cx: &mut VisualTestContext) -> CaptureLog {
+    struct Held(CaptureLog, bool, bool);
     impl vo_ui::host_keys::PointerCapture for Held {
         fn take_motion(&mut self) -> Option<(f64, f64)> {
             Some(PENDING_MOTION.with(|m| m.replace((0.0, 0.0))))
@@ -1236,18 +1250,80 @@ fn watch_pointer_capture(
     }
     impl Drop for Held {
         fn drop(&mut self) {
-            self.0.borrow_mut().push((false, self.1));
+            self.0.borrow_mut().push((false, self.1, self.2));
         }
     }
     let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let l = log.clone();
     cx.update(|window, cx| {
         window.activate_window();
-        vo_ui::host_keys::set_pointer_capturer(cx, move |_, _, relative| {
-            l.borrow_mut().push((true, relative));
-            Some(Box::new(Held(l.clone(), relative)) as Box<dyn vo_ui::host_keys::PointerCapture>)
+        vo_ui::host_keys::set_pointer_capturer(cx, move |_, hold| {
+            l.borrow_mut().push((true, hold.relative, hold.hide_cursor));
+            Some(Box::new(Held(l.clone(), hold.relative, hold.hide_cursor))
+                as Box<dyn vo_ui::host_keys::PointerCapture>)
         })
     });
     cx.run_until_parked();
     log
+}
+
+#[gpui::test]
+fn a_captured_tablet_guest_shows_its_own_cursor_and_hides_the_hosts(cx: &mut TestAppContext) {
+    // Will: mouse capture "works" but "i can still see the host mouse even
+    // though it doesnt move". A SPICE tablet guest with a hardware cursor
+    // (virtio-gpu) sends its shape; while captured the host pointer is
+    // hidden and the console draws the guest's cursor where the pointer
+    // is. Every way out shows the host pointer again.
+    let h = fixtures::local_system()
+        .with_domain(fixtures::ARCH_GPU_XML, PowerState::Running)
+        .with_guest_cursor();
+    let (view, cx) = window(h.clone(), cx);
+    let captures = watch_pointer_capture(cx);
+    wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    wait_until(&view, cx, "console picture", |w, cx| {
+        w.active_console().is_some_and(|c| c.read(cx).has_picture())
+    });
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    wait_until(&view, cx, "the guest's cursor shape", |_, cx| {
+        console.read(cx).shows_guest_cursor()
+    });
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert_eq!(
+        captures.borrow().as_slice(),
+        [(true, false, true)],
+        "confined (a tablet), host pointer hidden"
+    );
+
+    // Ctrl+Alt shows it again.
+    cx.simulate_modifiers_change(Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    });
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert_eq!(captures.borrow().last(), Some(&(false, false, true)));
+
+    // So does another window coming to the front.
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert_eq!(captures.borrow().last(), Some(&(true, false, true)));
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert_eq!(captures.borrow().last(), Some(&(false, false, true)));
+
+    // And the console going away (its tab closed; powering off closes
+    // the console the same way, see `apply`).
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    if !console.read_with(cx, |c, _| c.grabbed()) {
+        cx.simulate_click(b.center(), Modifiers::none());
+    }
+    assert_eq!(captures.borrow().last(), Some(&(true, false, true)));
+    view.update(cx, |w, cx| w.close_tab(0, cx));
+    drop(console);
+    // The next frame no longer draws it, so nothing holds it.
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(captures.borrow().last(), Some(&(false, false, true)));
 }

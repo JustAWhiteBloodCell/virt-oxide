@@ -77,9 +77,9 @@ pub struct ConsoleView {
     system_keys: Rc<Cell<bool>>,
     /// The desktop's shortcuts, held for the guest while grabbed.
     host_keys: Option<HostKeysGrab>,
-    /// The host pointer, held in the console while grabbed, and whether
-    /// it is locked for relative motion.
-    captured: Option<(Box<dyn PointerCapture>, bool)>,
+    /// The host pointer, held in the console while grabbed: whether it
+    /// is locked for relative motion, and whether it is hidden.
+    captured: Option<(Box<dyn PointerCapture>, bool, bool)>,
     /// Where the host pointer was last seen, for relative motion.
     last: Option<Point<Pixels>>,
     /// Motion smaller than a guest pixel, carried to the next move.
@@ -163,22 +163,32 @@ impl ConsoleView {
             };
         }
         // The pointer is held while grabbed and in front, locked when the
-        // guest takes relative motion (which can change mid-session).
+        // guest takes relative motion (which can change mid-session), and
+        // hidden when the guest's cursor shows in the picture instead.
         let relative = !self.console.absolute_pointer();
+        let hide = self.console.can_draw_guest_cursor();
         let want = self.grabbed && active;
-        let held = self.captured.as_ref().map(|(_, r)| *r);
-        if held != want.then_some(relative) {
+        let held = self.captured.as_ref().map(|(_, r, h)| (*r, *h));
+        if held != want.then_some((relative, hide)) {
             self.captured = None;
             self.motion_poll = None;
             self.last = None;
             if want {
-                let area = self.painted.get();
-                self.captured = crate::host_keys::capture_pointer(window, area, relative, cx)
-                    .map(|c| (c, relative));
+                let hold = crate::host_keys::Hold {
+                    area: self.painted.get(),
+                    relative,
+                    hide_cursor: hide,
+                };
+                self.captured = crate::host_keys::capture_pointer(window, hold, cx)
+                    .map(|c| (c, relative, hide));
                 if relative {
                     self.poll_motion(cx);
                 }
             }
+            // A tablet guest's cursor is drawn at the pointer while the
+            // host's is hidden.
+            let drawn = self.captured.as_ref().is_some_and(|(_, r, h)| *h && !*r);
+            self.console.draw_cursor_at_pointer(drawn);
         }
     }
 
@@ -191,7 +201,7 @@ impl ConsoleView {
                     .timer(std::time::Duration::from_millis(8))
                     .await;
                 let more = this.update(cx, |v, _| {
-                    let Some((c, true)) = v.captured.as_mut() else {
+                    let Some((c, true, _)) = v.captured.as_mut() else {
                         return false;
                     };
                     let Some((dx, dy)) = c.take_motion() else {
@@ -263,6 +273,12 @@ impl ConsoleView {
         self.guest
     }
 
+    /// Whether the guest's cursor shows in the picture, so the host
+    /// pointer can be hidden while captured.
+    pub fn shows_guest_cursor(&self) -> bool {
+        self.console.can_draw_guest_cursor()
+    }
+
     /// Whether a picture of the guest is waiting to be drawn or drawn.
     pub fn has_picture(&self) -> bool {
         self.picture.is_some() || self.console.has_frame()
@@ -326,6 +342,7 @@ impl ConsoleView {
         self.captured = None;
         self.motion_poll = None;
         self.last = None;
+        self.console.draw_cursor_at_pointer(false);
         for (_, sym) in self.held.drain() {
             self.console.key(false, sym);
         }
@@ -483,14 +500,14 @@ impl ConsoleView {
             // Held to the console: where the platform can, the pointer is
             // put back inside; the guest's stays at the edge either way.
             if !area.contains(&ev.position)
-                && let Some((c, _)) = self.captured.as_mut()
+                && let Some((c, ..)) = self.captured.as_mut()
             {
                 c.warp(clamp_to(area, ev.position));
             }
             self.send_pointer(ev.position);
             return;
         }
-        if let Some((c, true)) = &self.captured
+        if let Some((c, true, _)) = &self.captured
             && c.reports_motion()
         {
             return; // Locked: the platform reports the motion (Wayland).
@@ -508,7 +525,7 @@ impl ConsoleView {
         let far = (ev.position.x - c.x).abs() > area.size.width / 4.
             || (ev.position.y - c.y).abs() > area.size.height / 4.;
         if far
-            && let Some((cap, _)) = self.captured.as_mut()
+            && let Some((cap, ..)) = self.captured.as_mut()
             && cap.warp(c)
         {
             self.last = Some(c);

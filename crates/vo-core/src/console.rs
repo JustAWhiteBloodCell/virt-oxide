@@ -356,6 +356,24 @@ impl Console {
         }
     }
 
+    /// Whether the guest's cursor shows in the picture once the host
+    /// pointer is hidden: the guest's own in server mouse mode, and for a
+    /// SPICE tablet once the guest has sent its cursor shape (drawn at the
+    /// pointer, see [`Console::draw_cursor_at_pointer`]). VNC: no.
+    pub fn can_draw_guest_cursor(&self) -> bool {
+        self.spice
+            .as_ref()
+            .is_some_and(|s| !s.absolute_pointer() || s.guest_cursor_known())
+    }
+
+    /// Draws a SPICE tablet guest's cursor where the pointer is, while the
+    /// view hides the host pointer; or stops.
+    pub fn draw_cursor_at_pointer(&self, on: bool) {
+        if let Some(s) = &self.spice {
+            s.draw_cursor_at_pointer(on);
+        }
+    }
+
     /// Moves a relative (SPICE server mode) guest pointer by `dx`, `dy`
     /// guest pixels, with `buttons` held. An absolute guest takes
     /// positions through [`Console::pointer`] instead.

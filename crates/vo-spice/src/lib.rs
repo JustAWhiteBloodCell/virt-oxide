@@ -137,6 +137,9 @@ struct Shared {
     inputs: Mutex<Option<Sender>>,
     agent: Mutex<Agent>,
     client_mouse: AtomicBool,
+    /// The view hides the host pointer, so the guest's cursor is drawn at
+    /// the pointer even in client mouse mode.
+    local_cursor: AtomicBool,
     pointer: Mutex<Pointer>,
     closing: AtomicBool,
     ended: AtomicBool,
@@ -160,6 +163,12 @@ impl Shared {
             Some(e) => Some(e.to_string()),
         };
         (self.emit)(Event::Closed(reason));
+    }
+
+    /// Whether the guest's cursor is drawn into the picture: in server
+    /// mouse mode, or when the view hides the host pointer.
+    fn draws_cursor(&self) -> bool {
+        !self.client_mouse.load(Ordering::SeqCst) || self.local_cursor.load(Ordering::SeqCst)
     }
 
     fn changed(&self) {
@@ -230,6 +239,7 @@ impl Session {
             inputs: Mutex::new(None),
             agent: Mutex::new(Agent::default()),
             client_mouse: AtomicBool::new(false),
+            local_cursor: AtomicBool::new(false),
             pointer: Mutex::new(Pointer::default()),
             closing: AtomicBool::new(false),
             ended: AtomicBool::new(false),
@@ -260,8 +270,9 @@ impl Session {
             bgra: p.bgra.clone(),
         };
         drop(display);
-        // In client mouse mode the host's own pointer is the cursor.
-        if !self.shared.client_mouse.load(Ordering::SeqCst) {
+        // In client mouse mode the host's own pointer is the cursor,
+        // unless the view hid it.
+        if self.shared.draws_cursor() {
             self.shared.cursor.lock().expect("cursor").draw_on(
                 &mut frame.bgra,
                 frame.width,
@@ -284,10 +295,10 @@ impl Session {
         let mut drawn = self.shared.drawn_cursor.lock().expect("drawn cursor");
         // The cursor moves over the screen without changing it, so where it
         // was and where it is now have to be taken again.
-        let area = if self.shared.client_mouse.load(Ordering::SeqCst) {
-            None
-        } else {
+        let area = if self.shared.draws_cursor() {
             cursor.area()
+        } else {
+            None
         };
         if *drawn != area {
             for (x, y, w, h) in drawn.iter().chain(area.iter()) {
@@ -340,6 +351,26 @@ impl Session {
         self.shared.inputs.lock().expect("inputs").is_some()
     }
 
+    /// Whether the guest has sent a cursor shape to show, which the view
+    /// can have drawn in place of the host pointer.
+    pub fn guest_cursor_known(&self) -> bool {
+        self.shared.cursor.lock().expect("cursor").area().is_some()
+    }
+
+    /// Draws the guest's cursor where the pointer was last sent (client
+    /// mouse mode), for a view that hides the host pointer; or stops.
+    pub fn draw_cursor_at_pointer(&self, on: bool) {
+        if self.shared.local_cursor.swap(on, Ordering::SeqCst) != on {
+            if on {
+                let p = *self.shared.pointer.lock().expect("pointer");
+                let mut c = self.shared.cursor.lock().expect("cursor");
+                c.x = i32::from(p.x);
+                c.y = i32::from(p.y);
+            }
+            self.shared.changed();
+        }
+    }
+
     /// Whether the guest follows the host pointer (a tablet), so the
     /// view should show its own cursor.
     pub fn client_mouse(&self) -> bool {
@@ -381,6 +412,13 @@ impl Session {
             }
             .write(&mut body);
             self.send_input(inputs_client::MOUSE_POSITION, &body);
+            if self.shared.local_cursor.load(Ordering::SeqCst) && (x, y) != (old.x, old.y) {
+                let mut c = self.shared.cursor.lock().expect("cursor");
+                c.x = i32::from(x);
+                c.y = i32::from(y);
+                drop(c);
+                self.shared.changed();
+            }
         } else if (x, y) != (old.x, old.y) {
             MouseMotion {
                 dx: i32::from(x) - i32::from(old.x),
@@ -690,8 +728,19 @@ fn run_cursor(stream: Socket, session: u32, shared: &Arc<Shared>) -> Result<(), 
     let mut ch = Channel::link(stream, session, ChannelType::Cursor, 0, 0)?;
     loop {
         let (kind, body) = ch.next()?;
-        let changed = shared.cursor.lock().expect("cursor").handle(kind, &body);
-        if changed && !shared.client_mouse.load(Ordering::SeqCst) {
+        // The pointer is read first: `Session::pointer` takes the pointer
+        // lock before the cursor's.
+        let p = *shared.pointer.lock().expect("pointer");
+        let mut cursor = shared.cursor.lock().expect("cursor");
+        let changed = cursor.handle(kind, &body);
+        if shared.client_mouse.load(Ordering::SeqCst) && shared.local_cursor.load(Ordering::SeqCst)
+        {
+            // Drawn where the host pointer is, not where the server says.
+            cursor.x = i32::from(p.x);
+            cursor.y = i32::from(p.y);
+        }
+        drop(cursor);
+        if changed && shared.draws_cursor() {
             shared.changed();
         }
     }
