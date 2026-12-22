@@ -249,6 +249,9 @@ pub struct MainWindow {
     context_menu: Option<gpui::Point<gpui::Pixels>>,
     /// Where the USB menu (the host's devices for the open VM) shows.
     usb_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// The VM tab that was right-clicked, and where: its tab menu shows
+    /// there.
+    tab_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
     prefs: Option<vo_core::prefs::Prefs>,
     /// Where each VM's saved definitions are kept, shared with the host
     /// workers; `None` keeps no history.
@@ -344,6 +347,7 @@ impl MainWindow {
             cloning: Vec::new(),
             renaming: Vec::new(),
             context_menu: None,
+            tab_menu: None,
             usb_menu: None,
             browser: None,
             library_open: true,
@@ -643,6 +647,165 @@ impl MainWindow {
     /// Whether a library VM's right-click menu is showing.
     pub fn context_menu_open(&self) -> bool {
         self.context_menu.is_some()
+    }
+
+    /// Whether a VM tab's right-click menu is showing.
+    pub fn tab_menu_open(&self) -> bool {
+        self.tab_menu.is_some()
+    }
+
+    /// Shows VM tab `i`'s right-click menu at `at`.
+    pub fn open_tab_menu(
+        &mut self,
+        i: usize,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        self.open_menu = None;
+        self.open_submenu = None;
+        self.context_menu = None;
+        self.usb_menu = None;
+        self.tab_menu = Some((i, at));
+        cx.notify();
+    }
+
+    /// The open tab menu's items: id, label and whether it can be picked.
+    fn tab_menu_entries(&self) -> Vec<(&'static str, &'static str, bool)> {
+        let Some((i, _)) = self.tab_menu else {
+            return Vec::new();
+        };
+        let Some(tab) = self.tabs.get(i) else {
+            return Vec::new();
+        };
+        let popped = self.popped.contains_key(&(tab.host, tab.name.clone()));
+        let n = self.tabs.len();
+        vec![
+            (
+                "pop-out",
+                if popped {
+                    "Bring Back to Tab"
+                } else {
+                    "Open in New Window"
+                },
+                true,
+            ),
+            ("close", "Close Tab", true),
+            ("close-others", "Close Other Tabs", n > 1),
+            ("close-left", "Close Tabs to the Left", i > 0),
+            ("close-right", "Close Tabs to the Right", i + 1 < n),
+        ]
+    }
+
+    /// The open tab menu's items by id, and whether each can be picked.
+    pub fn tab_menu_items(&self) -> Vec<(&'static str, bool)> {
+        self.tab_menu_entries()
+            .into_iter()
+            .map(|(id, _, on)| (id, on))
+            .collect()
+    }
+
+    /// Runs tab menu item `id` on tab `i`.
+    fn run_tab_menu(&mut self, i: usize, id: &str, cx: &mut Context<Self>) {
+        self.tab_menu = None;
+        let Some(tab) = self.tabs.get(i) else {
+            return;
+        };
+        let (host, name) = (tab.host, tab.name.clone());
+        match id {
+            "pop-out" => {
+                if self.popped.contains_key(&(host, name.clone())) {
+                    self.dock(host, &name, cx);
+                } else {
+                    self.pop_out(host, &name, cx);
+                }
+            }
+            "close" => self.close_tab(i, cx),
+            "close-others" => self.close_tabs_beside(i, |j| j != i, cx),
+            "close-left" => self.close_tabs_beside(i, |j| j < i, cx),
+            "close-right" => self.close_tabs_beside(i, |j| j > i, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Closes the VM tabs `doomed` picks, keeping tab `i`. If the tab that
+    /// was showing closes, tab `i` shows instead, as browsers do.
+    pub fn close_tabs_beside(
+        &mut self,
+        i: usize,
+        doomed: impl Fn(usize) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(keep) = self.tabs.get(i).map(|t| (t.host, t.name.clone())) else {
+            return;
+        };
+        let showing = self
+            .active
+            .map(|a| (self.tabs[a].host, self.tabs[a].name.clone()));
+        for j in (0..self.tabs.len()).rev().filter(|&j| doomed(j)) {
+            self.close_tab(j, cx);
+        }
+        let at = |k: &VmKey| {
+            self.tabs
+                .iter()
+                .position(|t| t.host == k.0 && t.name == k.1)
+        };
+        self.active = match showing {
+            None => None,
+            Some(k) => at(&k).or_else(|| at(&keep)),
+        };
+        cx.notify();
+    }
+
+    /// The right-clicked tab's menu.
+    fn tab_dropdown(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let (i, _) = self.tab_menu?;
+        let entries = self.tab_menu_entries();
+        if entries.is_empty() {
+            return None;
+        }
+        let t = self.theme;
+        Some(
+            self.menu_list(cx)
+                .min_w(px(220.))
+                .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                    this.tab_menu = None;
+                    cx.notify();
+                }))
+                .children(entries.into_iter().map(|(item, label, enabled)| {
+                    let id = format!("tab-menu-{item}");
+                    div()
+                        // Opening in a window is set apart from closing.
+                        .when(item == "close", |d| {
+                            d.border_t_1().border_color(t.border).mt(px(4.)).pt(px(4.))
+                        })
+                        .child(
+                            div()
+                                .id(SharedString::from(id.clone()))
+                                .debug_selector(move || id.clone())
+                                .mx(px(4.))
+                                .px(px(8.))
+                                .h(px(26.))
+                                .rounded(px(4.))
+                                .flex()
+                                .items_center()
+                                .when(!enabled, |d| d.text_color(t.text_muted.opacity(0.6)))
+                                .when(enabled, |d| d.hover(|d| d.bg(t.selection)))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    if enabled {
+                                        this.run_tab_menu(i, item, cx);
+                                    }
+                                }))
+                                .child(label),
+                        )
+                })),
+        )
     }
 
     pub fn set_open_menu(&mut self, title: Option<&'static str>, cx: &mut Context<Self>) {
@@ -3268,6 +3431,8 @@ impl MainWindow {
         }
         let tab = self.tabs.remove(i);
         let key = (tab.host, tab.name);
+        // Its menu would point at another tab now.
+        self.tab_menu = None;
         self.save_tabs();
         self.close_pop_out(&key, cx);
         // Dropping the console view hangs up. Let go of the host's pointer
@@ -4275,6 +4440,14 @@ impl MainWindow {
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.select_tab(index, cx)),
                 )
                 .when_some(index, |d, i| {
+                    d.on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            this.open_tab_menu(i, ev.position, cx)
+                        }),
+                    )
+                })
+                .when_some(index, |d, i| {
                     let close = format!("tab-close-{i}");
                     let sel = close.clone();
                     d.child(
@@ -5184,6 +5357,14 @@ impl Render for MainWindow {
                         .position(at)
                         .snap_to_window()
                         .child(self.usb_dropdown(cx)?),
+                ))
+            }))
+            .children(self.tab_menu.and_then(|(_, at)| {
+                Some(gpui::deferred(
+                    gpui::anchored()
+                        .position(at)
+                        .snap_to_window()
+                        .child(self.tab_dropdown(cx)?),
                 ))
             }))
             .children(self.context_menu.and_then(|at| {

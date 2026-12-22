@@ -164,6 +164,7 @@ each new one.
 | Wanted it published somewhere that updates by itself (Copr) | `copr_can_make_the_source_rpm`, CI `rpm` job (runs `.copr/Makefile` on Fedora) |
 | New UEFI VM got Ubuntu's AMD SEV firmware (a ROM), which AppArmor refused at power on | `uefi_asks_for_firmware_that_keeps_its_variables`, `the_firmware_preview_never_names_confidential_builds`, real stack `libvirt_gives_a_new_uefi_vm_ordinary_firmware` |
 | qcow2 offered on a ZFS zvol ("if it's a zvol you shouldn't let me choose qcow2") | `a_new_disk_on_zfs_or_lvm_is_a_raw_block_device`, `vo-model/tests/block_disks.rs`, `a_zfs_pool_offers_no_qcow2_and_gets_a_block_device`, `a_new_disk_on_zfs_is_raw_without_a_choice`, `a_disk_added_on_zfs_is_a_raw_block_device`, `pools_that_cant_make_disks_are_not_offered`, `a_clone_gets_its_own_copy_of_a_block_device` |
+| Wanted a tab right-click menu: close others / left / right, pop out | `right_clicking_a_tab_closes_the_other_tabs`, `right_clicking_a_tab_closes_the_tabs_to_its_left`, `right_clicking_a_tab_closes_the_tabs_to_its_right`, `right_clicking_a_tab_can_close_just_that_tab`, `the_tab_menu_greys_out_closing_tabs_that_are_not_there`, `home_has_no_tab_menu`, `right_clicking_a_tab_pops_it_out_and_brings_it_back`, `main_window_tab_menu` snapshot |
 
 ## Checks
 

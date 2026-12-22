@@ -302,3 +302,44 @@ fn a_vms_window_comes_back_at_its_last_size(cx: &mut TestAppContext) {
     let saved = prefs.get(key).unwrap();
     assert!(saved.ends_with("1000 700"), "{saved}");
 }
+
+fn right_click(cx: &mut VisualTestContext, id: &'static str) {
+    let at = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("{id}"))
+        .center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn right_clicking_a_tab_pops_it_out_and_brings_it_back(cx: &mut TestAppContext) {
+    let (view, cx) = window(fixtures::local_system(), cx);
+    open_console(&view, cx);
+    // Pop out a tab that isn't the one showing.
+    view.update(cx, |w, cx| w.select_tab(None, cx));
+    cx.run_until_parked();
+    let before = cx.windows().len();
+    right_click(cx, "tab-0");
+    click(cx, "tab-menu-pop-out");
+    assert_eq!(cx.windows().len(), before + 1, "a new window");
+    let handle = view
+        .read_with(cx, |w, _| w.popped_out(0, "win11-dev"))
+        .expect("popped out");
+    let mut pop = VisualTestContext::from_window(handle.into(), cx);
+    assert!(pop.debug_bounds("console").is_some());
+    // The same item brings it back.
+    right_click(cx, "tab-0");
+    click(cx, "tab-menu-pop-out");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), before, "the pop-out closed");
+    assert!(
+        view.read_with(cx, |w, _| w.popped_out(0, "win11-dev"))
+            .is_none()
+    );
+    assert_eq!(
+        view.read_with(cx, |w, _| w.active_tab_title().to_owned()),
+        "win11-dev"
+    );
+}

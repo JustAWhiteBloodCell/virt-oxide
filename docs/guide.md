@@ -97,6 +97,9 @@ Ctrl+Alt+Del and full screen buttons. Its tab stays in the main window and
 points to it. Closing the pop-out, or Bring Back to Tab, returns the VM to its
 tab.
 
+Right-click a VM tab for Open in New Window (or Bring Back to Tab), Close Tab,
+Close Other Tabs, and Close Tabs to the Left or Right. Home always stays.
+
 virt-oxide remembers the window size, the open tabs and each pop-out's size
 for the next start. **File > Minimize to Tray** hides the window to the
 system tray, where supported.

@@ -144,6 +144,154 @@ fn tabs_switch_and_close_by_clicking(cx: &mut TestAppContext) {
     });
 }
 
+/// Opens four VM tabs (arch-gpu, fedora-41, debian-13-build,
+/// scratch-alpine) on a window whose host records what it's sent.
+fn four_tabs(cx: &mut TestAppContext) -> (gpui::Entity<MainWindow>, &mut gpui::VisualTestContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(0, Rc::new(Recorder::default()));
+        w
+    });
+    view.update(cx, |w, cx| {
+        for vm in ["arch-gpu", "fedora-41", "debian-13-build", "scratch-alpine"] {
+            w.request_open(0, vm, cx);
+        }
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn right_click(cx: &mut gpui::VisualTestContext, id: &'static str) {
+    let b = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("{id} is drawn"));
+    cx.simulate_mouse_down(b.center(), gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(b.center(), gpui::MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn click_on(cx: &mut gpui::VisualTestContext, id: &'static str) {
+    let b = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("{id} is drawn"));
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn right_clicking_a_tab_closes_the_other_tabs(cx: &mut TestAppContext) {
+    let (view, cx) = four_tabs(cx);
+    right_click(cx, "tab-1");
+    assert!(view.read_with(cx, |w, _| w.tab_menu_open()));
+    click_on(cx, "tab-menu-close-others");
+    view.read_with(cx, |w, _| {
+        assert!(!w.tab_menu_open());
+        assert_eq!(w.tab_titles(), vec!["Home", "fedora-41"]);
+        // The tab that was right-clicked is the one left showing.
+        assert_eq!(w.active_tab_title(), "fedora-41");
+    });
+}
+
+#[gpui::test]
+fn right_clicking_a_tab_closes_the_tabs_to_its_left(cx: &mut TestAppContext) {
+    let (view, cx) = four_tabs(cx);
+    // scratch-alpine, opened last, is showing and stays showing.
+    right_click(cx, "tab-2");
+    click_on(cx, "tab-menu-close-left");
+    view.read_with(cx, |w, _| {
+        assert_eq!(
+            w.tab_titles(),
+            vec!["Home", "debian-13-build", "scratch-alpine"]
+        );
+        assert_eq!(w.active_tab_title(), "scratch-alpine");
+    });
+    // Home is never closed.
+    right_click(cx, "tab-1");
+    click_on(cx, "tab-menu-close-left");
+    view.read_with(cx, |w, _| {
+        assert_eq!(w.tab_titles(), vec!["Home", "scratch-alpine"]);
+    });
+}
+
+#[gpui::test]
+fn right_clicking_a_tab_closes_the_tabs_to_its_right(cx: &mut TestAppContext) {
+    let (view, cx) = four_tabs(cx);
+    right_click(cx, "tab-1");
+    click_on(cx, "tab-menu-close-right");
+    view.read_with(cx, |w, _| {
+        assert_eq!(w.tab_titles(), vec!["Home", "arch-gpu", "fedora-41"]);
+        // scratch-alpine was showing and closed: the right-clicked tab
+        // takes its place.
+        assert_eq!(w.active_tab_title(), "fedora-41");
+    });
+}
+
+#[gpui::test]
+fn right_clicking_a_tab_can_close_just_that_tab(cx: &mut TestAppContext) {
+    let (view, cx) = four_tabs(cx);
+    right_click(cx, "tab-0");
+    click_on(cx, "tab-menu-close");
+    view.read_with(cx, |w, _| {
+        assert_eq!(
+            w.tab_titles(),
+            vec!["Home", "fedora-41", "debian-13-build", "scratch-alpine"]
+        );
+        assert_eq!(w.active_tab_title(), "scratch-alpine");
+    });
+}
+
+#[gpui::test]
+fn the_tab_menu_greys_out_closing_tabs_that_are_not_there(cx: &mut TestAppContext) {
+    let (view, cx) = four_tabs(cx);
+    right_click(cx, "tab-0");
+    view.read_with(cx, |w, _| {
+        let m = w.tab_menu_items();
+        let enabled = |id: &str| m.iter().find(|(i, _)| *i == id).unwrap().1;
+        assert!(!enabled("close-left"), "nothing left of the first tab");
+        assert!(enabled("close-right"));
+        assert!(enabled("close-others"));
+    });
+    // A greyed item does nothing, and the menu stays.
+    click_on(cx, "tab-menu-close-left");
+    view.read_with(cx, |w, _| {
+        assert!(w.tab_menu_open());
+        assert_eq!(w.tab_titles().len(), 5);
+    });
+    click_on(cx, "tab-home");
+    assert!(
+        !view.read_with(cx, |w, _| w.tab_menu_open()),
+        "clicking elsewhere closes it"
+    );
+    right_click(cx, "tab-3");
+    view.read_with(cx, |w, _| {
+        let m = w.tab_menu_items();
+        let enabled = |id: &str| m.iter().find(|(i, _)| *i == id).unwrap().1;
+        assert!(enabled("close-left"));
+        assert!(!enabled("close-right"), "nothing right of the last tab");
+    });
+}
+
+#[gpui::test]
+fn home_has_no_tab_menu(cx: &mut TestAppContext) {
+    let (view, cx) = four_tabs(cx);
+    right_click(cx, "tab-home");
+    assert!(!view.read_with(cx, |w, _| w.tab_menu_open()));
+}
+
+#[test]
+fn main_window_tab_menu() {
+    let mut s = snap();
+    let image = s.render_view(size(px(1280.), px(800.)), |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("win11-dev", fixtures::WIN11_XML, cx);
+        w.open_vm("arch-gpu", fixtures::ARCH_GPU_XML, cx);
+        w.open_tab_menu(0, gpui::point(px(350.), px(112.)), cx);
+        w
+    });
+    assert_snapshot!("main_window_tab_menu", image);
+}
+
 /// The pointer on a remote host that isn't connected ("nas"): its
 /// controls take the place of "not connected" instead of sitting on it.
 #[test]
