@@ -921,6 +921,36 @@ fn storage_that_arrives_after_the_wizard_opens_is_offered(cx: &mut TestAppContex
     assert!(cx.debug_bounds("pool-loading").is_none());
 }
 
+#[gpui::test]
+fn firmware_the_host_reports_after_the_wizard_opens_is_used(cx: &mut TestAppContext) {
+    // CI's real hosts: New VM opened as soon as the host connected, before
+    // it had said what firmware it has, made Windows 11 a BIOS VM.
+    let (view, cx, sent) = window_before_storage(cx);
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Resources(fixtures::local_resources()), cx)
+    });
+    click(cx, "home-new-vm");
+    type_into(cx, "iso-path", "/isos/Win11_24H2_English_x64.iso");
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Caps(Some(fixtures::modern_caps())), cx)
+    });
+    cx.run_until_parked();
+    for _ in 0..4 {
+        click(cx, "wizard-next");
+    }
+    sent.0.borrow_mut().clear();
+    click(cx, "wizard-finish");
+    let cmds = sent.0.borrow().clone();
+    let Some(HostCommand::Define { xml, .. }) = cmds.first() else {
+        panic!("expected Define, got {cmds:?}");
+    };
+    assert_eq!(
+        Domain::parse(xml).unwrap().firmware(),
+        vo_model::Firmware::Uefi { secure_boot: true },
+        "{xml}"
+    );
+}
+
 fn host_with_pools(pools: Vec<vo_libvirt::PoolInfo>) -> WizardHost {
     let mut h = local_host();
     h.resources.pools = pools;

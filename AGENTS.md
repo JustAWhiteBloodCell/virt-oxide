@@ -192,6 +192,7 @@ each new one.
 | A VM libvirt refused to define said only that it couldn't power on | `a_vm_the_host_could_not_make_says_why_not_that_it_cant_power_on` |
 | Mouse stayed locked in the console with a USB tablet | `leaving_the_window_from_the_console_lets_a_tablet_go`, real sessions `the_console_holds_the_pointer_only_for_a_relative_mouse_and_lets_go_as_vmware_does` (X11 and Wayland, CI `console-session`), `docs/console-input.md` |
 | Versions were numbered before real hosts had checked them | `a_version_waits_for_ci_to_pass_on_its_commit` |
+| (Real-host CI) New VM opened before the host reported its firmware made Windows 11 a BIOS VM | `firmware_the_host_reports_after_the_wizard_opens_is_used`, real host `new_vms_made_in_the_wizard_boot_on_this_hosts_firmware_and_storage` |
 
 ## Checks
 

@@ -2728,7 +2728,15 @@ impl MainWindow {
                 self.send(host, HostCommand::FetchCaps);
                 self.send(host, HostCommand::FetchResources);
             }
-            HostEvent::Caps(caps) => self.caps[host] = caps,
+            HostEvent::Caps(caps) => {
+                // A wizard opened before the host said what firmware it has
+                // would otherwise make every VM BIOS.
+                if let (Some((w, _)), Some(c)) = (&self.wizard, &caps) {
+                    let c = c.clone();
+                    w.update(cx, |w, cx| w.set_caps(host, c, cx));
+                }
+                self.caps[host] = caps;
+            }
             HostEvent::Resources(r) => {
                 if let Some((w, _)) = &self.wizard {
                     let r = r.clone();
