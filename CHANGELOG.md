@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v9
+
+- New VMs are checked on real Ubuntu 24.04, 26.04 and Fedora hosts before each version, and New VM uses the host's UEFI firmware even when opened right after connecting.
+
 ## v8
 
 - After you click in a VM, the keyboard stays with it when the pointer leaves the console, until Ctrl+Alt, a click elsewhere or switching windows; Preferences > Input can make leaving let go instead.

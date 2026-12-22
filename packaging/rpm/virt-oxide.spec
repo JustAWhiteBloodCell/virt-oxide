@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        8
+Version:        9
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Tue Dec 22 2026 virt-oxide contributors - 9-1
+- New VMs are checked on real Ubuntu 24.04, 26.04 and Fedora hosts before each version, and New VM uses the host's UEFI firmware even when opened right after connecting.
+
 * Tue Dec 22 2026 virt-oxide contributors - 8-1
 - After you click in a VM, the keyboard stays with it when the pointer leaves the console, until Ctrl+Alt, a click elsewhere or switching windows; Preferences > Input can make leaving let go instead.
 
