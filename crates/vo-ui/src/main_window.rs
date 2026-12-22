@@ -186,6 +186,8 @@ enum AccessPending {
 
 pub struct MainWindow {
     theme: Theme,
+    /// A VM to open once its host lists it (`virt-oxide --open NAME`).
+    open_when_listed: Option<(usize, String)>,
     hosts: Vec<HostNode>,
     links: Vec<Option<Rc<dyn HostLink>>>,
     /// Each host's firmware capabilities, once it has told us.
@@ -399,6 +401,7 @@ impl MainWindow {
             notice: None,
             notice_open: false,
             focus: cx.focus_handle(),
+            open_when_listed: None,
         }
     }
 
@@ -2425,6 +2428,12 @@ impl MainWindow {
 
     /// Opens (or switches to) the tab for `name` on `host` and asks the host
     /// for its live XML. The tab shows "loading" until it arrives.
+    /// Opens `name` on `host` as soon as the host lists it, for
+    /// `virt-oxide --open NAME`.
+    pub fn open_when_listed(&mut self, host: usize, name: &str) {
+        self.open_when_listed = Some((host, name.to_owned()));
+    }
+
     pub fn request_open(&mut self, host: usize, name: &str, cx: &mut Context<Self>) {
         if self.focus_tab(host, name, cx) {
             return;
@@ -3009,7 +3018,15 @@ impl MainWindow {
                 self.send(host, HostCommand::FetchCaps);
                 self.send(host, HostCommand::FetchResources);
             }
-            HostEvent::Caps(caps) => self.caps[host] = caps,
+            HostEvent::Caps(caps) => {
+                // A wizard opened before the host said what firmware it has
+                // would otherwise make every VM BIOS.
+                if let (Some((w, _)), Some(c)) = (&self.wizard, &caps) {
+                    let c = c.clone();
+                    w.update(cx, |w, cx| w.set_caps(host, c, cx));
+                }
+                self.caps[host] = caps;
+            }
             HostEvent::Resources(r) => {
                 if let Some((w, _)) = &self.wizard {
                     let r = r.clone();
@@ -3061,6 +3078,13 @@ impl MainWindow {
                 }
                 self.follow_renames(host);
                 self.open_clones(host, cx);
+                if let Some((h, name)) = self.open_when_listed.take() {
+                    if h == host && self.hosts[host].vms.iter().any(|v| v.name == name) {
+                        self.request_open(host, &name, cx);
+                    } else {
+                        self.open_when_listed = Some((h, name));
+                    }
+                }
                 if let Some(((h, n), m, _)) = &self.snapshots
                     && *h == host
                 {
@@ -3309,6 +3333,21 @@ impl MainWindow {
                     let msg = format!("Could not {action} {name}: {error}");
                     m.update(cx, |m, cx| m.set_error(msg, cx));
                 }
+                // Powering on a VM the host just failed to make only adds
+                // "no domain named …": keep the reason it wasn't made.
+                let unmade = format!(
+                    "Could not {} {name}:",
+                    HostCommand::define(String::new()).verb()
+                );
+                if action == HostCommand::Start(String::new()).verb()
+                    && self
+                        .notice
+                        .as_deref()
+                        .is_some_and(|n| n.starts_with(&unmade))
+                {
+                    cx.notify();
+                    return;
+                }
                 self.notice = Some(format!("Could not {action} {name}: {error}"));
                 // The host isn't set up for the VM's 3D: offer to set it up.
                 if action == HostCommand::Start(String::new()).verb()
@@ -3428,6 +3467,20 @@ impl MainWindow {
 
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
+    }
+
+    /// Closes the notice, as its × does.
+    pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        self.notice_open = false;
+        cx.notify();
+    }
+
+    /// Closes every tab, as closing them one by one does.
+    pub fn close_all_tabs(&mut self, cx: &mut Context<Self>) {
+        while !self.tabs.is_empty() {
+            self.close_tab(self.tabs.len() - 1, cx);
+        }
     }
 
     fn send(&mut self, host: usize, cmd: HostCommand) {

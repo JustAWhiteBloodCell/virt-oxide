@@ -98,13 +98,19 @@ as the `fedora-rpm` artifact.
 Versions are whole numbers: v1, v2, v3. Each meaningful feature change gets
 the next one. Fixes, tests, docs and refactoring on their own don't.
 
-Once the feature is committed and its tests pass, on top of the latest
-`main`:
+Once the feature is committed and its tests pass, push it on top of the
+latest `main`, and wait for CI to pass on that commit:
 
 ```sh
 git pull --rebase origin main
+git push origin HEAD:main
+# ...CI passes on GitHub, the real-host and session jobs included...
 packaging/release.sh cut "Shared folders can be renamed from their row."
 ```
+
+`cut` asks GitHub (with `gh`) how CI went on the commit it would number, and
+refuses while CI hasn't run there, is still running or failed. A number
+means the real hosts took it, not just the fakes.
 
 That takes the next number, sets it everywhere it's written (`Cargo.toml`,
 `Cargo.lock`, the RPM spec, the metainfo and `CHANGELOG.md`, with your line as

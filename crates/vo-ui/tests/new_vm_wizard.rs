@@ -1244,3 +1244,70 @@ fn pools_that_cant_make_disks_are_not_offered(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("pool-default").is_some());
     assert!(cx.debug_bounds("pool-san").is_none());
 }
+
+#[gpui::test]
+fn firmware_the_host_reports_after_the_wizard_opens_is_used(cx: &mut TestAppContext) {
+    // CI's real hosts: New VM opened as soon as the host connected, before
+    // it had said what firmware it has, made Windows 11 a BIOS VM.
+    let (view, cx, sent) = window_before_storage(cx);
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Resources(fixtures::local_resources()), cx)
+    });
+    click(cx, "home-new-vm");
+    type_into(cx, "iso-path", "/isos/Win11_24H2_English_x64.iso");
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Caps(Some(fixtures::modern_caps())), cx)
+    });
+    cx.run_until_parked();
+    for _ in 0..4 {
+        click(cx, "wizard-next");
+    }
+    sent.0.borrow_mut().clear();
+    click(cx, "wizard-finish");
+    let cmds = sent.0.borrow().clone();
+    let Some(HostCommand::Define { xml, .. }) = cmds.first() else {
+        panic!("expected Define, got {cmds:?}");
+    };
+    assert_eq!(
+        Domain::parse(xml).unwrap().firmware(),
+        vo_model::Firmware::Uefi { secure_boot: true },
+        "{xml}"
+    );
+}
+
+#[gpui::test]
+fn a_vm_the_host_could_not_make_says_why_not_that_it_cant_power_on(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_link(0, Rc::new(Recorder::default()));
+        w
+    });
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Failed {
+                name: "fedora41".into(),
+                action: HostCommand::define(String::new()).verb(),
+                error: "lvcreate failed: Volume group \"vg0\" has insufficient free space".into(),
+            },
+            cx,
+        );
+        w.apply(
+            0,
+            HostEvent::Failed {
+                name: "fedora41".into(),
+                action: HostCommand::Start(String::new()).verb(),
+                error: "no domain named fedora41".into(),
+            },
+            cx,
+        );
+    });
+    let notice = view.read_with(cx, |w, _| w.notice().map(str::to_owned));
+    assert!(
+        notice
+            .as_deref()
+            .is_some_and(|n| n.contains("insufficient free space")),
+        "{notice:?}"
+    );
+}
