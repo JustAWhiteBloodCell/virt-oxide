@@ -5186,9 +5186,9 @@ impl MainWindow {
         if !c.grabbed() {
             return Some(match keys.label(vo_core::hotkeys::Hotkey::GrabInput) {
                 Some(grab) => {
-                    format!("Click in the console or press {grab} to send input to the VM")
+                    format!("Click in the console, type, or press {grab} to send input to the VM")
                 }
-                None => "Click in the console to send input to the VM".into(),
+                None => "Click in the console or type to send input to the VM".into(),
             });
         }
         let release = keys.release.label();

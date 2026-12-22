@@ -103,7 +103,7 @@ fn a_running_vm_opens_on_its_console(cx: &mut TestAppContext) {
     );
     assert_eq!(
         view.read_with(cx, |w, cx| w.console_hint(cx)),
-        Some("Click in the console or press Ctrl+G to send input to the VM".into())
+        Some("Click in the console, type, or press Ctrl+G to send input to the VM".into())
     );
 }
 
@@ -183,7 +183,7 @@ fn the_release_keys_set_in_preferences_take_input_back(cx: &mut TestAppContext) 
     open_console(&view, cx);
     assert_eq!(
         view.read_with(cx, |w, cx| w.console_hint(cx)),
-        Some("Click in the console or press Ctrl+Shift+G to send input to the VM".into())
+        Some("Click in the console, type, or press Ctrl+Shift+G to send input to the VM".into())
     );
     cx.simulate_keystrokes("ctrl-g");
     let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
@@ -270,11 +270,18 @@ fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) 
     );
     assert_eq!(
         view.read_with(cx, |w, cx| w.console_hint(cx)),
-        Some("Click in the console or press Ctrl+G to send input to the VM".into())
+        Some("Click in the console, type, or press Ctrl+G to send input to the VM".into())
     );
+    // Typing with the pointer elsewhere isn't the guest's either. (Typing
+    // over the console grabs: `typing_with_the_pointer_over_the_console_
+    // sends_the_keys_to_the_vm`.)
+    let toolbar = cx.debug_bounds("tool-power-on").unwrap();
+    cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
     cx.simulate_keystrokes("a");
     std::thread::sleep(Duration::from_millis(50));
     assert!(!h.console_input("win11-dev").contains(&key(true, 0x61)));
+    assert!(!console.read_with(cx, |c, _| c.grabbed()));
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
 
     cx.simulate_click(b.center(), Modifiers::none());
     assert!(console.read_with(cx, |c, _| c.grabbed()));
@@ -321,7 +328,6 @@ fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) 
     // Leaving the console: the pointer is the app's again and the guest
     // hears nothing of it, but the keyboard stays with the guest (Will:
     // "keyboard shouldnt lose focus as soon as i move my mouse outside").
-    let toolbar = cx.debug_bounds("tool-power-on").unwrap();
     cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
     cx.run_until_parked();
     assert!(
@@ -355,6 +361,7 @@ fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) 
         before,
         "nothing after release"
     );
+    cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
     cx.simulate_keystrokes("ctrl-w");
     assert_eq!(view.read_with(cx, |w, _| w.tab_titles().join(",")), "Home");
 }
@@ -460,17 +467,18 @@ fn the_keyboard_stays_with_the_vm_when_the_pointer_leaves(cx: &mut TestAppContex
     );
     assert_eq!(
         hint(cx).as_deref(),
-        Some("Click in the console or press Ctrl+G to send input to the VM")
+        Some("Click in the console, type, or press Ctrl+G to send input to the VM")
     );
     std::thread::sleep(Duration::from_millis(50));
     let after = h.console_input("win11-dev").len();
     cx.update(|window, _| window.activate_window());
+    cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
     cx.simulate_keystrokes("x");
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(
         h.console_input("win11-dev").len(),
         after,
-        "coming back to the window needs a click again"
+        "coming back to the window needs a click (or typing over the console) again"
     );
 }
 
@@ -513,6 +521,183 @@ fn leaving_the_console_lets_go_when_preferences_say_so(cx: &mut TestAppContext) 
     assert!(
         !console.read_with(cx, |c, _| c.grabbed()),
         "leaving lets go when asked to"
+    );
+}
+
+/// Will: "When I type into the VM while my mouse is over it, it should take
+/// focus". VMware's "Grab keyboard and mouse input on key press": with the
+/// pointer over the VM's display, the first key pressed grabs, and that key
+/// reaches the guest, with the modifiers it was pressed with.
+#[gpui::test]
+fn typing_with_the_pointer_over_the_console_sends_the_keys_to_the_vm(cx: &mut TestAppContext) {
+    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, ModifiersChangedEvent};
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    cx.update(|window, _| window.activate_window());
+    open_console(&view, cx);
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    let keys = |h: &FakeHypervisor| -> Vec<(bool, u32)> {
+        h.console_input("win11-dev")
+            .into_iter()
+            .filter_map(|i| match i {
+                Input::Key { down, keysym } => Some((down, keysym)),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Typing with the pointer elsewhere is the app's, as before.
+    let toolbar = cx.debug_bounds("tool-power-on").unwrap();
+    cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!console.read_with(cx, |c, _| c.grabbed()));
+    assert!(keys(&h).is_empty(), "nothing typed from the toolbar");
+
+    // Pointing alone takes nothing.
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!console.read_with(cx, |c, _| c.grabbed()));
+    assert_eq!(
+        view.read_with(cx, |w, cx| w.console_hint(cx)),
+        Some("Click in the console, type, or press Ctrl+G to send input to the VM".into())
+    );
+
+    // Shift+1 as a real Linux keyboard sends it: Shift first, on its own,
+    // then `!` without Shift. Shift alone grabs nothing; the `!` grabs and
+    // reaches the guest with Shift held.
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    cx.simulate_event(ModifiersChangedEvent {
+        modifiers: shift,
+        capslock: Default::default(),
+    });
+    cx.run_until_parked();
+    assert!(
+        !console.read_with(cx, |c, _| c.grabbed()),
+        "a modifier alone doesn't grab"
+    );
+    let bang = Keystroke {
+        modifiers: Modifiers::none(),
+        key: "!".into(),
+        key_char: Some("!".into()),
+    };
+    cx.simulate_event(KeyDownEvent {
+        keystroke: bang.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    assert!(
+        console.read_with(cx, |c, _| c.grabbed()),
+        "a key pressed over the console grabs"
+    );
+    cx.simulate_event(KeyUpEvent { keystroke: bang });
+    cx.simulate_event(ModifiersChangedEvent {
+        modifiers: Modifiers::none(),
+        capslock: Default::default(),
+    });
+    cx.run_until_parked();
+    wait_for_input(&h, "win11-dev", |got| got.contains(&key(false, 0xffe1)));
+    assert_eq!(
+        keys(&h),
+        [(true, 0xffe1), (true, 0x21), (false, 0x21), (false, 0xffe1)],
+        "Shift down, !, ! up, Shift up: the first key isn't lost"
+    );
+    assert_eq!(
+        view.read_with(cx, |w, cx| w.console_hint(cx)),
+        Some(
+            "Keyboard goes to the VM. Press Ctrl+Alt or click outside the VM to take it back"
+                .into()
+        )
+    );
+
+    // The release keys let go, and holding or letting go of them over the
+    // console doesn't grab again.
+    let ctrl_alt = Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    };
+    cx.simulate_modifiers_change(ctrl_alt);
+    assert!(!console.read_with(cx, |c, _| c.grabbed()));
+    cx.simulate_event(KeyDownEvent {
+        keystroke: Keystroke {
+            modifiers: ctrl_alt,
+            key: "alt".into(),
+            key_char: None,
+        },
+        is_held: true,
+        prefer_character_input: false,
+    });
+    cx.simulate_modifiers_change(Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        !console.read_with(cx, |c, _| c.grabbed()),
+        "the release keys don't grab again"
+    );
+
+    // App shortcuts go to the VM too, as VMware sends accelerator keys to
+    // the VM: Ctrl+W doesn't close the tab.
+    let before = keys(&h).len();
+    cx.simulate_keystrokes("ctrl-w");
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    assert_eq!(
+        view.read_with(cx, |w, _| w.tab_titles().join(",")),
+        "Home,win11-dev"
+    );
+    wait_for_input(&h, "win11-dev", |got| got.contains(&key(true, 0x77)));
+    assert_eq!(
+        keys(&h)[before..][..2],
+        [(true, 0xffe3), (true, 0x77)],
+        "Ctrl, then W"
+    );
+}
+
+/// The grab shortcut itself grabs without typing a G, and Full Screen
+/// (a console shortcut) still works over an ungrabbed console.
+#[gpui::test]
+fn the_grab_shortcut_over_the_console_grabs_without_typing_it(cx: &mut TestAppContext) {
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    cx.simulate_keystrokes("ctrl-g");
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    cx.simulate_keystrokes("x");
+    wait_for_input(&h, "win11-dev", |got| got.contains(&key(true, 0x78)));
+    assert!(
+        !h.console_input("win11-dev").contains(&key(true, 0x67)),
+        "no G typed"
+    );
+}
+
+/// A dialog over the console keeps its keys: typing in the command palette
+/// with the pointer where the console is behind it doesn't grab.
+#[gpui::test]
+fn typing_in_a_dialog_over_the_console_stays_in_the_dialog(cx: &mut TestAppContext) {
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    cx.update(|window, cx| view.update(cx, |w, cx| w.open_palette(window, cx)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("p o w");
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!console.read_with(cx, |c, _| c.grabbed()));
+    assert!(
+        !h.console_input("win11-dev")
+            .iter()
+            .any(|i| matches!(i, Input::Key { .. })),
+        "the guest got none of it"
     );
 }
 
@@ -1359,7 +1544,7 @@ fn the_status_bar_says_only_what_the_vm_really_has_of_a_tablet_console(cx: &mut 
     let hint = |cx: &mut VisualTestContext| view.read_with(cx, |w, cx| w.console_hint(cx));
     assert_eq!(
         hint(cx).as_deref(),
-        Some("Click in the console or press Ctrl+G to send input to the VM")
+        Some("Click in the console, type, or press Ctrl+G to send input to the VM")
     );
 
     let b = cx.debug_bounds("console").unwrap();
@@ -1398,7 +1583,7 @@ fn the_status_bar_says_only_what_the_vm_really_has_of_a_tablet_console(cx: &mut 
     assert_eq!(held.get(), 0);
     assert_eq!(
         hint(cx).as_deref(),
-        Some("Click in the console or press Ctrl+G to send input to the VM")
+        Some("Click in the console, type, or press Ctrl+G to send input to the VM")
     );
 }
 
@@ -1436,7 +1621,7 @@ fn a_held_mouse_is_named_in_the_status_bar_with_the_way_out(cx: &mut TestAppCont
     cx.simulate_modifiers_change(Modifiers::none());
     assert_eq!(
         view.read_with(cx, |w, cx| w.console_hint(cx)).as_deref(),
-        Some("Click in the console or press Ctrl+G to send input to the VM")
+        Some("Click in the console, type, or press Ctrl+G to send input to the VM")
     );
 }
 

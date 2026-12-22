@@ -303,7 +303,7 @@ impl Preferences {
             .child(
                 section(&t, "GRABBING INPUT")
                     .child(div().text_color(t.text_body).child(format!(
-                        "Click in a console, or press {grab}, to send the keyboard and mouse to the virtual machine. Hold {} to get them back.",
+                        "Click in a console, type with the pointer over it, or press {grab}, to send the keyboard and mouse to the virtual machine. Hold {} to get them back.",
                         self.release_label()
                     )))
                     .child(hint(&t, "Both can be changed on the Hot Keys page.")),

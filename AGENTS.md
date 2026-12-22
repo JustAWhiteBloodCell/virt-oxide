@@ -33,7 +33,11 @@ passes. If a feature has no test, adding one comes before changing it.
 Known traps, each covered by a test:
 
 - GPUI's `on_hover` treats a key press as the pointer leaving unless the
-  element sets `HoverListenerMode::InputModalityIndependent`. (The console
+  element sets `HoverListenerMode::InputModalityIndependent`; likewise
+  `Hitbox::is_hovered` is false after a key press, so the console's grab
+  on key press uses `is_hovered_at(window.mouse_position())`. Keys reach an
+  ungrabbed console only through `cx.intercept_keystrokes` (they go to the
+  main window's focus, and shortcuts run before key listeners). (The console
   no longer grabs on hover; typing keeping the grab is still tested in
   `tests/console.rs`.)
 - An element's `on_mouse_move` only fires while the pointer is over it. A
@@ -208,6 +212,7 @@ each new one.
 | Mouse stayed locked in the console with a USB tablet | `leaving_the_window_from_the_console_lets_go_only_when_preferences_say_so`, real sessions `the_console_holds_the_pointer_only_for_a_relative_mouse_and_lets_go_as_vmware_does` (X11 and Wayland, CI `console-session`), `docs/console-input.md` |
 | Versions were numbered before real hosts had checked them | `a_version_waits_for_ci_to_pass_on_its_commit` |
 | (Real-host CI) New VM opened before the host reported its firmware made Windows 11 a BIOS VM | `firmware_the_host_reports_after_the_wizard_opens_is_used`, real host `new_vms_made_in_the_wizard_boot_on_this_hosts_firmware_and_storage` |
+| Typing with the pointer over the VM didn't take focus (wanted VMware's grab on key press; the first key reaches the VM, shortcuts included) | `typing_with_the_pointer_over_the_console_sends_the_keys_to_the_vm`, `the_grab_shortcut_over_the_console_grabs_without_typing_it`, `typing_in_a_dialog_over_the_console_stays_in_the_dialog`, `the_console_takes_nothing_until_a_click_captures_it` (pointing alone still takes nothing), `preferences_input_light` snapshot, real sessions `the_console_holds_the_pointer_only_for_a_relative_mouse_and_lets_go_as_vmware_does`, `docs/console-input.md` rule 3 |
 
 ## Checks
 

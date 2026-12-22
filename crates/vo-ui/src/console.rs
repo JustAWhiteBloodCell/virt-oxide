@@ -3,7 +3,9 @@
 //!
 //! Grabbing works like VMware Workstation: click in the console or press
 //! Ctrl+G to send input to the VM, hold Ctrl+Alt to get it back (both can be
-//! changed in Preferences > Hot Keys). Pointing
+//! changed in Preferences > Hot Keys). Typing with the pointer over the
+//! console grabs too, and the key typed reaches the VM (VMware's "Grab
+//! keyboard and mouse input on key press"). Pointing alone
 //! at the console sends it nothing. An absolute pointer (a USB tablet, VNC)
 //! is never held: it moves the guest's while over the console and leaves
 //! freely, and the keyboard stays with the guest until the release keys, a
@@ -14,16 +16,17 @@
 //! and (unless Edit > Send System Keys to the VM is off) the desktop's own
 //! shortcuts such as Super and Alt+Tab too (`host_keys`).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use futures::StreamExt;
 use gpui::{
-    Bounds, ClipboardItem, Context, Corners, EventEmitter, FocusHandle, KeyDownEvent, KeyUpEvent,
-    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, RenderImage, ScrollEvent, Window, canvas, div, point, prelude::*, px, size,
+    Action, Bounds, ClipboardItem, Context, Corners, EventEmitter, FocusHandle, Hitbox,
+    HitboxBehavior, KeyDownEvent, KeyUpEvent, Keystroke, KeystrokeEvent, Modifiers,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, RenderImage, ScrollEvent, Window, canvas, div, point, prelude::*, px, size,
 };
 use vo_core::console::{Console, ConsoleEvent, Graphics};
 use vo_vnc::damage::Tile;
@@ -64,6 +67,12 @@ pub struct ConsoleView {
     uploaded: usize,
     /// Where the last frame was painted, for mapping the pointer.
     painted: Rc<Cell<Bounds<Pixels>>>,
+    /// The picture's hitbox in the last frame, and the window it is in:
+    /// whether the pointer is over the console and nothing covers it.
+    hitbox: Rc<RefCell<Option<(gpui::WindowId, Hitbox)>>>,
+    /// Watches every key press before the app's shortcuts, so one typed
+    /// with the pointer over the console grabs.
+    _typed: gpui::Subscription,
     grabbed: bool,
     buttons: u8,
     /// Keys the guest saw go down, by GPUI key name, so key-up sends the same
@@ -120,6 +129,10 @@ impl ConsoleView {
             }
         })
         .detach();
+        let me = cx.entity().downgrade();
+        let typed = cx.intercept_keystrokes(move |ev, window, cx| {
+            let _ = me.update(cx, |v, cx| v.typed(ev, window, cx));
+        });
         Self {
             theme: Theme::dark(),
             console,
@@ -129,6 +142,8 @@ impl ConsoleView {
             stale: Vec::new(),
             uploaded: 0,
             painted: Rc::new(Cell::new(Bounds::default())),
+            hitbox: Rc::new(RefCell::new(None)),
+            _typed: typed,
             grabbed: false,
             buttons: 0,
             held: HashMap::new(),
@@ -467,12 +482,51 @@ impl ConsoleView {
         }));
     }
 
+    /// Any key pressed in any window, before shortcuts see it. One
+    /// pressed with the pointer over this console, while nothing covers
+    /// it, grabs and goes to the guest as the first key it gets (VMware's
+    /// "Grab keyboard and mouse input on key press"). App shortcuts go to
+    /// the guest too, as they do while grabbed, except those that still
+    /// work then (Send Ctrl+Alt+Del, Full Screen) and the grab shortcut,
+    /// which grabs without typing itself. Modifiers alone never grab: the
+    /// release keys are let go of over the console.
+    fn typed(&mut self, ev: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        if self.grabbed || k.is_modifier_key() || !self.pointer_over(window) {
+            return;
+        }
+        if console_shortcut(k, cx) {
+            return;
+        }
+        cx.stop_propagation();
+        self.grab(window, cx);
+        // Modifiers held with the key are the guest's this time.
+        let none = Modifiers::default();
+        let held = window.modifiers();
+        send_modifiers(&self.console, none, held);
+        self.mods = held;
+        self.press(k);
+    }
+
+    /// Whether the pointer is over the guest's picture in `window`, with no
+    /// dialog or menu on top of it.
+    fn pointer_over(&self, window: &Window) -> bool {
+        self.hitbox.borrow().as_ref().is_some_and(|(id, hitbox)| {
+            *id == window.window_handle().window_id()
+                && hitbox.is_hovered_at(window.mouse_position(), window)
+        })
+    }
+
     fn key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if !self.grabbed {
             return;
         }
         cx.stop_propagation();
-        let k = &ev.keystroke;
+        self.press(&ev.keystroke);
+    }
+
+    /// Sends a key press to the guest.
+    fn press(&mut self, k: &Keystroke) {
         // Modifier changes normally arrive on their own; catch up in case
         // the platform folded a press into this key. Never a release: GPUI
         // on Linux reports Shift+1 as `!` without Shift though Shift is
@@ -715,6 +769,20 @@ pub fn keysym_for(key: &str, key_char: Option<&str>, mods: &Modifiers) -> Option
     keysym::for_key(key, mods.shift)
 }
 
+/// Whether `k` is bound to a shortcut that works while a console has the
+/// grab (see `hotkeys::contexts`), or to the grab shortcut.
+fn console_shortcut(k: &Keystroke, cx: &gpui::App) -> bool {
+    let ours: [&dyn Action; 3] = [
+        &crate::GrabConsole,
+        &crate::SendCtrlAltDel,
+        &crate::ToggleFullScreen,
+    ];
+    cx.key_bindings().borrow().bindings().any(|b| {
+        b.match_keystrokes(std::slice::from_ref(k)) == Some(false)
+            && ours.iter().any(|a| b.action().partial_eq(*a))
+    })
+}
+
 fn send_modifiers(console: &Console, from: Modifiers, to: Modifiers) {
     let pairs = [
         (from.shift, to.shift, "shift"),
@@ -801,6 +869,7 @@ impl Render for ConsoleView {
             (p.size, tiles)
         });
         let painted = self.painted.clone();
+        let hitbox = self.hitbox.clone();
         let area = self.area.clone();
         let me = cx.entity().downgrade();
         div()
@@ -874,6 +943,8 @@ impl Render for ConsoleView {
                             }
                             let fitted = fit(bounds, size.0 as u16, size.1 as u16);
                             painted.set(fitted);
+                            let hit = window.insert_hitbox(fitted, HitboxBehavior::Normal);
+                            hitbox.replace(Some((window.window_handle().window_id(), hit)));
                             (tiles, fitted)
                         },
                         move |_, (tiles, fitted), window, _| {

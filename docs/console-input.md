@@ -26,16 +26,27 @@ CI's `console-session` job runs it.
    (`the_console_takes_nothing_until_a_click_captures_it`)
 2. **A click, or Ctrl+G, grabs.** The click also reaches the guest, where
    it was made. (`clicking_in_the_console_grabs_and_clicks_in_the_guest`)
-3. **Ctrl+Alt lets go**, whatever the pointer is. Typing never lets go,
+3. **A key pressed with the pointer over the console grabs**, and that key
+   reaches the guest with the modifiers held with it (VMware's "Grab
+   keyboard and mouse input on key press"). The app's shortcuts go to the
+   guest too, except Ctrl+G, Send Ctrl+Alt+Del and Full Screen, which work
+   as they do while grabbed. Modifiers alone grab nothing, so letting go of
+   Ctrl+Alt over the console doesn't grab again. A dialog or the palette
+   over the console keeps its keys.
+   (`typing_with_the_pointer_over_the_console_sends_the_keys_to_the_vm`,
+   `the_grab_shortcut_over_the_console_grabs_without_typing_it`,
+   `typing_in_a_dialog_over_the_console_stays_in_the_dialog`; real
+   sessions: the session test)
+4. **Ctrl+Alt lets go**, whatever the pointer is. Typing never lets go,
    including Shift and keys GPUI reports oddly, such as Shift+1 as `!`.
    (`the_console_takes_nothing_until_a_click_captures_it`,
    `shifted_symbols_keep_shift_held_in_the_guest`)
-4. **While grabbed, every key goes to the guest**, the app's shortcuts
+5. **While grabbed, every key goes to the guest**, the app's shortcuts
    included. The desktop's own shortcuts, such as Super and Alt+Tab, go
    too, unless Edit > Send System Keys to the VM is off.
    (`the_desktops_shortcuts_go_to_the_guest_while_the_console_has_the_grab`,
    `system_keys_can_be_left_with_the_desktop_and_that_is_remembered`)
-5. **An absolute pointer is never held.** The host pointer is neither
+6. **An absolute pointer is never held.** The host pointer is neither
    locked nor confined, and leaves the console freely. It moves the
    guest's cursor while it is over the console. Leaving keeps the keyboard
    with the VM until Ctrl+Alt, a click elsewhere or switching windows.
@@ -48,20 +59,20 @@ CI's `console-session` job runs it.
    `leaving_the_window_from_the_console_lets_go_only_when_preferences_say_so`;
    real sessions:
    `the_console_holds_the_pointer_only_for_a_relative_mouse_and_lets_go_as_vmware_does`)
-6. **A relative pointer is locked in the console while grabbed**, and only
+7. **A relative pointer is locked in the console while grabbed**, and only
    while the window is in front. Its motion goes to the guest, and the
    host's cursor is hidden while the guest draws its own. It stays until
    Ctrl+Alt.
    (`a_relative_mouse_is_captured_by_a_click_and_moves_by_what_the_hand_moves`;
    real sessions: the same session test)
-7. **A tablet (or vmmouse) counts as absolute only once the guest drives it.** QEMU
+8. **A tablet (or vmmouse) counts as absolute only once the guest drives it.** QEMU
    makes a USB tablet the active mouse only when the guest's USB driver
    polls it. Until then (the BIOS, firmware menus, an installer's early
    boot, or a guest with no USB tablet driver, such as MINIX) QEMU uses the
-   PS/2 mouse, so the pointer is relative and rule 6 applies. The console
+   PS/2 mouse, so the pointer is relative and rule 7 applies. The console
    goes by what QEMU says, not by whether the VM has a tablet. The session
    test waits for QEMU's `info mice` to show the tablet active before it
-   checks rule 5.
+   checks rule 6.
 
 ## What can't be faked
 
@@ -76,6 +87,6 @@ that:
   for `lock_pointer` and `confine_pointer`, and drives the seat with a
   virtual pointer and keyboard that last the whole test.
 
-A window that isn't in front holds nothing (rule 6). Under X11 that needs a
+A window that isn't in front holds nothing (rule 7). Under X11 that needs a
 window manager, and on Wayland a keyboard on the seat. The session test
 provides both.

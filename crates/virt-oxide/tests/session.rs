@@ -10,7 +10,8 @@
 //!
 //! - A guest with a USB tablet (absolute pointer): a click gives it the
 //!   input, the host pointer is never held and leaves freely, and the
-//!   keyboard stays with the VM until Ctrl+Alt.
+//!   keyboard stays with the VM until Ctrl+Alt. Pointing at the console
+//!   again grabs nothing; typing there grabs (VMware's grab on key press).
 //! - A guest with only a PS/2 mouse (relative pointer): a click locks the
 //!   host pointer in the console until Ctrl+Alt, which lets it go.
 //!
@@ -220,8 +221,12 @@ impl App {
     }
 
     fn wait_for(&self, needle: &str, secs: u64) {
+        self.wait_for_count(needle, 1, secs);
+    }
+
+    fn wait_for_count(&self, needle: &str, n: usize, secs: u64) {
         let start = Instant::now();
-        while self.count(needle) == 0 {
+        while self.count(needle) < n {
             assert!(
                 start.elapsed() < Duration::from_secs(secs),
                 "the app never logged {needle:?}; it logged:\n{}",
@@ -356,6 +361,16 @@ fn x11(uri: &str) {
         assert_eq!(app.count("console: released"), 0, "{}", app.log());
         run("xdotool", &["key", "ctrl+alt"]);
         app.wait_for("console: released", 5);
+        // Back over the console: pointing grabs nothing, typing grabs.
+        let (x, y, w, h) = win;
+        let (cx, cy) = (x + w / 2 + w / 8, y + h / 2);
+        run("xdotool", &["mousemove", &cx.to_string(), &cy.to_string()]);
+        settle();
+        assert_eq!(app.count("console: grabbed"), 1, "{}", app.log());
+        run("xdotool", &["key", "a"]);
+        app.wait_for_count("console: grabbed", 2, 5);
+        run("xdotool", &["key", "ctrl+alt"]);
+        app.wait_for_count("console: released", 2, 5);
     }
     // A PS/2 mouse: the pointer is held in the console until Ctrl+Alt.
     {
@@ -488,6 +503,7 @@ wayland_client::delegate_noop!(WlState: ignore wayland_client::protocol::wl_seat
 /// Linux input key codes (`KEY_*`).
 const KEY_LEFTCTRL: u32 = 29;
 const KEY_LEFTALT: u32 = 56;
+const KEY_A: u32 = 30;
 
 impl Keyboard {
     fn new() -> Self {
@@ -593,6 +609,15 @@ fn wayland(uri: &str) {
         assert_eq!(app.count("console: released"), 0, "{}", app.log());
         keyboard.ctrl_alt();
         app.wait_for("console: released", 5);
+        // Back over the console: pointing grabs nothing, typing grabs.
+        pointer.move_to(OUTPUT.0 * 5 / 8, OUTPUT.1 / 2);
+        settle();
+        assert_eq!(app.count("console: grabbed"), 1, "{}", app.log());
+        keyboard.send(KEY_A, true, 0);
+        keyboard.send(KEY_A, false, 0);
+        app.wait_for_count("console: grabbed", 2, 5);
+        keyboard.ctrl_alt();
+        app.wait_for_count("console: released", 2, 5);
     }
     {
         let app = wayland_click_into(uri, MOUSE, &mut pointer);

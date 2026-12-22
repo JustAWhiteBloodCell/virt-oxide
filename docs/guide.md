@@ -135,10 +135,12 @@ Fedora's defaults, have only SPICE.
 3. **Ctrl+Alt+Del** (or Ctrl+Alt+Insert).
 4. **Full screen** (Ctrl+Alt+Enter).
 5. **Pop out** into a window of its own.
-6. **The console**: click in it to type into the VM.
+6. **The console**: click in it, or type with the pointer over it, to type into the VM.
 
 - Click in the console (or press Ctrl+G) to send keyboard and mouse to the VM.
-  Ctrl+Alt gives them back. With a tablet pointer (a USB tablet, or VNC)
+  Typing with the pointer over the console does the same, and the key you
+  typed reaches the VM, shortcuts such as Ctrl+W included (VMware's "grab on
+  key press"). Ctrl+Alt gives them back. With a tablet pointer (a USB tablet, or VNC)
   the pointer is never held: it moves in and out freely, and the keyboard
   stays with the VM until you press Ctrl+Alt, click outside the VM or switch
   to another window. (Preferences > Input can make moving the pointer out
