@@ -2977,6 +2977,9 @@ impl SettingsDialog {
                         Accel::Venus,
                     )),
             )
+            .when(d3.accel == Accel::Venus, |d| {
+                d.child(crate::widgets::venus_security_notice(&t, "settings"))
+            })
             .child(render)
             .child(
                 div()

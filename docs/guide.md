@@ -303,6 +303,17 @@ host Vulkan drivers and Mesa 24.2+ in the guest). virt-oxide picks the host
 GPU to render on, preferring an integrated GPU the VM doesn't take, and you
 can pick another.
 
+> **Venus lowers the VM's security, for now.** To start Venus's render
+> server, the VM's QEMU runs with libvirt's seccomp sandbox loosened
+> (`spawn` and `elevateprivileges` allowed; see Set Up 3D Acceleration
+> below), and the render server runs the host's GPU driver on what the guest
+> sends it. Don't use Venus for security research or with guests you don't
+> trust: use virgl or Basic 2D there. On seccomp:
+> [the kernel's seccomp documentation](https://docs.kernel.org/userspace-api/seccomp_filter.html)
+> and QEMU's `-sandbox` option
+> ([QEMU invocation](https://www.qemu.org/docs/master/system/invocation.html)).
+> Settings and Set Up 3D say the same where Venus is turned on.
+
 Under **PCI passthrough**, ticking a card passes it through with its other
 functions (its HDMI audio) as managed hostdevs, so libvirt binds them to
 vfio-pci at power on and gives them back afterwards. Host checks below say

@@ -305,3 +305,35 @@ pub fn dropdown(
         gpui::anchored().snap_to_window().child(list),
     )))
 }
+
+/// The warning that Venus lowers a VM's security, with a link to what
+/// seccomp is. `prefix` names them: `{prefix}-venus-security` for the
+/// notice, `{prefix}-seccomp-docs` for the link.
+pub fn venus_security_notice(t: &Theme, prefix: &'static str) -> Stateful<Div> {
+    let notice: SharedString = format!("{prefix}-venus-security").into();
+    let docs: SharedString = format!("{prefix}-seccomp-docs").into();
+    div()
+        .id(notice.clone())
+        .debug_selector(move || notice.to_string())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(12.))
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(t.warn_border)
+        .bg(t.warn_bg)
+        .text_color(t.warn_text)
+        .text_size(crate::theme::text_xs())
+        .child(div().flex_1().min_w_0().child(vo_core::gpu::VENUS_SECURITY))
+        .child(
+            button_on(t, "About seccomp", t.warn_bg, t.warn_border)
+                .id(docs.clone())
+                .debug_selector(move || docs.to_string())
+                .flex_none()
+                .active(|s| s.opacity(0.75))
+                .on_click(|_, _, cx| cx.open_url(vo_core::gpu::SECCOMP_DOCS_URL)),
+        )
+}

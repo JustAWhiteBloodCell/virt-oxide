@@ -190,6 +190,26 @@ fn venus_on_a_host_without_the_qemu_wrapper_says_so_and_offers_setup(cx: &mut Te
     assert!(fails(&view, cx).is_empty(), "virgl works");
 }
 
+/// Venus lowers the VM's security for now (its QEMU's seccomp sandbox
+/// is loosened, and the guest drives the host's GPU driver): choosing it
+/// says so, says not to use it for security research, and links to what
+/// seccomp is. virgl and 2D don't.
+#[gpui::test]
+fn choosing_venus_says_it_lowers_the_vms_security(cx: &mut TestAppContext) {
+    let (_view, cx) = dialog(cx);
+    click(cx, "hardware-display");
+    assert!(cx.debug_bounds("settings-venus-security").is_none());
+    click(cx, "settings-accel-venus");
+    assert!(cx.debug_bounds("settings-venus-security").is_some());
+    click(cx, "settings-seccomp-docs");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some(vo_core::gpu::SECCOMP_DOCS_URL)
+    );
+    click(cx, "settings-accel-virgl");
+    assert!(cx.debug_bounds("settings-venus-security").is_none());
+}
+
 #[gpui::test]
 fn passthrough_takes_and_returns_the_whole_card(cx: &mut TestAppContext) {
     let (view, cx) = dialog(cx);

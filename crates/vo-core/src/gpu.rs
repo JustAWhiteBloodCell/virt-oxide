@@ -234,6 +234,13 @@ pub fn render_checks(
 /// Whether the host's QEMU has the display device 3D needs (`qemu`: what
 /// it listed, `None` if it couldn't be asked). Without `virtio-vga-gl`
 /// libvirt quietly gives a 3D VM a 2D `virtio-vga`, and QEMU then refuses
+/// What Venus costs in security, said wherever it is turned on (Settings,
+/// Set Up 3D, the user guide).
+pub const VENUS_SECURITY: &str = "Venus lowers this VM's security, for now. Its QEMU's seccomp sandbox is loosened so it can start Venus's render server (spawn and elevateprivileges are allowed), and the render server runs the host's GPU driver on what the guest sends it. Don't use Venus for security research or with guests you don't trust.";
+
+/// Public documentation on seccomp, linked beside [`VENUS_SECURITY`].
+pub const SECCOMP_DOCS_URL: &str = "https://docs.kernel.org/userspace-api/seccomp_filter.html";
+
 /// `venus` ("Property 'virtio-vga.venus' not found").
 pub fn display_device_checks(accel: Accel, qemu: Option<&crate::host::Qemu3d>) -> Vec<Check> {
     let Some(q) = qemu else {

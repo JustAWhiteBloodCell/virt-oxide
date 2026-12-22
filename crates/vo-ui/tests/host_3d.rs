@@ -276,3 +276,25 @@ fn host_3d_review() {
         snap(Host3dPage::Review, fresh_fedora(), None)
     );
 }
+
+/// Setting up Venus lowers a VM's security: the review says so plainly
+/// before anything runs (not for security research), and links to what
+/// seccomp is.
+#[gpui::test]
+fn setting_up_venus_says_it_lowers_the_vms_security(cx: &mut TestAppContext) {
+    let (view, cx, _sent) = window(cx);
+    click(cx, "menu-edit");
+    click(cx, "menu-item-set-up-3d-acceleration");
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Host3d(Ok(fresh_fedora())), cx)
+    });
+    cx.run_until_parked();
+    click(cx, "host3d-next");
+    assert!(cx.debug_bounds("host3d-venus-security").is_some());
+    assert!(vo_core::gpu::VENUS_SECURITY.contains("security research"));
+    click(cx, "host3d-seccomp-docs");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some(vo_core::gpu::SECCOMP_DOCS_URL)
+    );
+}

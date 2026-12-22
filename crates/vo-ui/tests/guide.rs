@@ -405,3 +405,15 @@ fn a_marker_on_something_not_drawn_fails() {
         &[mark("home-no-such-button")],
     );
 }
+
+/// The guide warns, as the app does, that Venus lowers a VM's security,
+/// not to use it for security research, and links to seccomp's docs.
+#[test]
+fn the_guide_says_venus_lowers_a_vms_security() {
+    let guide =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/guide.md"))
+            .unwrap();
+    assert!(guide.contains("Venus lowers the VM's security"), "{guide}");
+    assert!(guide.contains("security research"));
+    assert!(guide.contains(vo_core::gpu::SECCOMP_DOCS_URL));
+}

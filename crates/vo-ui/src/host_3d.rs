@@ -301,6 +301,7 @@ impl Host3dDialog {
             .flex()
             .flex_col()
             .gap(px(10.))
+            .child(crate::widgets::venus_security_notice(&t, "host3d"))
             .child(div().text_color(t.text_body).child(how))
             .child(self.mono_box("host3d-script", script.clone()))
             .when(self.applying, |d| {
