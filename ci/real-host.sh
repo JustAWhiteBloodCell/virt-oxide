@@ -20,12 +20,17 @@ install() {
     if have apt-get; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -q
+        # Packages only some releases split out: SPICE for QEMU, and the
+        # LVM storage driver (part of the storage driver before 26.04).
+        optional=
+        for p in qemu-system-modules-spice libvirt-daemon-driver-storage-logical; do
+            apt-cache show "$p" >/dev/null 2>&1 && optional="$optional $p"
+        done
+        # shellcheck disable=SC2086
         apt-get install -y -q --no-install-recommends \
             libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils ovmf \
-            swtpm swtpm-tools dnsmasq-base lvm2 libvirt-daemon-driver-storage-logical \
-            zfsutils-linux libvirt-daemon-driver-storage-zfs
-        # Ubuntu splits SPICE out of QEMU; older releases have no such package.
-        apt-get install -y -q --no-install-recommends qemu-system-modules-spice || true
+            swtpm swtpm-tools dnsmasq-base lvm2 \
+            zfsutils-linux libvirt-daemon-driver-storage-zfs $optional
     else
         dnf install -y -q --setopt=install_weak_deps=False \
             libvirt-daemon-kvm libvirt-daemon-driver-storage-logical libvirt-client \
