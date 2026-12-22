@@ -86,6 +86,8 @@ pub struct FakeSpice {
     /// Hand the picture over as a GPU buffer too, as QEMU does with
     /// SPICE OpenGL on: a memfd standing in for the dmabuf.
     pub gl_scanout: bool,
+    /// Pads the GPU buffer past stride x height, as a tiled one is.
+    pub gl_tiled: bool,
 }
 
 impl FakeSpice {
@@ -102,6 +104,7 @@ impl FakeSpice {
             cursor: None,
             sound: None,
             gl_scanout: false,
+            gl_tiled: false,
         }
     }
 
@@ -134,7 +137,7 @@ impl FakeSpice {
             let _ = serve_main(main_s, modes, agent, late, &main_log);
         });
         let (w, h, bg) = (self.width, self.height, self.background);
-        let gl = self.gl_scanout;
+        let gl = self.gl_scanout.then_some(self.gl_tiled);
         let disp_log = log.clone();
         thread::spawn(move || {
             let _ = serve_display(disp_s, w, h, bg, gl, &disp_log);
@@ -432,7 +435,7 @@ fn serve_display(
     w: u32,
     h: u32,
     bg: u32,
-    gl: bool,
+    gl: Option<bool>,
     log: &Mutex<Vec<Input>>,
 ) -> std::io::Result<()> {
     accept(&s)?;
@@ -495,8 +498,8 @@ fn serve_display(
     )
     .build();
     send(&s, display_server::DRAW_COPY, &copy)?;
-    if gl {
-        send_gl_scanout(&s, w, h)?;
+    if let Some(tiled) = gl {
+        send_gl_scanout(&s, w, h, tiled)?;
     }
     // Keep reading (init, preferences, acks) until the client hangs up.
     loop {
@@ -510,7 +513,7 @@ fn serve_display(
 /// GL_SCANOUT_UNIX with a buffer the size of the screen, then one GL_DRAW
 /// of all of it. (memfd stands in for a dmabuf; both are Linux only.)
 #[cfg(target_os = "linux")]
-fn send_gl_scanout(s: &Socket, w: u32, h: u32) -> std::io::Result<()> {
+fn send_gl_scanout(s: &Socket, w: u32, h: u32, tiled: bool) -> std::io::Result<()> {
     use std::os::fd::{AsFd, FromRawFd, OwnedFd};
     // SAFETY: a fresh memfd that this function owns.
     let fd = unsafe {
@@ -528,17 +531,19 @@ fn send_gl_scanout(s: &Socket, w: u32, h: u32) -> std::io::Result<()> {
             pixels.extend_from_slice(&[x as u8, y as u8, 0x80, 0]);
         }
     }
+    if tiled {
+        pixels.resize(pixels.len() + 4096, 0);
+    }
     std::io::Write::write_all(&mut std::fs::File::from(fd.try_clone()?), &pixels)?;
     let mut body = Vec::new();
     // width, height, stride, DRM fourcc XR24, flags (Y0TOP).
     for v in [w, h, w * 4, 0x3432_5258, 1] {
         body.extend_from_slice(&v.to_le_bytes());
     }
-    crate::wire::send_with_fds(
-        s,
-        &make_message(display_server::GL_SCANOUT_UNIX, &body),
-        &[fd.as_fd()],
-    )?;
+    // As spice-server does: the message, then the buffer on its own with
+    // one filler byte (spice-gtk reads it back with a 1-byte recvmsg).
+    send(s, display_server::GL_SCANOUT_UNIX, &body)?;
+    crate::wire::send_with_fds(s, b"@", &[fd.as_fd()])?;
     let mut draw = Vec::new();
     for v in [0, 0, w, h] {
         draw.extend_from_slice(&v.to_le_bytes());
@@ -547,7 +552,7 @@ fn send_gl_scanout(s: &Socket, w: u32, h: u32) -> std::io::Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn send_gl_scanout(_: &Socket, _: u32, _: u32) -> std::io::Result<()> {
+fn send_gl_scanout(_: &Socket, _: u32, _: u32, _: bool) -> std::io::Result<()> {
     Ok(())
 }
 

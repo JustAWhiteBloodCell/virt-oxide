@@ -57,8 +57,6 @@ pub struct Display {
     jpeg: Arc<dyn JpegDecoder>,
     /// SPICE OpenGL's buffer, while the guest draws with it.
     gl: Option<crate::gl::Scanout>,
-    /// Why the last GPU buffer couldn't be shown, said once.
-    gl_problem: Option<String>,
     /// Reads GPU buffers back through the GPU that made them.
     gpu: crate::gl::Gpu,
     runtime: tokio::runtime::Runtime,
@@ -80,7 +78,6 @@ impl Display {
             streams: HashMap::new(),
             jpeg: Arc::new(JpegDecoderRsDecoder::new()),
             gl: None,
-            gl_problem: None,
             gpu: crate::gl::Gpu::new(None),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_time()
@@ -125,17 +122,19 @@ impl Display {
     }
 
     /// GL_SCANOUT_UNIX: the guest now draws into the GPU buffer `fd`.
-    /// The primary surface takes its size; GL_DRAWs copy into it.
-    pub fn gl_scanout(&mut self, body: &[u8], fd: Option<crate::wire::Fd>) -> Change {
+    /// The primary surface takes its size; GL_DRAWs copy into it. A buffer
+    /// that can't be shown is an error: the console would show nothing.
+    pub fn gl_scanout(
+        &mut self,
+        body: &[u8],
+        fd: Option<crate::wire::Fd>,
+    ) -> Result<Change, Error> {
         self.gl = None;
         let Some(layout) = crate::gl::Layout::decode(body) else {
             // No buffer (the guest stopped using OpenGL): 2D drawing goes on.
-            return Change::None;
+            return Ok(Change::None);
         };
-        let Some(fd) = fd else {
-            self.problem("SPICE sent no GPU buffer with its OpenGL scanout".into());
-            return Change::None;
-        };
+        let fd = fd.ok_or_else(|| Error::OpenGl("SPICE passed no GPU buffer".into()))?;
         log::info!(
             "SPICE OpenGL scanout: {}x{}, stride {}, {}{}",
             layout.width,
@@ -144,45 +143,28 @@ impl Display {
             crate::gl_probe::fourcc(layout.fourcc),
             if layout.y0_top { ", top row first" } else { "" }
         );
-        match crate::gl::Scanout::new(layout, fd, &mut self.gpu) {
-            Ok(s) => self.gl = Some(s),
-            Err(e) => {
-                self.problem(e);
-                return Change::None;
-            }
-        }
+        self.gl = Some(crate::gl::Scanout::new(layout, fd, &mut self.gpu).map_err(Error::OpenGl)?);
         let size = (layout.width, layout.height);
         if self.primary().map(|p| (p.width, p.height)) == Some(size) {
-            return Change::None;
+            return Ok(Change::None);
         }
         let id = self.primary.unwrap_or(0);
         self.surfaces.insert(id, Surface::new(size.0, size.1));
         self.primary = Some(id);
-        Change::Resized(size.0, size.1)
+        Ok(Change::Resized(size.0, size.1))
     }
 
     /// GL_DRAW: copies the part the guest drew from the GPU buffer.
-    pub fn gl_draw(&mut self, body: &[u8]) -> Change {
+    pub fn gl_draw(&mut self, body: &[u8]) -> Result<Change, Error> {
         let (Some(gl), Some(area)) = (&self.gl, crate::gl::decode_draw(body)) else {
-            return Change::None;
+            return Ok(Change::None);
         };
         let Some(surface) = self.primary.and_then(|id| self.surfaces.get_mut(&id)) else {
-            return Change::None;
+            return Ok(Change::None);
         };
-        match gl.copy_into(surface, area, &mut self.gpu) {
-            Ok(()) => Change::Drawn,
-            Err(e) => {
-                self.problem(e);
-                Change::None
-            }
-        }
-    }
-
-    fn problem(&mut self, why: String) {
-        if self.gl_problem.as_ref() != Some(&why) {
-            log::warn!("SPICE OpenGL: {why}");
-            self.gl_problem = Some(why);
-        }
+        gl.copy_into(surface, area, &mut self.gpu)
+            .map_err(Error::OpenGl)?;
+        Ok(Change::Drawn)
     }
 
     /// Applies one display-channel message.

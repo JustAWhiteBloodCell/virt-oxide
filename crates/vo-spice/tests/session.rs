@@ -625,3 +625,40 @@ fn a_spice_opengl_display_is_shown_from_its_gpu_buffer() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// When the console can't show a SPICE OpenGL VM's frames (here a tiled
+/// buffer with no GPU to read it through), it doesn't sit on "Connecting…":
+/// it closes saying why and how to get a picture back.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gpu_buffer_the_console_cant_show_says_why_and_how_to_get_a_picture() {
+    let mut fake = FakeSpice::new(64, 48);
+    fake.gl_scanout = true;
+    fake.gl_tiled = true;
+    let (tx, rx) = mpsc::channel();
+    let _s = Session::start(
+        fake.serve(),
+        Options {
+            render_node: Some("/dev/dri/renderD200".into()),
+            ..Options::default()
+        },
+        move |e| {
+            let _ = tx.send(e);
+        },
+    );
+    let end = Instant::now() + WAIT;
+    let reason = loop {
+        if let Ok(Event::Closed(r)) = rx.recv_timeout(Duration::from_millis(50)) {
+            break r.expect("a reason");
+        }
+        assert!(
+            Instant::now() < end,
+            "the console never said what was wrong"
+        );
+    };
+    assert!(reason.contains("isn't laid out row by row"), "{reason}");
+    assert!(
+        reason.contains("untick Draw 3D with SPICE OpenGL in VM Settings > Display and GPU"),
+        "{reason}"
+    );
+}

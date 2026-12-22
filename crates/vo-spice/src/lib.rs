@@ -56,6 +56,13 @@ pub enum Error {
     Protocol(String),
     #[error("connection to the VM's display failed: {0}")]
     Io(String),
+    /// SPICE OpenGL frames the console can't show.
+    #[error(
+        "this VM's 3D frames can't be shown: {0}. To see the VM, untick Draw 3D with SPICE \
+         OpenGL in VM Settings > Display and GPU (3D is then drawn off-screen) and power it \
+         off and on"
+    )]
+    OpenGl(String),
 }
 
 impl From<io::Error> for Error {
@@ -600,17 +607,27 @@ fn run_display(
         let (kind, body) = ch.next()?;
         let change = match kind {
             display_server::GL_SCANOUT_UNIX => {
-                let fd = ch.take_fd();
-                // Older buffers' descriptors aren't needed any more.
-                while ch.take_fd().is_some() {}
+                // A scanout with a pixel format has its buffer passed
+                // after it (none when the guest stops using OpenGL).
+                let fd = match gl::Layout::fourcc_of(&body) {
+                    0 => None,
+                    _ => ch.read_passed_fd()?,
+                };
                 shared
                     .display
                     .lock()
                     .expect("display")
-                    .gl_scanout(&body, fd)
+                    .gl_scanout(&body, fd)?
             }
             display_server::GL_DRAW => {
                 let change = shared.display.lock().expect("display").gl_draw(&body);
+                let change = match change {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = ch.send(display_client::GL_DRAW_DONE, &[]);
+                        return Err(e);
+                    }
+                };
                 // Answered even when nothing could be shown, or the guest
                 // waits for it and stops drawing.
                 ch.send(display_client::GL_DRAW_DONE, &[])?;

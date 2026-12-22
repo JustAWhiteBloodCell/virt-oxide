@@ -170,6 +170,24 @@ impl Channel {
         let _ = self.reader.set_read_timeout(timeout);
     }
 
+    /// The descriptor the server passes right after the message just
+    /// returned (a GL scanout's GPU buffer). spice-server sends it on its
+    /// own with one filler byte, which this reads past.
+    pub fn read_passed_fd(&mut self) -> Result<Option<Fd>, Error> {
+        while self.buf.is_empty() {
+            let mut chunk = [0u8; 256 * 1024];
+            let n = read_with_fds(&mut self.reader, &mut chunk, &mut self.fds)?;
+            if n == 0 {
+                return Err(Error::Closed);
+            }
+            self.buf.extend_from_slice(&chunk[..n]);
+        }
+        let rest = self.buf.unconsumed()[1..].to_vec();
+        self.buf = ReceiveBuffer::new();
+        self.buf.extend_from_slice(&rest);
+        Ok(self.fds.pop_front())
+    }
+
     /// The oldest descriptor the server passed and nobody took yet.
     pub fn take_fd(&mut self) -> Option<Fd> {
         self.fds.pop_front()

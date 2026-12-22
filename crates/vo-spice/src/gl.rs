@@ -33,6 +33,12 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// The pixel format a scanout message names; 0 means no buffer follows.
+    pub fn fourcc_of(body: &[u8]) -> u32 {
+        body.get(12..16)
+            .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
+    }
+
     pub fn decode(body: &[u8]) -> Option<Self> {
         let u = |i: usize| Some(u32::from_le_bytes(body.get(i..i + 4)?.try_into().ok()?));
         let l = Self {

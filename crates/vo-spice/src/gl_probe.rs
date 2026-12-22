@@ -111,10 +111,22 @@ pub fn probe(sockets: Sockets, options: Options) -> Result<Vec<String>, Error> {
                             .into(),
                     );
                 }
+                // Each buffer comes after the message, on its own with a
+                // filler byte (none when no pixel format is named).
+                let (fourcc, planes) = if kind == display_server::GL_SCANOUT_UNIX {
+                    (crate::gl::Layout::fourcc_of(&body), 1)
+                } else {
+                    let f = body
+                        .get(8..12)
+                        .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4")));
+                    (f, body.get(16).copied().unwrap_or(1).clamp(1, 4))
+                };
                 let mut fds = 0;
-                while let Some(fd) = ch.take_fd() {
-                    fds += 1;
-                    out.push(format!("  buffer: {}", describe_fd(&fd)));
+                for _ in 0..if fourcc == 0 { 0 } else { planes } {
+                    if let Some(fd) = ch.read_passed_fd()? {
+                        fds += 1;
+                        out.push(format!("  buffer: {}", describe_fd(&fd)));
+                    }
                 }
                 if fds == 0 {
                     out.push("  no buffer was passed with it".into());
