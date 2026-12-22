@@ -139,7 +139,8 @@ each new one.
 | No scrollbars on long lists (ISO chooser especially) | `a_long_iso_list_has_a_scrollbar_to_drag`, `a_short_iso_list_has_no_scrollbar`, `volume_browser_scrollbar` and `wizard_network_adapter_dropdown` snapshots |
 | (CI) RPM stopped building when the tray's symbolic icon was added | `every_file_the_rpm_installs_is_listed_in_it` |
 | (CI) Windows tests hung for six hours; a handshake time limit stayed on there and ended idle consoles | `an_idle_guest_keeps_its_console_after_the_handshake` (vo-spice and vo-vnc), `a_display_without_opengl_says_no_scanout_arrived`, CI `windows` job |
-| Wanted releases on GitHub, with whole-number versions (v1, v2, v3) per feature | `this_version_can_be_tagged_and_has_release_notes`, `a_tag_that_is_not_this_version_is_refused`, `cutting_a_version_bumps_tags_and_pushes_it`, `losing_the_race_to_a_version_leaves_nothing_behind`, `.github/workflows/release.yml` |
+| Threads can't push tags (HTTP 403); wanted a button that does | `every_version_without_a_tag_is_offered_for_tagging`, `.github/workflows/release.yml` |
+| Wanted releases on GitHub, with whole-number versions (v1, v2, v3) per feature | `this_version_can_be_tagged_and_has_release_notes`, `a_tag_that_is_not_this_version_is_refused`, `cutting_a_version_bumps_and_pushes_it`, `losing_the_race_to_a_version_leaves_nothing_behind`, `.github/workflows/release.yml` |
 
 ## Checks
 
@@ -164,15 +165,15 @@ check the guide's lists still match.
 Push straight to `main`; no pull requests.
 
 Every meaningful feature change gets the next whole-number version (v1, v2,
-v3), tagged. After committing the feature with its tests passing, instead of
-a plain push:
+v3). After committing the feature with its tests passing, instead of a plain
+push:
 
 ```
 git pull --rebase origin main
 packaging/release.sh cut "What people can do now, in a sentence."
 ```
 
-It bumps, commits, tags and pushes `main` with the tag. Fixes, tests, docs and
-refactoring alone get no version: push those as usual. The tag makes a draft
-release; only Will publishes one. Details: "Versions and releases" in
-CONTRIBUTING.md.
+It bumps, commits and pushes `main`. Fixes, tests, docs and refactoring alone
+get no version: push those as usual. Don't create or push tags, and don't
+start the "Tag versions" workflow: Will does that, and publishes the draft
+release it makes. Details: "Versions and releases" in CONTRIBUTING.md.

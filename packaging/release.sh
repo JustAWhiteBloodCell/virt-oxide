@@ -3,7 +3,9 @@
 # CONTRIBUTING.md.
 #
 #   packaging/release.sh cut "What people can do now."
-#       take the next version: bump, commit, tag, push main and the tag
+#       take the next version: bump, commit, push main. Will tags it later
+#       with the Tag versions button (.github/workflows/release.yml).
+#   packaging/release.sh untagged   # versions to tag, each with its commit
 #   packaging/release.sh check v1   # the tag is this checkout's version
 #   packaging/release.sh notes v1   # the release notes
 set -eu
@@ -47,6 +49,25 @@ insert() {
     cat "$tmp/out" >"$3"
 }
 
+# "v<number> <commit>" for every version without a tag. The current version
+# is tagged where the checkout is, so a release has the fixes made since it
+# was cut; earlier ones where they were cut.
+untagged() {
+    now=$(current)
+    n=1
+    while [ "$n" -le "$now" ]; do
+        if ! git rev-parse -q --verify "refs/tags/v$n" >/dev/null; then
+            if [ "$n" = "$now" ]; then
+                at=$(git rev-parse HEAD)
+            else
+                at=$(git log --reverse --format=%H -G"^version = \"$n\\.0\\.0\"" -- Cargo.toml | head -n1)
+            fi
+            [ -z "$at" ] || echo "v$n $at"
+        fi
+        n=$((n + 1))
+    done
+}
+
 cut_version() {
     what=$1
     [ -z "$(git status --porcelain)" ] || fail "Commit your changes first."
@@ -59,7 +80,7 @@ cut_version() {
     tmp=$(mktemp -d)
     # Until it is pushed, whatever goes wrong puts the checkout back. The
     # tree was clean, so only this script's own changes are undone.
-    trap 'git tag -d "v$n" >/dev/null 2>&1 || true; git reset -q --hard "$before"; rm -rf "$tmp"' EXIT
+    trap 'git reset -q --hard "$before"; rm -rf "$tmp"' EXIT
     trap 'exit 1' INT TERM
 
     sed -i.bak "s/^version = \"[0-9]*\.0\.0\"/version = \"$n.0.0\"/" Cargo.toml
@@ -80,15 +101,18 @@ cut_version() {
     git commit -qam "v$n: $what${trailers:+
 
 $trailers}"
-    git tag "v$n"
-    git push -q --atomic origin HEAD:refs/heads/main "refs/tags/v$n" ||
+    git push -q origin HEAD:refs/heads/main ||
         fail "The push failed, so v$n was undone here. If someone else pushed first: git pull --rebase origin main, then run this again."
     trap - EXIT
     rm -rf "$tmp"
-    echo "Tagged and pushed v$n."
+    echo "Pushed v$n to main. Will tags it with the Tag versions button on GitHub."
 }
 
-usage="usage: $0 cut \"What people can do now.\" | check v<number> | notes v<number>"
+usage="usage: $0 cut \"What people can do now.\" | untagged | check v<number> | notes v<number>"
+if [ "$*" = untagged ]; then
+    untagged
+    exit
+fi
 [ $# = 2 ] && [ -n "$2" ] || fail "$usage"
 case $1 in
 cut) cut_version "$2" ;;

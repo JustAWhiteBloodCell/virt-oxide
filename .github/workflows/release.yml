@@ -1,10 +1,14 @@
-name: Release
+name: Tag versions
 
-# Pushing a tag such as v1 runs all of CI on it and, if everything
-# passes, makes a *draft* release with the packages attached. Nobody sees it
-# until someone presses Publish on GitHub. See "Releasing" in CONTRIBUTING.md.
+# The maintainer's button: Actions > Tag versions > Run workflow. It runs all
+# of CI on main and, if everything passes, tags every version that has no tag
+# yet and makes a *draft* release of the newest with the packages attached.
+# Nobody else sees a draft until it is published. Pushing a tag such as v7 by
+# hand does the same for that tag. See "Versions and releases" in
+# CONTRIBUTING.md.
 
 on:
+  workflow_dispatch:
   push:
     tags: ["v[0-9]+"]
 
@@ -12,28 +16,47 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
   check:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
     steps:
       - uses: actions/checkout@v7  # v6.0.3+ is needed: this repo uses SHA-256 object IDs
-      - name: The tag is the version everywhere, and has release notes
-        run: packaging/release.sh check "$GITHUB_REF_NAME"
+        with:
+          fetch-depth: 0
+      - name: Pick the version, and check its files and release notes
+        id: pick
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tag=$GITHUB_REF_NAME
+          else
+            packaging/release.sh untagged | tee untagged
+            [ -s untagged ] || { echo "::error::Every version is already tagged."; exit 1; }
+            tag=$(tail -n1 untagged | cut -d' ' -f1)
+          fi
+          packaging/release.sh check "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   ci:
     needs: check
     uses: ./.github/workflows/ci.yml
 
   draft:
-    needs: ci
+    needs: [check, ci]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -50,16 +73,23 @@ jobs:
           done
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
+      - name: Tag the versions that have no tag
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          packaging/release.sh untagged | while read -r tag commit; do
+            git tag "$tag" "$commit"
+            git push origin "refs/tags/$tag"
+          done
       - name: Make the draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          packaging/release.sh notes "$GITHUB_REF_NAME" > notes.md
-          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+          packaging/release.sh notes "$TAG" > notes.md
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
             # A re-run refreshes the draft, but never a published release.
-            [ "$draft" = true ] || { echo "$GITHUB_REF_NAME is already published"; exit 1; }
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            [ "$draft" = true ] || { echo "$TAG is already published"; exit 1; }
+            gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
-              --title "virt-oxide $GITHUB_REF_NAME" --notes-file notes.md
+            gh release create "$TAG" dist/* --draft --verify-tag \
+              --title "virt-oxide $TAG" --notes-file notes.md
           fi

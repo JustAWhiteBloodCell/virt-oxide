@@ -107,20 +107,25 @@ packaging/release.sh cut "Shared folders can be renamed from their row."
 
 That takes the next number, sets it everywhere it's written (`Cargo.toml`,
 `Cargo.lock`, the RPM spec, the metainfo and `CHANGELOG.md`, with your line as
-the entry), commits, tags, and pushes `main` and the tag together, along with
-your feature's commits. Write the line for users: what they can do now. If
-someone else pushed first, it undoes its own commit and tag and asks you to
-run the two commands again. Never move or reuse a tag that has been pushed.
+the entry), commits, and pushes `main` along with your feature's commits.
+Write the line for users: what they can do now. If someone else pushed first,
+it undoes its own commit and asks you to run the two commands again.
 
 Cargo needs three numbers, so v7 is `7.0.0` there; everything people see says
 7.
 
-Each tag starts the `Release` workflow. It runs all of CI and, if that
-passes, makes a **draft** on the
-[Releases page](https://github.com/justawhitebloodcell/virt-oxide/releases)
-with the packages and their checksums. Drafts are private. To release one,
-read it, try a download, and press **Publish release**; not every version has
-to be published.
+### Tagging and releasing (maintainer)
 
-If the workflow fails there is no draft for that version. Re-run a flaky job;
-for a real fault, fix it on `main` and cut the next version.
+1. Open [Tag versions](https://github.com/justawhitebloodcell/virt-oxide/actions/workflows/release.yml),
+   press **Run workflow** and run it on `main`.
+2. It runs all of CI on `main` as it is then. If that passes, it tags every
+   version that has no tag yet and makes a **draft** release of the newest
+   one, with the packages and their checksums.
+3. Read the draft on the
+   [Releases page](https://github.com/justawhitebloodcell/virt-oxide/releases),
+   try a download, and press **Publish release**.
+
+If CI fails, nothing is tagged. Re-run a flaky job; for a real fault, fix it on
+`main` and press the button again. The newest version is tagged where `main`
+is, so it includes fixes made after it was cut. Never move or reuse a tag.
+Pushing a `v<number>` tag by hand makes its draft the same way.

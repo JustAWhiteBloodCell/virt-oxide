@@ -188,7 +188,7 @@ impl Drop for Checkout {
 }
 
 #[test]
-fn cutting_a_version_bumps_tags_and_pushes_it() {
+fn cutting_a_version_bumps_and_pushes_it() {
     let c = Checkout::new("cut");
     c.git(
         "ours",
@@ -207,9 +207,7 @@ fn cutting_a_version_bumps_tags_and_pushes_it() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // The hub has main and the tag on the same commit, feature included.
-    let tag = c.git("hub", &["rev-parse", "v2"]);
-    assert_eq!(tag, c.git("hub", &["rev-parse", "main"]));
+    assert_eq!(c.git("hub", &["tag"]), "", "tagging is Will's step");
     let log = c.git("hub", &["log", "--format=%B", "main"]);
     assert!(
         log.starts_with(&format!("v2: {what}\n\nCo-Authored-By: A")),
@@ -249,7 +247,8 @@ fn losing_the_race_to_a_version_leaves_nothing_behind() {
     // Doing as it says takes the number after theirs.
     c.git("ours", &["pull", "-q", "--rebase", "origin", "main"]);
     assert!(c.cut("ours", "Ours.").status.success());
-    assert_eq!(c.git("hub", &["tag"]), "v2\nv3\n");
+    let log = c.git("hub", &["log", "--format=%s", "main"]);
+    assert_eq!(log, "v3: Ours.\nOurs\nv2: Theirs.\nStart\n");
     // A push the server refuses is undone too.
     let hook = c.0.join("hub/hooks/pre-receive");
     fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
@@ -257,7 +256,23 @@ fn losing_the_race_to_a_version_leaves_nothing_behind() {
     let before = c.git("ours", &["rev-parse", "HEAD"]);
     assert!(!c.cut("ours", "Refused.").status.success());
     assert_eq!(c.git("ours", &["rev-parse", "HEAD"]), before);
-    assert_eq!(c.git("ours", &["tag"]), "v2\nv3\n");
+}
+
+/// What the Tag versions button tags.
+#[test]
+fn every_version_without_a_tag_is_offered_for_tagging() {
+    let c = Checkout::new("untagged");
+    let untagged = || c.run("ours", "sh", &["packaging/release.sh", "untagged"]);
+    let head = || c.git("ours", &["rev-parse", "HEAD"]);
+    assert_eq!(untagged(), format!("v1 {}", head()));
+    c.git("ours", &["tag", "v1"]);
+    assert_eq!(untagged(), "");
+    assert!(c.cut("ours", "Two.").status.success());
+    let two = head();
+    assert!(c.cut("ours", "Three.").status.success());
+    // A fix after v3 was cut goes into v3's release.
+    c.git("ours", &["commit", "-q", "--allow-empty", "-m", "Fix"]);
+    assert_eq!(untagged(), format!("v2 {two}v3 {}", head()));
 }
 
 #[test]
