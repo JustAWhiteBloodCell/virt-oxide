@@ -1,0 +1,21 @@
+# Changelog
+
+Each meaningful feature change gets the next whole number, newest first.
+`packaging/release.sh cut` adds the section, which becomes the release notes.
+
+## v1
+
+The first version. It's early: usable day to day, but expect rough edges, and
+please [report them](https://github.com/justawhitebloodcell/virt-oxide/issues).
+
+- A library of hosts and VMs with a tab per VM, laid out like VMware
+  Workstation, for this computer and for remote hosts over SSH.
+- Built-in VNC and SPICE consoles, with clipboard sharing, sound (SPICE) and
+  typing pasted text into the guest.
+- A New VM wizard that detects the OS from its ISO and picks firmware and
+  devices to suit, from DOS to Windows 11.
+- Hardware settings for firmware, disks, network adapters, shared folders,
+  3D and GPU passthrough, with an XML editor for the rest.
+- Snapshots, networks, storage, and a history of every change with one-click
+  restore.
+- VMware `.vmx` import, and OVF/OVA import and export.

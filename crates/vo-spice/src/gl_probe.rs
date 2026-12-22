@@ -64,7 +64,6 @@ pub fn probe(sockets: Sockets, options: Options) -> Result<Vec<String>, Error> {
         caps |= CAP_MULTI_PLANE_GUESS;
     }
     out.push(format!("display caps offered: {caps:#x}"));
-    let reader = sockets.display.try_clone()?;
     let mut ch = Channel::link(
         sockets.display,
         init.session_id,
@@ -73,7 +72,7 @@ pub fn probe(sockets: Sockets, options: Options) -> Result<Vec<String>, Error> {
         caps,
     )?;
     Display::greet(&ch, image_compression::OFF)?;
-    let _ = reader.set_read_timeout(Some(Duration::from_millis(250)));
+    ch.set_read_timeout(Some(Duration::from_millis(250)));
 
     let end = Instant::now() + options.duration;
     let mut draws = 0u32;

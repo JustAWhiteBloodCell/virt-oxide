@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:  # release.yml runs all of this on a tag
 
 env:
   CARGO_TERM_COLOR: always
@@ -11,6 +12,7 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60  # a hung test would hold the runner for six hours
     steps:
       - uses: actions/checkout@v7  # v6.0.3+ is needed: this repo uses SHA-256 object IDs
       - name: Free disk space
@@ -44,6 +46,7 @@ jobs:
     # fakes: definitions libvirt must accept, consoles that must show the
     # guest. Uses KVM when the runner has it, plain QEMU otherwise.
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - name: Free disk space
@@ -78,6 +81,7 @@ jobs:
     # runs in docker rather than as a job container, so the runner's unused
     # SDKs can be deleted first: a release GPUI build needs the room.
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - name: Free disk space
@@ -101,6 +105,7 @@ jobs:
     # A release-mode AppImage. Built on the oldest supported Ubuntu so the
     # glibc it needs is old enough for most distros.
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - name: Free disk space
@@ -128,6 +133,7 @@ jobs:
     # A release .app for Apple silicon. It links Homebrew's libvirt, which
     # users install the same way (brew install libvirt).
     runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - name: Homebrew packages
@@ -149,6 +155,7 @@ jobs:
     # A release .exe with libvirt's DLLs from MSYS2's UCRT64 environment
     # (the only one MSYS2 builds libvirt for), with its own Rust.
     runs-on: windows-2025
+    timeout-minutes: 60
     defaults:
       run:
         shell: msys2 {0}

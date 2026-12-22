@@ -162,6 +162,14 @@ impl Channel {
         }
     }
 
+    /// How long `next` waits before `Err(TimedOut)`; `None` waits forever.
+    /// Set on the very handle that reads: on Windows a timeout set on a
+    /// `try_clone` of a socket doesn't apply to the original.
+    pub fn set_read_timeout(&self, timeout: Option<std::time::Duration>) {
+        // Best effort: macOS refuses socket options once the peer has closed.
+        let _ = self.reader.set_read_timeout(timeout);
+    }
+
     /// The oldest descriptor the server passed and nobody took yet.
     pub fn take_fd(&mut self) -> Option<Fd> {
         self.fds.pop_front()

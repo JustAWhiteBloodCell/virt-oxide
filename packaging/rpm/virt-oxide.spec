@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        0.1.0
+Version:        1
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -102,7 +102,8 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/applications/%{app_id}.desktop
 %{_metainfodir}/%{app_id}.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
+%{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
-* Sun Dec 20 2026 virt-oxide contributors - 0.1.0-1
+* Sun Dec 20 2026 virt-oxide contributors - 1-1
 - First package

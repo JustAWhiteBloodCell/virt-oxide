@@ -434,7 +434,6 @@ fn run_main(sockets: Sockets, options: Options, shared: &Arc<Shared>) -> Result<
     } = sockets;
     // Best effort: macOS refuses socket options once the peer has closed.
     let _ = main.set_read_timeout(Some(options.handshake));
-    let timer = main.try_clone()?;
     let mut ch = Channel::link(main, 0, ChannelType::Main, 0, 0)?;
     let init = loop {
         let (kind, body) = ch.next()?;
@@ -442,7 +441,7 @@ fn run_main(sockets: Sockets, options: Options, shared: &Arc<Shared>) -> Result<
             break MainInit::decode(&body).map_err(|e| Error::Protocol(e.to_string()))?;
         }
     };
-    let _ = timer.set_read_timeout(None);
+    ch.set_read_timeout(None);
     let session = init.session_id;
     let mut asked_client = init.supported_mouse_modes & MOUSE_MODE_CLIENT != 0;
     if asked_client {

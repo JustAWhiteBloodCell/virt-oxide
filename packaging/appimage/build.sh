@@ -8,7 +8,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 ID=io.github.justawhitebloodcell.VirtOxide
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+VERSION=$(sed -n 's/^version = "\([0-9]*\)\..*/\1/p' Cargo.toml | head -n1)
 OUT=target/appimage
 APPDIR=$OUT/AppDir
 TOOLS=$OUT/tools

@@ -12,8 +12,7 @@ computer and on remote hosts over SSH. It's for people who like VMware
 Workstation's library-and-tabs layout and want more of libvirt than
 virt-manager offers, without hand-editing XML.
 
-> **Status: early and moving fast.** It's usable day to day, but there are no
-> releases yet: you build it from source or as a Fedora RPM. Expect rough
+> **Status: early and moving fast.** It's usable day to day, but expect rough
 > edges, and please [report them](https://github.com/justawhitebloodcell/virt-oxide/issues).
 
 ## Contents
@@ -21,6 +20,7 @@ virt-manager offers, without hand-editing XML.
 - [Why virt-oxide](#why-virt-oxide)
 - [Features](#features)
 - [Install](#install)
+- [Build it yourself](#build-it-yourself)
 - [Getting started](#getting-started)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Known limitations](#known-limitations)
@@ -77,9 +77,33 @@ The [user guide](docs/guide.md) covers each of these in detail.
 
 ## Install
 
-There are no prebuilt packages yet. You need **Rust 1.100 or newer** (the
-version is pinned in `rust-toolchain.toml`, so [rustup](https://rustup.rs)
-picks it up) and libvirt on the machine that runs your VMs.
+Packages are on the
+[Releases page](https://github.com/justawhitebloodcell/virt-oxide/releases).
+If there's nothing there for you yet, [build it yourself](#build-it-yourself).
+The machine that runs your VMs needs libvirt; it can be this one or a remote
+host.
+
+| System | Download | To run it |
+| --- | --- | --- |
+| Fedora (x86_64) | `virt-oxide-*.x86_64.rpm` | `sudo dnf install ./virt-oxide-*.x86_64.rpm` |
+| Other Linux (x86_64, glibc 2.35 or newer) | `virt-oxide-*-x86_64.AppImage` | `chmod +x virt-oxide-*.AppImage`, then open it |
+| Windows (x86_64) | `virt-oxide-*-windows-x86_64.zip` | Unzip it and open `virt-oxide.exe` |
+| macOS (Apple silicon) | `virt-oxide-*-macos-arm64.zip` | `brew install libvirt`, unzip it and open `virt-oxide.app` |
+
+The Windows and macOS builds aren't signed, so the first time you open them:
+
+- **Windows** says it protected your PC. Click **More info**, then
+  **Run anyway**.
+- **macOS** refuses to open it. Go to **System Settings > Privacy &
+  Security** and click **Open Anyway**.
+
+To check a download on Linux, put `SHA256SUMS` from the same release beside it
+and run `sha256sum --check --ignore-missing SHA256SUMS`.
+
+## Build it yourself
+
+You need **Rust 1.100 or newer** (the version is pinned in
+`rust-toolchain.toml`, so [rustup](https://rustup.rs) picks it up).
 
 ### Fedora (RPM)
 
@@ -160,7 +184,7 @@ in the guide.
 
 ## Known limitations
 
-- No prebuilt releases yet; build from source or as an RPM.
+- The Windows and macOS builds aren't signed, and there is no Intel Mac build.
 - The SPICE client doesn't do TLS-only ports or USB redirection yet. Sound
   plays only from SPICE displays (not VNC), and only the guest's output, not
   its microphone.

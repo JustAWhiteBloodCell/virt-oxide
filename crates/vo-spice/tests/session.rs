@@ -230,6 +230,31 @@ fn a_silent_display_times_out() {
     }
 }
 
+/// The time limit is for the handshake only. On Windows it used to stay on
+/// (it was cleared on a clone of the socket) and ended an idle console.
+#[test]
+fn an_idle_guest_keeps_its_console_after_the_handshake() {
+    let handshake = Duration::from_millis(700);
+    let (tx, rx) = mpsc::channel();
+    let s = Session::start(
+        FakeSpice::new(64, 48).serve(),
+        Options {
+            handshake,
+            ..Options::default()
+        },
+        move |e| {
+            let _ = tx.send(e);
+        },
+    );
+    settled(&s, &rx);
+    let end = Instant::now() + 2 * handshake;
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        if let Ok(Event::Closed(why)) = rx.recv_timeout(left) {
+            panic!("the idle console closed: {why:?}");
+        }
+    }
+}
+
 #[test]
 fn a_guest_agent_is_started_and_told_the_screen_layout() {
     // With spice-vdagent in the guest, client-mode pointer positions go

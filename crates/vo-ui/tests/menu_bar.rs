@@ -109,7 +109,7 @@ fn edit_opens_the_palette_and_help_says_what_this_is(cx: &mut TestAppContext) {
     assert!(
         notice
             .as_deref()
-            .is_some_and(|n| n.starts_with("virt-oxide 0.1.0")),
+            .is_some_and(|n| n.starts_with("virt-oxide 1")),
         "{notice:?}"
     );
 }

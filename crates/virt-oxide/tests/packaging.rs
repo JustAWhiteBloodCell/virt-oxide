@@ -36,7 +36,7 @@ fn the_rpm_is_the_crate_version_and_ships_every_file() {
         .find_map(|l| l.strip_prefix("Version:"))
         .expect("a Version line")
         .trim();
-    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(version, env!("CARGO_PKG_VERSION_MAJOR"));
     let meta = packaging(&format!("{ID}.metainfo.xml"));
     assert!(
         meta.contains(&format!("<release version=\"{version}\"")),
@@ -47,6 +47,217 @@ fn the_rpm_is_the_crate_version_and_ships_every_file() {
         let installed = format!("packaging/%{{app_id}}.{f}");
         assert!(spec.contains(&installed), "spec installs {installed}");
     }
+}
+
+/// rpmbuild refuses files that are installed but not listed: the tray's
+/// symbolic icon once stopped the RPM building.
+#[test]
+fn every_file_the_rpm_installs_is_listed_in_it() {
+    let spec = packaging("rpm/virt-oxide.spec");
+    let section = |from: &str, to: &str| {
+        let s = spec.split_once(from).expect(from).1;
+        s.split_once(to).expect(to).0.to_owned()
+    };
+    let install = section("\n%install\n", "\n%check\n");
+    let files = section("\n%files\n", "\n%changelog\n");
+    let installed: Vec<&str> = install
+        .split_whitespace()
+        .filter_map(|w| w.strip_prefix("%{buildroot}"))
+        .collect();
+    assert!(installed.len() >= 5, "{installed:?}");
+    for f in installed {
+        assert!(files.lines().any(|l| l == f), "%files lacks {f}");
+    }
+}
+
+fn release_sh(args: &[&str]) -> std::process::Output {
+    std::process::Command::new("sh")
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packaging/release.sh"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn this_version_can_be_tagged_and_has_release_notes() {
+    let tag = format!("v{}", env!("CARGO_PKG_VERSION_MAJOR"));
+    let out = release_sh(&["check", &tag]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let notes = String::from_utf8(release_sh(&["notes", &tag]).stdout).unwrap();
+    assert!(!notes.trim().is_empty());
+    assert!(!notes.contains("\n## "), "only this version's notes");
+}
+
+#[test]
+fn a_tag_that_is_not_this_version_is_refused() {
+    for tag in ["v99.0.0", env!("CARGO_PKG_VERSION_MAJOR"), "v"] {
+        assert!(!release_sh(&["check", tag]).status.success(), "{tag}");
+    }
+}
+
+/// A made-up workspace at v1 with the real packaging files, cloned from a
+/// bare "GitHub".
+struct Checkout(PathBuf);
+
+impl Checkout {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("vo-release-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("ours");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("packaging/rpm")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace.package]\nversion = \"1.0.0\"  # v1\n\n[package]\nname = \"demo\"\n\
+             version.workspace = true\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join("src/lib.rs"), "").unwrap();
+        fs::write(dir.join("CHANGELOG.md"), "# Changelog\n\n## v1\n\nFirst.\n").unwrap();
+        fs::write(
+            dir.join("packaging/rpm/virt-oxide.spec"),
+            "Version:        1\n%changelog\n* Tue Dec 22 2026 us - 1-1\n- First\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join(format!("packaging/{ID}.metainfo.xml")),
+            "  <releases>\n    <release version=\"1\" date=\"2026-12-22\"/>\n  </releases>\n",
+        )
+        .unwrap();
+        for f in ["release.sh", "release-downloads.md"] {
+            fs::write(dir.join("packaging").join(f), packaging(f)).unwrap();
+        }
+        let c = Self(root);
+        c.run("ours", env!("CARGO"), &["generate-lockfile", "--offline"]);
+        c.git("ours", &["init", "-q", "-b", "main"]);
+        c.git("ours", &["add", "-A"]);
+        c.git("ours", &["commit", "-q", "-m", "Start"]);
+        c.git(".", &["clone", "-q", "--bare", "ours", "hub"]);
+        c.git("ours", &["remote", "add", "origin", "../hub"]);
+        c.git(".", &["clone", "-q", "hub", "theirs"]);
+        c
+    }
+
+    fn command(&self, at: &str, program: &str, args: &[&str]) -> std::process::Output {
+        std::process::Command::new(program)
+            .args(args)
+            .current_dir(self.0.join(at))
+            .env("CARGO", env!("CARGO"))
+            .envs([
+                ("GIT_AUTHOR_NAME", "t"),
+                ("GIT_AUTHOR_EMAIL", "t@example.com"),
+                ("GIT_COMMITTER_NAME", "t"),
+                ("GIT_COMMITTER_EMAIL", "t@example.com"),
+                ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ])
+            .output()
+            .unwrap()
+    }
+
+    fn run(&self, at: &str, program: &str, args: &[&str]) -> String {
+        let out = self.command(at, program, args);
+        assert!(
+            out.status.success(),
+            "{program} {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn git(&self, at: &str, args: &[&str]) -> String {
+        self.run(at, "git", args)
+    }
+
+    fn cut(&self, at: &str, what: &str) -> std::process::Output {
+        self.command(at, "sh", &["packaging/release.sh", "cut", what])
+    }
+
+    fn read(&self, file: &str) -> String {
+        fs::read_to_string(self.0.join(file)).unwrap()
+    }
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn cutting_a_version_bumps_tags_and_pushes_it() {
+    let c = Checkout::new("cut");
+    c.git(
+        "ours",
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Feature\n\nCo-Authored-By: A <a@example.com>",
+        ],
+    );
+    let what = "Folders can be renamed & 100% more \"easily\".";
+    let out = c.cut("ours", what);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The hub has main and the tag on the same commit, feature included.
+    let tag = c.git("hub", &["rev-parse", "v2"]);
+    assert_eq!(tag, c.git("hub", &["rev-parse", "main"]));
+    let log = c.git("hub", &["log", "--format=%B", "main"]);
+    assert!(
+        log.starts_with(&format!("v2: {what}\n\nCo-Authored-By: A")),
+        "{log}"
+    );
+    assert!(log.contains("\nFeature\n"), "{log}");
+    assert!(c.read("ours/Cargo.toml").contains("version = \"2.0.0\""));
+    assert!(c.read("ours/Cargo.lock").contains("version = \"2.0.0\""));
+    let spec = c.read("ours/packaging/rpm/virt-oxide.spec");
+    assert!(spec.contains("Version:        2\n"), "{spec}");
+    assert!(
+        spec.contains(" - 2-1\n- Folders can be renamed & 100%% more"),
+        "{spec}"
+    );
+    c.run("ours", "sh", &["packaging/release.sh", "check", "v2"]);
+    let notes = c.run("ours", "sh", &["packaging/release.sh", "notes", "v2"]);
+    assert!(notes.starts_with(&format!("- {what}\n")), "{notes}");
+    assert!(
+        !notes.contains("First."),
+        "only this version's notes: {notes}"
+    );
+    assert!(notes.contains("### Downloads"), "{notes}");
+    assert_eq!(c.git("ours", &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn losing_the_race_to_a_version_leaves_nothing_behind() {
+    let c = Checkout::new("race");
+    assert!(c.cut("theirs", "Theirs.").status.success());
+    c.git("ours", &["commit", "-q", "--allow-empty", "-m", "Ours"]);
+    let before = c.git("ours", &["rev-parse", "HEAD"]);
+    let out = c.cut("ours", "Ours.");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("git pull --rebase origin main"));
+    assert_eq!(c.git("ours", &["rev-parse", "HEAD"]), before);
+    assert_eq!(c.git("ours", &["status", "--porcelain"]), "");
+    // Doing as it says takes the number after theirs.
+    c.git("ours", &["pull", "-q", "--rebase", "origin", "main"]);
+    assert!(c.cut("ours", "Ours.").status.success());
+    assert_eq!(c.git("hub", &["tag"]), "v2\nv3\n");
+    // A push the server refuses is undone too.
+    let hook = c.0.join("hub/hooks/pre-receive");
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    c.run(".", "chmod", &["+x", "hub/hooks/pre-receive"]);
+    let before = c.git("ours", &["rev-parse", "HEAD"]);
+    assert!(!c.cut("ours", "Refused.").status.success());
+    assert_eq!(c.git("ours", &["rev-parse", "HEAD"]), before);
+    assert_eq!(c.git("ours", &["tag"]), "v2\nv3\n");
 }
 
 #[test]
@@ -61,6 +272,6 @@ fn version_prints_without_opening_a_window() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        format!("virt-oxide {}\n", env!("CARGO_PKG_VERSION"))
+        format!("virt-oxide {}\n", env!("CARGO_PKG_VERSION_MAJOR"))
     );
 }

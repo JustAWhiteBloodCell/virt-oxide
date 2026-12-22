@@ -163,7 +163,7 @@ fn probe_gl(args: &[String], at: usize) -> i32 {
     };
     println!(
         "virt-oxide {} GL probe on {uri}, {seconds} s",
-        env!("CARGO_PKG_VERSION")
+        env!("CARGO_PKG_VERSION_MAJOR")
     );
     println!("(use the VM in the meantime so it draws; nothing is changed)");
     match vo_core::gl_probe::run(&mut hv, vm, seconds, multi_plane) {
@@ -188,7 +188,7 @@ fn main() {
         .skip(1)
         .any(|a| a == "--version" || a == "-V")
     {
-        println!("virt-oxide {}", env!("CARGO_PKG_VERSION"));
+        println!("virt-oxide {}", env!("CARGO_PKG_VERSION_MAJOR"));
         return;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();

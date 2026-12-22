@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 use std::thread;
+use std::time::Duration;
 use vo_vnc::socket::Socket;
 
 use vo_vnc::{Client, Framebuffer, Rect, RectData, ServerMessage, VncError, keysym};
@@ -255,4 +256,28 @@ fn keysyms_for_gpui_key_names() {
     assert_eq!(for_key("delete", false), Some(0xffff));
     assert_eq!(for_key("-", true), Some(0x5f));
     assert_eq!(for_key("nonsense", false), None);
+}
+
+/// The time limit is for the handshake only. On Windows it used to stay on
+/// (it was cleared on a clone of the socket) and ended an idle console.
+#[test]
+fn an_idle_guest_keeps_its_console_after_the_handshake() {
+    let limit = Duration::from_millis(300);
+    let (mut server, client) = vo_vnc::socket::pair().unwrap();
+    let t = thread::spawn(move || {
+        serve_handshake(&mut server);
+        thread::sleep(limit * 3);
+        server.write_all(&[2]).unwrap(); // Bell
+        server
+    });
+    let mut c = Client::connect_within(client, limit).unwrap();
+    assert_eq!(c.read_message().unwrap(), ServerMessage::Bell);
+    drop(t.join().unwrap());
+}
+
+#[test]
+fn a_display_that_never_answers_times_out() {
+    let (_server, client) = vo_vnc::socket::pair().unwrap();
+    let end = Client::connect_within(client, Duration::from_millis(100));
+    assert!(matches!(end, Err(VncError::TimedOut)));
 }

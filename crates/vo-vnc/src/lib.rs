@@ -177,10 +177,95 @@ impl Transport for std::net::TcpStream {
     }
 }
 
+/// What the server said about its desktop.
+struct Server {
+    width: u16,
+    height: u16,
+    name: String,
+}
+
+fn shake_hands(r: &mut impl Read, w: &mut impl Write) -> Result<Server> {
+    let mut version = [0u8; 12];
+    r.read_exact(&mut version)?;
+    if !version.starts_with(b"RFB ") {
+        return Err(VncError::NotVnc(String::from_utf8_lossy(&version).into()));
+    }
+    w.write_all(b"RFB 003.008\n")?;
+
+    let n = read_u8(r)?;
+    if n == 0 {
+        return Err(VncError::Refused(read_string(r)?));
+    }
+    let mut types = vec![0u8; n as usize];
+    r.read_exact(&mut types)?;
+    if !types.contains(&1) {
+        return Err(if types.contains(&2) {
+            VncError::NeedsPassword
+        } else {
+            VncError::NoSupportedSecurity
+        });
+    }
+    w.write_all(&[1])?;
+    if read_u32(r)? != 0 {
+        return Err(VncError::Refused(
+            read_string(r).unwrap_or_else(|_| "security handshake failed".into()),
+        ));
+    }
+
+    w.write_all(&[1])?; // shared: don't kick other viewers
+    let width = read_u16(r)?;
+    let height = read_u16(r)?;
+    let mut _server_format = [0u8; 16];
+    r.read_exact(&mut _server_format)?;
+    let name = read_string(r)?;
+
+    // 32bpp, depth 24, little endian, true colour, BGRX in memory.
+    let mut spf = vec![0u8, 0, 0, 0, 32, 24, 0, 1];
+    spf.extend(255u16.to_be_bytes());
+    spf.extend(255u16.to_be_bytes());
+    spf.extend(255u16.to_be_bytes());
+    spf.extend([16, 8, 0, 0, 0, 0]);
+    w.write_all(&spf)?;
+    let encs = [ENC_COPYRECT, ENC_RAW, ENC_DESKTOP_SIZE, ENC_EXT_KEY];
+    let mut se = vec![2u8, 0];
+    se.extend((encs.len() as u16).to_be_bytes());
+    for e in encs {
+        se.extend(e.to_be_bytes());
+    }
+    w.write_all(&se)?;
+    w.flush()?;
+
+    Ok(Server {
+        width,
+        height,
+        name,
+    })
+}
+
 impl Client {
     pub fn connect(stream: impl Transport) -> Result<Self> {
         let (r, w) = stream.split()?;
         Self::connect_split(r, w)
+    }
+
+    /// Connects, giving the server `handshake` to answer each step. After
+    /// that a quiet guest may stay quiet for as long as it likes.
+    pub fn connect_within(
+        stream: crate::socket::Socket,
+        handshake: std::time::Duration,
+    ) -> Result<Self> {
+        #[cfg(not(unix))]
+        stream.set_nodelay(true)?;
+        let mut w = stream.try_clone()?;
+        let mut r = stream;
+        // Set and cleared on the very handle that reads: on Windows a
+        // timeout set on a clone doesn't apply to the original.
+        // Best effort: macOS refuses socket options (EINVAL) once the other
+        // end has closed, and then the reads end at once anyway.
+        let _ = r.set_read_timeout(Some(handshake));
+        let server = shake_hands(&mut r, &mut w)?;
+        let _ = r.set_read_timeout(None);
+        Ok(Self::new(Box::new(r), Box::new(w), server))
     }
 
     /// Handshakes over separate read and write halves, such as an
@@ -189,66 +274,21 @@ impl Client {
         mut r: Box<dyn Read + Send>,
         mut w: Box<dyn Write + Send>,
     ) -> Result<Self> {
-        let mut version = [0u8; 12];
-        r.read_exact(&mut version)?;
-        if !version.starts_with(b"RFB ") {
-            return Err(VncError::NotVnc(String::from_utf8_lossy(&version).into()));
-        }
-        w.write_all(b"RFB 003.008\n")?;
+        let server = shake_hands(&mut r, &mut w)?;
+        Ok(Self::new(r, w, server))
+    }
 
-        let n = read_u8(&mut r)?;
-        if n == 0 {
-            return Err(VncError::Refused(read_string(&mut r)?));
-        }
-        let mut types = vec![0u8; n as usize];
-        r.read_exact(&mut types)?;
-        if !types.contains(&1) {
-            return Err(if types.contains(&2) {
-                VncError::NeedsPassword
-            } else {
-                VncError::NoSupportedSecurity
-            });
-        }
-        w.write_all(&[1])?;
-        if read_u32(&mut r)? != 0 {
-            return Err(VncError::Refused(
-                read_string(&mut r).unwrap_or_else(|_| "security handshake failed".into()),
-            ));
-        }
-
-        w.write_all(&[1])?; // shared: don't kick other viewers
-        let width = read_u16(&mut r)?;
-        let height = read_u16(&mut r)?;
-        let mut _server_format = [0u8; 16];
-        r.read_exact(&mut _server_format)?;
-        let name = read_string(&mut r)?;
-
-        // 32bpp, depth 24, little endian, true colour, BGRX in memory.
-        let mut spf = vec![0u8, 0, 0, 0, 32, 24, 0, 1];
-        spf.extend(255u16.to_be_bytes());
-        spf.extend(255u16.to_be_bytes());
-        spf.extend(255u16.to_be_bytes());
-        spf.extend([16, 8, 0, 0, 0, 0]);
-        w.write_all(&spf)?;
-        let encs = [ENC_COPYRECT, ENC_RAW, ENC_DESKTOP_SIZE, ENC_EXT_KEY];
-        let mut se = vec![2u8, 0];
-        se.extend((encs.len() as u16).to_be_bytes());
-        for e in encs {
-            se.extend(e.to_be_bytes());
-        }
-        w.write_all(&se)?;
-        w.flush()?;
-
-        Ok(Self {
+    fn new(r: Box<dyn Read + Send>, w: Box<dyn Write + Send>, server: Server) -> Self {
+        Self {
             r,
             input: InputSender {
                 w: Arc::new(Mutex::new(w)),
                 ext_keys: Arc::new(AtomicBool::new(false)),
             },
-            width,
-            height,
-            name,
-        })
+            width: server.width,
+            height: server.height,
+            name: server.name,
+        }
     }
 
     pub fn width(&self) -> u16 {

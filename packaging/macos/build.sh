@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 version=$(cargo metadata --no-deps --format-version 1 |
-    sed -n 's/.*"name":"virt-oxide","version":"\([^"]*\)".*/\1/p')
+    sed -n 's/.*"name":"virt-oxide","version":"\([0-9]*\)\..*/\1/p')
 cargo build --release --locked -p virt-oxide
 
 out=target/macos
@@ -46,6 +46,11 @@ cat >"$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+# An ad-hoc signature over the whole bundle. Without it a downloaded copy is
+# called "damaged" instead of just coming from an unknown developer.
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
 
 (cd "$out" && ditto -c -k --keepParent virt-oxide.app "virt-oxide-${version}-macos-$(uname -m).zip")
 echo "built $app"

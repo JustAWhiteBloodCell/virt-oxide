@@ -7192,7 +7192,7 @@ dependencies = [
 
 [[package]]
 name = "virt-oxide"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "env_logger",
  "gpui",
@@ -7215,7 +7215,7 @@ dependencies = [
 
 [[package]]
 name = "vo-audio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cpal",
  "log",
@@ -7223,7 +7223,7 @@ dependencies = [
 
 [[package]]
 name = "vo-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "image",
@@ -7244,7 +7244,7 @@ dependencies = [
 
 [[package]]
 name = "vo-libvirt"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "thiserror 2.0.21",
  "virt",
@@ -7256,7 +7256,7 @@ dependencies = [
 
 [[package]]
 name = "vo-model"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "insta",
  "thiserror 2.0.21",
@@ -7265,7 +7265,7 @@ dependencies = [
 
 [[package]]
 name = "vo-snap"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "gpui",
@@ -7276,7 +7276,7 @@ dependencies = [
 
 [[package]]
 name = "vo-spice"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "libc",
@@ -7289,7 +7289,7 @@ dependencies = [
 
 [[package]]
 name = "vo-ui"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "futures",
  "gpui",
@@ -7312,7 +7312,7 @@ dependencies = [
 
 [[package]]
 name = "vo-vnc"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "thiserror 2.0.21",
 ]

@@ -134,6 +134,9 @@ each new one.
 | (CI) 3D setup tests failed on macOS (GNU `stat -c`, `sed -i`) | `vo-core/tests/host_3d.rs` on the `macos` job |
 | Shared memory wasn't turned on for shared folders; wanted it done intuitively | `a_virtiofs_folder_switches_private_memory_to_shared`, `shared_memory_is_needed_by_virtiofs_and_can_be_switched`, `numa_cells_that_share_memory_count_as_shared`, `a_virtiofs_folder_turns_on_shared_memory_and_says_so`, `a_vm_whose_virtiofs_folder_lacks_shared_memory_gets_it`, `shared_memory_is_ticked_on_the_memory_page`, `settings_memory_shared_for_folders` and `settings_folders_page` snapshots |
 | No scrollbars on long lists (ISO chooser especially) | `a_long_iso_list_has_a_scrollbar_to_drag`, `a_short_iso_list_has_no_scrollbar`, `volume_browser_scrollbar` and `wizard_network_adapter_dropdown` snapshots |
+| (CI) RPM stopped building when the tray's symbolic icon was added | `every_file_the_rpm_installs_is_listed_in_it` |
+| (CI) Windows tests hung for six hours; a handshake time limit stayed on there and ended idle consoles | `an_idle_guest_keeps_its_console_after_the_handshake` (vo-spice and vo-vnc), `a_display_without_opengl_says_no_scanout_arrived`, CI `windows` job |
+| Wanted releases on GitHub, with whole-number versions (v1, v2, v3) per feature | `this_version_can_be_tagged_and_has_release_notes`, `a_tag_that_is_not_this_version_is_refused`, `cutting_a_version_bumps_tags_and_pushes_it`, `losing_the_race_to_a_version_leaves_nothing_behind`, `.github/workflows/release.yml` |
 
 ## Checks
 
@@ -156,3 +159,17 @@ check the guide's lists still match.
 ## Git
 
 Push straight to `main`; no pull requests.
+
+Every meaningful feature change gets the next whole-number version (v1, v2,
+v3), tagged. After committing the feature with its tests passing, instead of
+a plain push:
+
+```
+git pull --rebase origin main
+packaging/release.sh cut "What people can do now, in a sentence."
+```
+
+It bumps, commits, tags and pushes `main` with the tag. Fixes, tests, docs and
+refactoring alone get no version: push those as usual. The tag makes a draft
+release; only Will publishes one. Details: "Versions and releases" in
+CONTRIBUTING.md.

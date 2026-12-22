@@ -743,7 +743,7 @@ impl MainWindow {
                 Command::About => {
                     self.notice = Some(format!(
                         "virt-oxide {} · a libvirt manager · GPL-3.0-or-later · {}",
-                        env!("CARGO_PKG_VERSION"),
+                        env!("CARGO_PKG_VERSION_MAJOR"),
                         PROJECT_URL
                     ));
                     cx.notify();

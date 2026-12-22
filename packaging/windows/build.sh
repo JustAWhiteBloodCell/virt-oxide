@@ -9,7 +9,7 @@ cd "$(dirname "$0")/../.."
 
 prefix=${MINGW_PREFIX:-/ucrt64}
 version=$(cargo metadata --no-deps --format-version 1 |
-    sed -n 's/.*"name":"virt-oxide","version":"\([^"]*\)".*/\1/p')
+    sed -n 's/.*"name":"virt-oxide","version":"\([0-9]*\)\..*/\1/p')
 cargo build --release --locked -p virt-oxide
 
 name=virt-oxide-${version}-windows-x86_64

@@ -7,7 +7,7 @@ helps for anything visual.
 
 ## Building
 
-See [Install](README.md#install) in the README for the system packages. Then:
+See [Build it yourself](README.md#build-it-yourself) in the README for the system packages. Then:
 
 ```sh
 cargo run -p virt-oxide -- --demo    # demo hosts, no libvirt needed
@@ -91,3 +91,36 @@ UI never waits on libvirt.
 `rpmbuild` itself needs no network (the same sources work on Copr;
 `build.sh --srpm` makes just the source RPM). CI builds the RPM on every push
 as the `fedora-rpm` artifact.
+
+## Versions and releases
+
+Versions are whole numbers: v1, v2, v3. Each meaningful feature change gets
+the next one. Fixes, tests, docs and refactoring on their own don't.
+
+Once the feature is committed and its tests pass, on top of the latest
+`main`:
+
+```sh
+git pull --rebase origin main
+packaging/release.sh cut "Shared folders can be renamed from their row."
+```
+
+That takes the next number, sets it everywhere it's written (`Cargo.toml`,
+`Cargo.lock`, the RPM spec, the metainfo and `CHANGELOG.md`, with your line as
+the entry), commits, tags, and pushes `main` and the tag together, along with
+your feature's commits. Write the line for users: what they can do now. If
+someone else pushed first, it undoes its own commit and tag and asks you to
+run the two commands again. Never move or reuse a tag that has been pushed.
+
+Cargo needs three numbers, so v7 is `7.0.0` there; everything people see says
+7.
+
+Each tag starts the `Release` workflow. It runs all of CI and, if that
+passes, makes a **draft** on the
+[Releases page](https://github.com/justawhitebloodcell/virt-oxide/releases)
+with the packages and their checksums. Drafts are private. To release one,
+read it, try a download, and press **Publish release**; not every version has
+to be published.
+
+If the workflow fails there is no draft for that version. Re-run a flaky job;
+for a real fault, fix it on `main` and cut the next version.
