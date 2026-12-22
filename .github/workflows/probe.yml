@@ -1,0 +1,65 @@
+name: Probe
+# Throwaway: what can hosted runners really do? Deleted once answered.
+on:
+  push:
+    branches: [claude/project-thread-1jd3z9]
+jobs:
+  ubuntu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - run: |
+          set +e
+          cat /etc/os-release | head -4; uname -r; nproc; free -g | head -2; df -h / | tail -1
+          ls -l /dev/kvm; cat /sys/module/kvm_*/parameters/nested
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q --no-install-recommends libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-system-modules-spice qemu-utils ovmf zfsutils-linux lvm2 >/dev/null 2>&1
+          apt-cache policy libvirt-daemon-driver-storage-zfs libvirt-daemon-driver-storage-disk | head
+          sudo apt-get install -y -q libvirt-daemon-driver-storage-zfs >/dev/null 2>&1
+          sudo systemctl start libvirtd; sudo systemctl restart libvirtd; sleep 2
+          sudo virsh version; sudo aa-status | head -8; cat /sys/module/apparmor/parameters/enabled
+          sudo virsh capabilities | grep -A3 secmodel
+          sudo virsh pool-capabilities | grep "pool type"
+          ls /usr/share/qemu/firmware
+          echo "== zfs"; sudo modprobe zfs; echo rc=$?; truncate -s 6G /tmp/z.img; sudo zpool create vozfs $(sudo losetup -f --show /tmp/z.img); echo rc=$?
+          sudo virsh pool-define-as vozfs zfs --source-name vozfs; sudo virsh pool-start vozfs; sudo virsh vol-create-as vozfs vm 64M; sudo virsh vol-dumpxml vm --pool vozfs
+          echo "== lvm"; truncate -s 6G /tmp/l.img; L=$(sudo losetup -f --show /tmp/l.img); sudo vgcreate volvm $L; sudo virsh pool-define-as volvm logical --source-name volvm --target /dev/volvm; sudo virsh pool-start volvm; sudo virsh vol-create-as volvm vm 64M; sudo virsh vol-dumpxml vm --pool volvm
+          for fw in plain nosb sb; do
+            case $fw in
+              plain) F="";;
+              nosb) F="<firmware><feature enabled='no' name='secure-boot'/><feature enabled='no' name='enrolled-keys'/></firmware>";;
+              sb) F="<firmware><feature enabled='yes' name='secure-boot'/><feature enabled='yes' name='enrolled-keys'/></firmware>";;
+            esac
+            echo "== uefi $fw"
+            echo "<domain type='kvm'><name>p$fw</name><memory unit='MiB'>256</memory><os firmware='efi'><type arch='x86_64' machine='q35'>hvm</type>$F</os><features><acpi/><smm state='on'/></features><devices><disk type='block' device='disk'><driver name='qemu' type='raw'/><source dev='/dev/zvol/vozfs/vm'/><target dev='vda' bus='virtio'/></disk><serial type='pty'/></devices></domain>" > /tmp/d.xml
+            sudo virsh define /tmp/d.xml; sudo virsh dumpxml p$fw | sed -n '/<os/,/<\/os>/p'; sudo virsh start p$fw; sudo virsh domstate p$fw; sudo virsh destroy p$fw
+          done
+          sudo dmesg | grep -i denied | tail -5
+          true
+  fedora:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - run: |
+          set +e
+          sudo chmod 666 /dev/kvm
+          sudo apt-get update -q >/dev/null; sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils >/dev/null 2>&1
+          for r in 44 43; do
+            B=https://download.fedoraproject.org/pub/fedora/linux/releases/$r/Cloud/x86_64/images/
+            I=$(curl -sL $B | grep -o "Fedora-Cloud-Base-Generic-$r[^\"<>]*x86_64.qcow2" | head -1); echo "$r: $I"
+            [ -n "$I" ] && break
+          done
+          curl -sSL -o f.qcow2 $B$I; ls -l f.qcow2; qemu-img resize f.qcow2 40G
+          ssh-keygen -q -t ed25519 -N '' -f key
+          printf '#cloud-config\nusers:\n  - name: ci\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    ssh_authorized_keys: ["%s"]\n' "$(cat key.pub)" > ud; cloud-localds seed.img ud
+          qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 10G -drive file=f.qcow2,if=virtio -drive file=seed.img,if=virtio,format=raw -nic user,model=virtio,hostfwd=tcp::2222-:22 -display none -daemonize; echo qemu=$?
+          S="ssh -i key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -p 2222 ci@127.0.0.1"
+          time (for i in $(seq 60); do $S true 2>/dev/null && break; sleep 3; done)
+          $S 'set +e; cat /etc/fedora-release; getenforce; ls -l /dev/kvm; time sudo dnf install -y -q libvirt-daemon-kvm libvirt-daemon-driver-storage qemu-kvm edk2-ovmf lvm2 libvirt-client >/dev/null 2>&1; sudo systemctl start virtqemud.socket virtstoraged.socket virtnetworkd.socket; sudo virsh -c qemu:///system version; sudo virsh -c qemu:///system capabilities | grep -A3 secmodel; sudo virsh -c qemu:///system pool-capabilities | grep "pool type"; ls /usr/share/qemu/firmware
+          echo "<domain type=\"kvm\"><name>p</name><memory unit=\"MiB\">256</memory><os firmware=\"efi\"><type arch=\"x86_64\" machine=\"q35\">hvm</type><firmware><feature enabled=\"no\" name=\"secure-boot\"/><feature enabled=\"no\" name=\"enrolled-keys\"/></firmware></os><features><acpi/></features><devices/></domain>" > d.xml
+          sudo virsh -c qemu:///system define d.xml; sudo virsh -c qemu:///system dumpxml p | sed -n "/<os/,/<.os>/p"; sudo virsh -c qemu:///system start p; ps -eZ | grep qemu-system; sudo ausearch -m avc -ts boot 2>/dev/null | tail -3'
+          true
