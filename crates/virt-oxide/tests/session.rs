@@ -97,6 +97,13 @@ impl Vms {
                 xml = xml.replace("<input type=\"tablet\" bus=\"usb\" />", "");
                 xml = xml.replace("<input type=\"tablet\" bus=\"usb\"/>", "");
                 assert!(!xml.contains("tablet"), "{xml}");
+                // Nor a SPICE agent channel: SPICE gives positions (client
+                // mouse mode) to an agent too.
+                if let Some(at) = xml.find("<channel type=\"spicevmc\">") {
+                    let end = at + xml[at..].find("</channel>").unwrap() + "</channel>".len();
+                    xml.replace_range(at..end, "");
+                }
+                assert!(!xml.contains("com.redhat.spice.0"), "{xml}");
             }
             hv.define_xml(&xml).expect("libvirt takes the VM");
             hv.start(name).expect("the VM starts");
@@ -228,6 +235,28 @@ impl Drop for App {
     }
 }
 
+/// What QEMU says drives `vm`'s pointer: its mice (`*` is the active one)
+/// and SPICE's mouse mode (client takes positions, server motion).
+fn qemu_pointer(uri: &str, vm: &str) -> String {
+    let hmp = |cmd: &str| {
+        std::process::Command::new("virsh")
+            .args(["-c", uri, "qemu-monitor-command", vm, "--hmp", cmd])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default()
+    };
+    let spice = hmp("info spice");
+    let mode = spice
+        .lines()
+        .find(|l| l.contains("mouse-mode"))
+        .unwrap_or("mouse-mode: ?")
+        .trim();
+    format!(
+        "QEMU for {vm}: {} | {mode}",
+        hmp("info mice").replace('\n', " ")
+    )
+}
+
 fn run(program: &str, args: &[&str]) -> String {
     let out = Command::new(program)
         .args(args)
@@ -302,7 +331,12 @@ fn x11(uri: &str) {
     // the guest's input go.
     {
         let (app, win) = x11_click_into(uri, TABLET);
-        assert!(app.log().contains("absolute pointer"), "{}", app.log());
+        assert!(
+            app.log().contains("absolute pointer"),
+            "{}\n{}",
+            qemu_pointer(uri, TABLET),
+            app.log()
+        );
         run("xdotool", &["mousemove", "2", "2"]);
         settle();
         let at = x11_pointer();
@@ -318,7 +352,12 @@ fn x11(uri: &str) {
     // A PS/2 mouse: the pointer is held in the console until Ctrl+Alt.
     {
         let (app, win) = x11_click_into(uri, MOUSE);
-        assert!(app.log().contains("relative pointer"), "{}", app.log());
+        assert!(
+            app.log().contains("relative pointer"),
+            "{}\n{}",
+            qemu_pointer(uri, MOUSE),
+            app.log()
+        );
         app.wait_for("host pointer locked", 5);
         run("xdotool", &["mousemove", "2", "2"]);
         settle();
@@ -527,7 +566,12 @@ fn wayland(uri: &str) {
     let mut pointer = Pointer::new();
     {
         let app = wayland_click_into(uri, TABLET, &mut pointer);
-        assert!(app.log().contains("absolute pointer"), "{}", app.log());
+        assert!(
+            app.log().contains("absolute pointer"),
+            "{}\n{}",
+            qemu_pointer(uri, TABLET),
+            app.log()
+        );
         pointer.move_to(OUTPUT.0 * 3 / 4, OUTPUT.1 / 3);
         settle();
         assert_eq!(
@@ -539,7 +583,12 @@ fn wayland(uri: &str) {
     }
     {
         let app = wayland_click_into(uri, MOUSE, &mut pointer);
-        assert!(app.log().contains("relative pointer"), "{}", app.log());
+        assert!(
+            app.log().contains("relative pointer"),
+            "{}\n{}",
+            qemu_pointer(uri, MOUSE),
+            app.log()
+        );
         app.wait_for(".lock_pointer(", 5);
         app.wait_for("host pointer locked", 5);
         keyboard.ctrl_alt();
