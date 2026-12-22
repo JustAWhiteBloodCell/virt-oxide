@@ -256,6 +256,38 @@ fn libvirt_accepts_a_disk_moved_to_the_cds_bus() {
         .unwrap_or_else(|e| panic!("libvirt refused the bus change: {e}"));
 }
 
+/// Will changed the processor count of a VM with a topology and libvirt
+/// refused the save ("CPU topology doesn't match maximum vcpu count").
+/// The count and topology now change together, and libvirt takes both.
+#[test]
+fn libvirt_accepts_a_new_processor_count_on_a_vm_with_a_topology() {
+    let mut hv = real_or_skip!();
+    let xml = "<domain type='qemu'><name>vo-real-topology</name><memory unit='MiB'>64</memory>\
+        <vcpu placement='static' current='2'>8</vcpu>\
+        <os><type arch='x86_64' machine='q35'>hvm</type></os>\
+        <cpu><topology sockets='1' dies='1' cores='4' threads='2'/></cpu></domain>";
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(xml).expect("the starting point is valid");
+    for n in [12, 5, 1] {
+        let mut d = Domain::parse(&c.0.domain_xml("vo-real-topology").unwrap()).unwrap();
+        d.set_vcpus(n);
+        c.define(&d.to_xml())
+            .unwrap_or_else(|e| panic!("libvirt refused {n} vCPUs: {e}"));
+    }
+    let mut d = Domain::parse(&c.0.domain_xml("vo-real-topology").unwrap()).unwrap();
+    d.set_topology(vo_model::Topology {
+        sockets: 2,
+        dies: 1,
+        clusters: 1,
+        cores: 2,
+        threads: 2,
+    });
+    c.define(&d.to_xml())
+        .unwrap_or_else(|e| panic!("libvirt refused a topology from Advanced: {e}"));
+    let back = Domain::parse(&c.0.domain_xml("vo-real-topology").unwrap()).unwrap();
+    assert_eq!(back.vcpus(), 8);
+}
+
 #[test]
 fn the_host_says_how_much_memory_it_has_and_typed_memory_is_taken() {
     let mut hv = real_or_skip!();

@@ -20,7 +20,7 @@ use vo_core::memory::{
 };
 use vo_core::summary::{device_rows, format_kib};
 use vo_model::{
-    Accel, DiskBus, DiskDevice, DiskKind, Domain, Firmware, Interface, NetSource, NewDisk,
+    Accel, DiskBus, DiskDevice, DiskKind, Domain, Firmware, Interface, NetSource, NewDisk, Topology,
 };
 
 use crate::theme::{Theme, UI_FONT, text_sm, text_xs};
@@ -144,6 +144,15 @@ pub struct SettingsDialog {
     /// Why what's typed in the memory field can't be used.
     memory_error: Option<MemoryError>,
     vcpus: u32,
+    /// `<cpu><topology>` as edited; always totals `vcpus` when set.
+    topology: Option<Topology>,
+    /// The topology last chosen (the VM's own, or one set under Advanced):
+    /// a new count is fitted from it, so going 8 → 9 → 8 comes back to it.
+    topology_base: Option<Topology>,
+    /// The Processors page's Advanced section is open.
+    cpu_advanced: bool,
+    /// Said when a new processor count changed the topology to fit it.
+    topology_note: Option<String>,
     selected: Firmware,
     /// 3D acceleration as edited; written into the definition at OK only
     /// if it changed, so an untouched VM keeps its XML as it is.
@@ -178,6 +187,10 @@ impl SettingsDialog {
             memory_push: None,
             memory_error: None,
             vcpus: domain.vcpus(),
+            topology: domain.topology(),
+            topology_base: domain.topology(),
+            cpu_advanced: false,
+            topology_note: None,
             selected: domain.firmware(),
             d3: domain.display3d(),
             spice_gl: domain.spice_gl(),
@@ -443,8 +456,58 @@ impl SettingsDialog {
         self.memory_kib
     }
 
+    /// The processor count. A topology is changed to fit it, and the page
+    /// says how.
     pub fn set_vcpus(&mut self, n: u32, cx: &mut Context<Self>) {
         self.vcpus = n.clamp(1, MAX_VCPUS);
+        if let Some(t) = self.topology_base {
+            let fitted = t.fit(self.vcpus);
+            self.topology_note = (fitted != t).then(|| {
+                format!(
+                    "Topology changed to {fitted} to make {} processors.",
+                    self.vcpus
+                )
+            });
+            self.topology = Some(fitted);
+        }
+        cx.notify();
+    }
+
+    /// The topology as edited: the VM's own, or one processor per vCPU
+    /// for a VM without one.
+    pub fn topology(&self) -> Topology {
+        self.topology
+            .unwrap_or_else(|| Topology::sockets_only(self.vcpus))
+    }
+
+    /// Sets the topology; the processor count becomes its total. One that
+    /// would go past the most vCPUs a VM can have is not taken.
+    pub fn set_topology(&mut self, t: Topology, cx: &mut Context<Self>) {
+        let t = Topology {
+            sockets: t.sockets.max(1),
+            dies: t.dies.max(1),
+            clusters: t.clusters.max(1),
+            cores: t.cores.max(1),
+            threads: t.threads.max(1),
+        };
+        if t.total() > MAX_VCPUS as u64 {
+            return;
+        }
+        self.vcpus = t.total() as u32;
+        self.topology = Some(t);
+        self.topology_base = Some(t);
+        self.topology_note = None;
+        cx.notify();
+    }
+
+    /// What the Processors page says about a topology refitted to a new
+    /// processor count.
+    pub fn topology_note(&self) -> Option<&str> {
+        self.topology_note.as_deref()
+    }
+
+    pub fn show_cpu_advanced(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.cpu_advanced = on;
         cx.notify();
     }
 
@@ -728,8 +791,11 @@ impl SettingsDialog {
         if self.memory_kib != self.domain.memory_kib() {
             d.set_memory_kib(self.memory_kib);
         }
-        if self.vcpus != self.domain.vcpus() {
-            d.set_vcpus(self.vcpus);
+        match self.topology {
+            // Sets the vCPU count to its total too.
+            Some(t) if self.topology != self.domain.topology() => d.set_topology(t),
+            _ if self.vcpus != self.domain.vcpus() => d.set_vcpus(self.vcpus),
+            _ => {}
         }
         let d3_changed = self.d3 != self.domain.display3d();
         if d3_changed {
@@ -825,6 +891,9 @@ impl SettingsDialog {
                     }
                     self.memory_kib = d.memory_kib();
                     self.vcpus = d.vcpus();
+                    self.topology = d.topology();
+                    self.topology_base = d.topology();
+                    self.topology_note = None;
                     self.d3 = d.display3d();
                     self.selected = d.firmware();
                     self.plan = Ok(FirmwarePlan::default());
@@ -2204,7 +2273,7 @@ impl SettingsDialog {
             .child(
                 div()
                     .text_color(self.theme.text_muted)
-                    .child("Virtual CPUs the guest sees. Pinning and topology come with the CPU page's advanced options."),
+                    .child("Virtual CPUs the guest sees."),
             )
             .child(self.stepper(
                 "cpu",
@@ -2216,7 +2285,112 @@ impl SettingsDialog {
                 (n.saturating_sub(1), n + 1),
                 cx,
             ))
-            .children(self.next_boot_note(self.vcpus != self.domain.vcpus()))
+            .children(self.topology_note.clone().map(|note| {
+                div()
+                    .debug_selector(|| "cpu-topology-note".into())
+                    .text_color(self.theme.text_muted)
+                    .child(note)
+            }))
+            .child(self.cpu_advanced_toggle(cx))
+            .when(self.cpu_advanced, |d| d.child(self.cpu_topology(cx)))
+            .children(self.next_boot_note(
+                self.vcpus != self.domain.vcpus() || self.topology != self.domain.topology(),
+            ))
+    }
+
+    fn cpu_advanced_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        div()
+            .id("cpu-advanced")
+            .debug_selector(|| "cpu-advanced".into())
+            .cursor_pointer()
+            .hover(|d| d.text_color(t.text))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_color(t.text_body)
+            .child(if self.cpu_advanced { "▾" } else { "▸" })
+            .child("Advanced")
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.show_cpu_advanced(!this.cpu_advanced, cx)
+            }))
+    }
+
+    /// Processors × cores per processor × threads per core, as VMware
+    /// splits its processor count (plus threads). The count above is
+    /// always their product, so libvirt never sees them disagree.
+    fn cpu_topology(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let topo = self.topology();
+        type Set = fn(&mut Topology, u32);
+        let rows: [(&'static str, &'static str, u32, Set); 3] = [
+            ("cpu-sockets", "Processors", topo.sockets, |t, v| {
+                t.sockets = v
+            }),
+            ("cpu-cores", "Cores per processor", topo.cores, |t, v| {
+                t.cores = v
+            }),
+            ("cpu-threads", "Threads per core", topo.threads, |t, v| {
+                t.threads = v
+            }),
+        ];
+        let step =
+            |id: String, glyph: &'static str, target: u32, set: Set, cx: &mut Context<Self>| {
+                let sel = id.clone();
+                button(&t, glyph)
+                    .id(SharedString::from(id))
+                    .active(|s| s.opacity(0.75))
+                    .debug_selector(move || sel.clone())
+                    .w(px(32.))
+                    .px(px(0.))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let mut topo = this.topology();
+                        set(&mut topo, target.max(1));
+                        this.set_topology(topo, cx);
+                    }))
+            };
+        let mut extra = Vec::new();
+        if topo.dies > 1 {
+            extra.push(format!("{} dies", topo.dies));
+        }
+        if topo.clusters > 1 {
+            extra.push(format!("{} clusters", topo.clusters));
+        }
+        div()
+            .debug_selector(|| "cpu-topology".into())
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .children(rows.map(|(slug, label, v, set)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().w(px(170.)).text_color(t.text_muted).child(label))
+                    .child(step(
+                        format!("{slug}-minus"),
+                        "−",
+                        v.saturating_sub(1),
+                        set,
+                        cx,
+                    ))
+                    .child(self.value_box(v.to_string()))
+                    .child(step(format!("{slug}-plus"), "+", v + 1, set, cx))
+            }))
+            .child(
+                div()
+                    .debug_selector(|| "cpu-topology-total".into())
+                    .text_color(t.text_muted)
+                    .child(if extra.is_empty() {
+                        format!("Total: {} processors.", self.vcpus)
+                    } else {
+                        format!(
+                            "Total: {} processors (the VM's definition also has {}).",
+                            self.vcpus,
+                            extra.join(" and ")
+                        )
+                    }),
+            )
     }
 
     fn host_gpus(&self) -> Vec<HostGpu> {
@@ -3908,7 +4082,7 @@ fn page_help(page: SettingsPage) -> (&'static str, &'static str) {
         ),
         SettingsPage::Processors => (
             "Processors",
-            "The number of virtual CPUs. More than the host has physical cores rarely helps and can slow everything down. Changes apply the next time the VM starts.",
+            "The number of virtual CPUs. More than the host has physical cores rarely helps and can slow everything down. Changes apply the next time the VM starts.\n\nUnder Advanced, split them into processors, cores per processor and threads per core, as a guest sees sockets, cores and hyperthreads. The number of processors is always their product. Changing the number keeps the layout as close as it can: threads per core stay, and the cores per processor make up the rest.",
         ),
         SettingsPage::Disk(_) => (
             "Disk",

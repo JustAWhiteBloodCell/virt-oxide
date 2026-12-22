@@ -8,6 +8,8 @@
 
 mod boot;
 pub use boot::BootDevice;
+mod cpu;
+pub use cpu::Topology;
 mod display;
 pub mod network;
 pub use display::{
@@ -377,17 +379,6 @@ impl Domain {
             el.attributes.insert("unit".into(), "KiB".into());
             set_text(el, &kib.to_string());
         }
-    }
-
-    /// Sets the number of virtual CPUs, keeping `placement` and `cpuset`.
-    pub fn set_vcpus(&mut self, n: u32) {
-        set_text(child_or_insert(&mut self.root, "vcpu"), &n.to_string());
-    }
-
-    pub fn vcpus(&self) -> u32 {
-        self.child_text(&["vcpu"])
-            .and_then(|t| t.trim().parse().ok())
-            .unwrap_or(1)
     }
 
     /// The machine type, such as `pc-q35-10.1`.
