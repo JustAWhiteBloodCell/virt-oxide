@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v2
+
+- The console shows 3D VMs through SPICE OpenGL, on by default for virgl and Venus VMs on this computer.
+
 ## v1
 
 The first version. It's early: usable day to day, but expect rough edges, and
