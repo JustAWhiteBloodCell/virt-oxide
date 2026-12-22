@@ -135,10 +135,14 @@ Fedora's defaults, have only SPICE.
 3. **Ctrl+Alt+Del** (or Ctrl+Alt+Insert).
 4. **Full screen** (Ctrl+Alt+Enter).
 5. **Pop out** into a window of its own.
-6. **The console**: point at it to type into the VM.
+6. **The console**: click in it to type into the VM.
 
-- Point at the console (or click in it, or press Ctrl+G) to send keyboard and
-  mouse to the VM. Ctrl+Alt gives them back.
+- Click in the console (or press Ctrl+G) to send keyboard and mouse to the VM.
+  Ctrl+Alt gives them back. With a tablet pointer (a USB tablet, or VNC)
+  the pointer is never held: it moves in and out freely, and moving it
+  out of the console gives the keyboard back too. The status bar says what the
+  VM has right now: the keyboard, or mouse and keyboard, and Super and Alt+Tab
+  while Edit > Send System Keys to the VM is on.
 - The toolbar's Summary/Console button switches views.
 - Ctrl+Alt+Insert sends Ctrl+Alt+Del to the guest. VM > Send Key has the
   other combinations, such as Ctrl+Alt+F1 to F12.

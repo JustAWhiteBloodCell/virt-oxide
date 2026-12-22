@@ -38,6 +38,9 @@ pub enum ConsoleViewEvent {
     /// The guest got or lost the keyboard; the status bar says how to
     /// switch.
     Grab(bool),
+    /// What the console holds of the host (the pointer, the desktop's
+    /// shortcuts) changed; the status bar says what is held.
+    Holds,
 }
 
 /// Key context while the guest has the keyboard. App shortcuts are bound
@@ -151,10 +154,20 @@ impl ConsoleView {
         self.console.clipboard_shared()
     }
 
+    /// Takes or gives back what the console holds of the host, and tells
+    /// the main window when that changed (its status bar says what is held).
+    fn sync_host_keys(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let before = (self.holds_pointer(), self.holds_system_keys());
+        self.hold_host(window, cx);
+        if (self.holds_pointer(), self.holds_system_keys()) != before {
+            cx.emit(ConsoleViewEvent::Holds);
+        }
+    }
+
     /// Holds the desktop's shortcuts while the guest has the keyboard, the
     /// preference is on and the window is in front; gives them back
     /// otherwise.
-    fn sync_host_keys(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn hold_host(&mut self, window: &Window, cx: &mut Context<Self>) {
         let active = window.is_window_active();
         let want = self.grabbed && self.system_keys.get() && active;
         if want != self.host_keys.is_some() {
@@ -266,6 +279,18 @@ impl ConsoleView {
 
     pub fn grabbed(&self) -> bool {
         self.grabbed
+    }
+
+    /// Whether the host pointer is held in the console right now (a
+    /// relative mouse while grabbed). A tablet's pointer never is.
+    pub fn holds_pointer(&self) -> bool {
+        self.captured.is_some()
+    }
+
+    /// Whether the desktop's own shortcuts (Super, Alt+Tab) go to the
+    /// guest right now, not only whether the preference allows it.
+    pub fn holds_system_keys(&self) -> bool {
+        self.host_keys.is_some()
     }
 
     /// The guest's screen size, once the console is connected.

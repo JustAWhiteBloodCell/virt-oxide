@@ -2804,7 +2804,7 @@ impl MainWindow {
                         this.notice = Some(format!("The console of {} closed: {r}", k.1));
                     }
                 }
-                ConsoleViewEvent::Grab(_) => {}
+                ConsoleViewEvent::Grab(_) | ConsoleViewEvent::Holds => {}
             }
             cx.notify();
         });
@@ -5088,19 +5088,35 @@ impl MainWindow {
             )
     }
 
-    /// How to move input between the app and the active console.
+    /// What the active console has of the host's input, and how to get it
+    /// back, as VMware's status bar says it. It says only what is really
+    /// held: a tablet's pointer moves freely, so then it speaks of the
+    /// keyboard alone, and Super and Alt+Tab only while they are the
+    /// guest's.
     pub fn console_hint(&self, cx: &gpui::App) -> Option<String> {
         let console = self.active_console()?;
+        let c = console.read(cx);
         let keys = crate::hotkeys::current(cx);
-        Some(if console.read(cx).grabbed() {
-            format!("Press {} to release input", keys.release.label())
-        } else {
-            match keys.label(vo_core::hotkeys::Hotkey::GrabInput) {
+        if !c.grabbed() {
+            return Some(match keys.label(vo_core::hotkeys::Hotkey::GrabInput) {
                 Some(grab) => {
                     format!("Click in the console or press {grab} to send input to the VM")
                 }
                 None => "Click in the console to send input to the VM".into(),
-            }
+            });
+        }
+        let release = keys.release.label();
+        let system = if c.holds_system_keys() {
+            ", Super and Alt+Tab included"
+        } else {
+            ""
+        };
+        Some(if c.holds_pointer() {
+            format!("Mouse and keyboard go to the VM{system}. Press {release} to take them back")
+        } else {
+            format!(
+                "Keyboard goes to the VM{system}. Move the pointer out or press {release} to take it back"
+            )
         })
     }
 
@@ -5141,6 +5157,8 @@ impl MainWindow {
             .children(self.console_hint(cx).map(|h| {
                 div()
                     .debug_selector(|| "status-console-hint".into())
+                    .min_w_0()
+                    .truncate()
                     .child(h)
             }))
             .children(self.notice.clone().map(|n| {

@@ -120,7 +120,10 @@ fn ctrl_g_grabs_then_every_key_goes_to_the_guest_until_ctrl_alt(cx: &mut TestApp
     assert!(console.read_with(cx, |c, _| c.grabbed()));
     assert_eq!(
         view.read_with(cx, |w, cx| w.console_hint(cx)),
-        Some("Press Ctrl+Alt to release input".into())
+        Some(
+            "Keyboard goes to the VM. Move the pointer out or press Ctrl+Alt to take it back"
+                .into()
+        )
     );
 
     cx.simulate_keystrokes("h shift-i enter");
@@ -192,7 +195,10 @@ fn the_release_keys_set_in_preferences_take_input_back(cx: &mut TestAppContext) 
     assert!(console.read_with(cx, |c, _| c.grabbed()));
     assert_eq!(
         view.read_with(cx, |w, cx| w.console_hint(cx)),
-        Some("Press Ctrl+Alt+Shift to release input".into())
+        Some(
+            "Keyboard goes to the VM. Move the pointer out or press Ctrl+Alt+Shift to take it back"
+                .into()
+        )
     );
     // Ctrl+Alt is the guest's now.
     cx.simulate_modifiers_change(Modifiers {
@@ -280,7 +286,10 @@ fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) 
     );
     assert_eq!(
         view.read_with(cx, |w, cx| w.console_hint(cx)),
-        Some("Press Ctrl+Alt to release input".into())
+        Some(
+            "Keyboard goes to the VM. Move the pointer out or press Ctrl+Alt to take it back"
+                .into()
+        )
     );
     // The pointer stays an arrow, not a crosshair (Will: "it shows a
     // crosshair when I'm clicking the VM despite abs positioning").
@@ -659,6 +668,11 @@ fn a_relative_mouse_is_captured_by_a_click_and_moves_by_what_the_hand_moves(
         captures.borrow().as_slice(),
         [(true, true, true)],
         "locked, relative, host pointer hidden (the guest draws its own)"
+    );
+    assert_eq!(
+        view.read_with(cx, |w, cx| w.console_hint(cx)),
+        Some("Mouse and keyboard go to the VM. Press Ctrl+Alt to take them back".into()),
+        "the pointer is held, so the hint says so"
     );
     cx.simulate_keystrokes("a b c");
     cx.run_until_parked();
@@ -1176,6 +1190,100 @@ fn the_desktops_shortcuts_go_to_the_guest_while_the_console_has_the_grab(cx: &mu
         held.get(),
         0,
         "the desktop's again once the window is behind"
+    );
+}
+
+#[gpui::test]
+fn the_status_bar_says_only_what_the_vm_really_has_of_a_tablet_console(cx: &mut TestAppContext) {
+    // Will: "the wording on 'Ctrl+alt to release input' is still a bit
+    // silly. it thinks its capturing but its clearly not captured?" With
+    // a tablet the pointer moves freely, so the hint speaks of the
+    // keyboard alone, says when Super and Alt+Tab go to the VM, and how
+    // to get them back.
+    let (view, cx) = window(fixtures::local_system(), cx);
+    let captures = watch_pointer_capture(cx);
+    let held = watch_host_keys(cx);
+    open_console(&view, cx);
+    let hint = |cx: &mut VisualTestContext| view.read_with(cx, |w, cx| w.console_hint(cx));
+    assert_eq!(
+        hint(cx).as_deref(),
+        Some("Click in the console or press Ctrl+G to send input to the VM")
+    );
+
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert!(captures.borrow().is_empty(), "the pointer is free");
+    assert_eq!(held.get(), 1);
+    let said = hint(cx).unwrap();
+    assert_eq!(
+        said,
+        "Keyboard goes to the VM, Super and Alt+Tab included. Move the pointer out or press \
+         Ctrl+Alt to take it back"
+    );
+    assert!(!said.contains("mouse") && !said.contains("input"), "{said}");
+    let shown = cx
+        .debug_bounds("status-console-hint")
+        .expect("the hint in the status bar");
+    assert!(shown.size.width > px(0.));
+
+    // Leaving Super and Alt+Tab with the desktop says so at once.
+    view.update(cx, |w, cx| w.toggle_system_keys(cx));
+    cx.run_until_parked();
+    assert_eq!(held.get(), 0);
+    assert_eq!(
+        hint(cx).as_deref(),
+        Some("Keyboard goes to the VM. Move the pointer out or press Ctrl+Alt to take it back")
+    );
+    view.update(cx, |w, cx| w.toggle_system_keys(cx));
+    cx.run_until_parked();
+    assert_eq!(held.get(), 1);
+    assert!(hint(cx).unwrap().contains("Super and Alt+Tab included"));
+
+    // Another window in front gets them back, and the hint stops claiming them.
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert_eq!(held.get(), 0);
+    assert_eq!(
+        hint(cx).as_deref(),
+        Some("Keyboard goes to the VM. Move the pointer out or press Ctrl+Alt to take it back")
+    );
+}
+
+#[gpui::test]
+fn a_held_mouse_is_named_in_the_status_bar_with_the_way_out(cx: &mut TestAppContext) {
+    // VMware: "To release input, press Ctrl+Alt." Only a relative mouse
+    // is held in the console, so only then does the hint name the mouse.
+    let h = fixtures::local_system()
+        .with_domain(fixtures::ARCH_GPU_XML, PowerState::Running)
+        .with_server_mouse_only();
+    let (view, cx) = window(h, cx);
+    let captures = watch_pointer_capture(cx);
+    let held = watch_host_keys(cx);
+    wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    wait_until(&view, cx, "console picture", |w, cx| {
+        w.active_console().is_some_and(|c| c.read(cx).has_picture())
+    });
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert_eq!(captures.borrow().len(), 1, "held");
+    assert_eq!(held.get(), 1);
+    assert_eq!(
+        view.read_with(cx, |w, cx| w.console_hint(cx)).as_deref(),
+        Some(
+            "Mouse and keyboard go to the VM, Super and Alt+Tab included. Press Ctrl+Alt to \
+             take them back"
+        )
+    );
+    cx.simulate_modifiers_change(Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    });
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert_eq!(
+        view.read_with(cx, |w, cx| w.console_hint(cx)).as_deref(),
+        Some("Click in the console or press Ctrl+G to send input to the VM")
     );
 }
 
