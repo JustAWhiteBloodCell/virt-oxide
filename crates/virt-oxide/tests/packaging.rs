@@ -290,6 +290,57 @@ fn every_version_without_a_tag_is_offered_for_tagging() {
     // A fix after v3 was cut goes into v3's release.
     c.git("ours", &["commit", "-q", "--allow-empty", "-m", "Fix"]);
     assert_eq!(untagged(), format!("v2 {two}v3 {}", head()));
+    // Tagging only v3 leaves v2 behind for good, so the button won't try to
+    // release it with v3's files.
+    c.git("ours", &["tag", "v3"]);
+    assert_eq!(untagged(), "");
+    assert!(c.cut("ours", "Four.").status.success());
+    assert_eq!(untagged(), format!("v4 {}", head()));
+}
+
+/// A tag the button pushes starts the Tag versions workflow again; only the
+/// newest version's run may go on to make a release.
+#[test]
+fn only_the_newest_tag_is_the_one_released() {
+    let c = Checkout::new("newest");
+    let newest = || c.run("ours", "sh", &["packaging/release.sh", "newest"]);
+    assert_eq!(newest(), "");
+    c.git("ours", &["tag", "v0.1"]);
+    assert_eq!(newest(), "", "v0.1 is not a version");
+    for n in [1, 2, 10, 9] {
+        c.git("ours", &["tag", &format!("v{n}")]);
+    }
+    assert_eq!(newest(), "v10\n", "by number, not by text");
+}
+
+/// GITHUB_TOKEN can't tag a commit whose workflow files differ from main's
+/// ("refusing to allow a GitHub App to create or update workflow ... without
+/// `workflows` permission"), and tags it pushes start no workflows.
+#[test]
+fn the_tag_versions_button_pushes_tags_with_the_release_token() {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+    let wf = fs::read_to_string(&p).unwrap();
+    let step = wf
+        .split_once("- name: Tag the versions that have no tag")
+        .expect("a tagging step")
+        .1;
+    let step = step.split("\n      - ").next().unwrap();
+    assert!(
+        step.contains("RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}"),
+        "{step}"
+    );
+    assert!(
+        step.contains("x-access-token:$RELEASE_TOKEN@github.com"),
+        "{step}"
+    );
+    assert_eq!(step.matches("git push").count(), 1, "one push: {step}");
+    assert!(step.contains("--atomic"), "{step}");
+    // checkout's GITHUB_TOKEN would be sent in place of the release token.
+    let draft = wf.split_once("\n  draft:").unwrap().1;
+    assert!(draft.contains("persist-credentials: false"), "{draft}");
+    // The run a pushed tag starts stops if it isn't the newest or is released.
+    assert!(wf.contains("packaging/release.sh newest"));
+    assert!(wf.contains("already has a release"));
 }
 
 #[test]

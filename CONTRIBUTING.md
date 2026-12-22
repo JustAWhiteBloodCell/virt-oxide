@@ -117,6 +117,26 @@ Cargo needs three numbers, so v7 is `7.0.0` there; everything people see says
 
 ### Tagging and releasing (maintainer)
 
+The button pushes tags with a token of yours kept in the `RELEASE_TOKEN`
+secret. GitHub won't let the workflow's own token (GITHUB_TOKEN) tag a commit
+whose workflow files differ from `main`'s, and a tag that token pushes starts
+no workflows. To set it up once:
+
+1. On GitHub, **Settings > Developer settings > Personal access tokens >
+   Fine-grained tokens > Generate new token**. Name it `virt-oxide releases`,
+   give it an expiry, and under **Repository access** pick **Only select
+   repositories** and `virt-oxide`.
+2. Under **Permissions**, set **Contents** and **Workflows** to **Read and
+   write** (Metadata read-only is added by itself). Nothing else.
+3. Copy the token. In the repository, **Settings > Secrets and variables >
+   Actions > New repository secret**, name it `RELEASE_TOKEN` and paste it.
+
+If it leaks, whoever has it can push to any branch or tag of this repository,
+including workflow files (and through those run code with the repository's
+secrets), and make or delete releases. It can't touch settings, secrets,
+other repositories or your account. Revoke it on the same page, and make a
+new one when it expires; the button says so if the secret is missing.
+
 1. Open [Tag versions](https://github.com/justawhitebloodcell/virt-oxide/actions/workflows/release.yml),
    press **Run workflow** and run it on `main`.
 2. It runs all of CI on `main` as it is then. If that passes, it tags every
@@ -129,7 +149,9 @@ Cargo needs three numbers, so v7 is `7.0.0` there; everything people see says
 If CI fails, nothing is tagged. Re-run a flaky job; for a real fault, fix it on
 `main` and press the button again. The newest version is tagged where `main`
 is, so it includes fixes made after it was cut. Never move or reuse a tag.
-Pushing a `v<number>` tag by hand makes its draft the same way.
+Pushing a `v<number>` tag by hand makes its draft the same way, if it is the
+newest version tagged. Push more than three tags at once and GitHub starts no
+workflow for any of them, so push the newest on its own.
 
 ### Copr (maintainer)
 

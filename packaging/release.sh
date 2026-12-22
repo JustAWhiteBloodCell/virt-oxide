@@ -6,6 +6,7 @@
 #       take the next version: bump, commit, push main. Will tags it later
 #       with the Tag versions button (.github/workflows/release.yml).
 #   packaging/release.sh untagged   # versions to tag, each with its commit
+#   packaging/release.sh newest     # the newest version that has a tag
 #   packaging/release.sh check v1   # the tag is this checkout's version
 #   packaging/release.sh notes v1   # the release notes
 set -eu
@@ -49,12 +50,21 @@ insert() {
     cat "$tmp/out" >"$3"
 }
 
-# "v<number> <commit>" for every version without a tag. The current version
-# is tagged where the checkout is, so a release has the fixes made since it
-# was cut; earlier ones where they were cut.
+# Only the newest tagged version gets a release: tags pushed for older ones
+# (the button tags every version that has none) are just tags.
+newest() {
+    n=$(git tag -l 'v[0-9]*' | grep -E '^v[0-9]+$' | sed 's/^v//' | sort -n | tail -n1)
+    [ -z "$n" ] || echo "v$n"
+}
+
+# "v<number> <commit>" for every version after the newest tag. The current
+# version is tagged where the checkout is, so a release has the fixes made
+# since it was cut; earlier ones where they were cut. Versions older than the
+# newest tag are left untagged for good.
 untagged() {
     now=$(current)
-    n=1
+    last=$(newest)
+    n=$((${last#v} + 1))
     while [ "$n" -le "$now" ]; do
         if ! git rev-parse -q --verify "refs/tags/v$n" >/dev/null; then
             if [ "$n" = "$now" ]; then
@@ -108,11 +118,12 @@ $trailers}"
     echo "Pushed v$n to main. Will tags it with the Tag versions button on GitHub."
 }
 
-usage="usage: $0 cut \"What people can do now.\" | untagged | check v<number> | notes v<number>"
-if [ "$*" = untagged ]; then
-    untagged
+usage="usage: $0 cut \"What people can do now.\" | untagged | newest | check v<number> | notes v<number>"
+case $* in untagged | newest)
+    "$1"
     exit
-fi
+    ;;
+esac
 [ $# = 2 ] && [ -n "$2" ] || fail "$usage"
 case $1 in
 cut) cut_version "$2" ;;

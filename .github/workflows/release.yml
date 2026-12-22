@@ -6,6 +6,13 @@ name: Tag versions
 # Nobody else sees a draft until it is published. Pushing a tag such as v7 by
 # hand does the same for that tag. See "Versions and releases" in
 # CONTRIBUTING.md.
+#
+# The tags are pushed with the RELEASE_TOKEN secret, not GITHUB_TOKEN:
+# GitHub refuses GITHUB_TOKEN a tag on a commit whose workflow files differ
+# from main's (it has no `workflows` permission), and a tag it pushes starts
+# no workflows. A tag the token pushes does start this workflow; that run
+# finds the button already made the release, or that the tag isn't the newest
+# version, and stops.
 
 on:
   workflow_dispatch:
@@ -23,18 +30,38 @@ jobs:
   check:
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write  # only to see draft releases, which need push access
     outputs:
       tag: ${{ steps.pick.outputs.tag }}
     steps:
       - uses: actions/checkout@v7  # v6.0.3+ is needed: this repo uses SHA-256 object IDs
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Pick the version, and check its files and release notes
         id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             tag=$GITHUB_REF_NAME
+            newest=$(packaging/release.sh newest)
+            if [ "$tag" != "$newest" ]; then
+              echo "::notice::$tag is older than $newest, so it gets a tag but no release."
+              exit 0
+            fi
+            if gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                --jq '.[].tag_name' | grep -qxF "$tag"; then
+              echo "::notice::$tag already has a release (the Tag versions button made it)."
+              exit 0
+            fi
           else
+            [ "$HAS_RELEASE_TOKEN" = true ] || {
+              echo "::error::The RELEASE_TOKEN secret is missing. See \"Tagging and releasing\" in CONTRIBUTING.md."
+              exit 1
+            }
             packaging/release.sh untagged | tee untagged
             [ -s untagged ] || { echo "::error::Every version is already tagged."; exit 1; }
             tag=$(tail -n1 untagged | cut -d' ' -f1)
@@ -44,10 +71,12 @@ jobs:
 
   ci:
     needs: check
+    if: needs.check.outputs.tag != ''
     uses: ./.github/workflows/ci.yml
 
   draft:
     needs: [check, ci]
+    if: needs.check.outputs.tag != ''
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -57,6 +86,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          # The tags are pushed with RELEASE_TOKEN; a GITHUB_TOKEN left in
+          # git's config would be sent instead.
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -73,13 +105,6 @@ jobs:
           done
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
-      - name: Tag the versions that have no tag
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          packaging/release.sh untagged | while read -r tag commit; do
-            git tag "$tag" "$commit"
-            git push origin "refs/tags/$tag"
-          done
       - name: Make the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -90,6 +115,23 @@ jobs:
             [ "$draft" = true ] || { echo "$TAG is already published"; exit 1; }
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --draft --verify-tag \
+            # The button tags after this, so the tag may not exist yet:
+            # the draft names the commit it will go on.
+            gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" \
               --title "virt-oxide $TAG" --notes-file notes.md
           fi
+      - name: Tag the versions that have no tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          packaging/release.sh untagged > untagged
+          [ -s untagged ] || exit 0
+          refs=
+          while read -r tag commit; do
+            git tag "$tag" "$commit"
+            refs="$refs refs/tags/$tag"
+          done < untagged
+          # One push, so the runs it starts all see every new tag.
+          git push --atomic \
+            "https://x-access-token:$RELEASE_TOKEN@github.com/$GITHUB_REPOSITORY.git" $refs
