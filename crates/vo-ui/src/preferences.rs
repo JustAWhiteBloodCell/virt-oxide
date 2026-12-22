@@ -315,7 +315,7 @@ impl Preferences {
                                 cx.notify();
                             })),
                     )
-                    .child(hint(&t, "Super, Alt+Tab and Print Screen go to the guest instead of your desktop. Also in the Edit menu.")),
+                    .child(hint(&t, "Super, Alt+Tab and Print Screen go to the guest instead of your desktop.")),
             )
     }
 
