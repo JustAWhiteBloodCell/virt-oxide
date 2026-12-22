@@ -16,6 +16,11 @@ jobs:
     timeout-minutes: 60  # a hung test would hold the runner for six hours
     steps:
       - uses: actions/checkout@v7  # v6.0.3+ is needed: this repo uses SHA-256 object IDs
+        with:
+          fetch-depth: 0  # the steering sign-off reads every pushed commit
+      - name: Every pushed commit is signed off by scripts/review (docs/steering)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !startsWith(github.event.before, '00000000')
+        run: scripts/review --verify "${{ github.event.before }}"
       - name: Free disk space
         # The runner ships ~30 GB of SDKs we don't use; GPUI test binaries are big.
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
