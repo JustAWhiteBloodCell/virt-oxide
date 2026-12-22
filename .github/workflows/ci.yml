@@ -96,6 +96,17 @@ jobs:
             rustup-init -y -q --profile minimal --default-toolchain none --no-modify-path
             packaging/rpm/build.sh
           '
+      - name: Make the source RPM the way Copr does
+        run: |
+          mkdir srpm
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/srpm:/out" fedora:latest sh -euc '
+            dnf install -y -q make
+            # Copr hands over a clone that root does not own.
+            cp -r /src /clone && rm -rf /clone/target /clone/srpm && chown -R 1000:1000 /clone
+            make -f /clone/.copr/Makefile srpm outdir=/out spec=packaging/rpm/virt-oxide.spec
+          '
+          ls -lh srpm
+          [ "$(find srpm -name 'virt-oxide-*.src.rpm' | wc -l)" = 1 ]
       - uses: actions/upload-artifact@v4
         with:
           name: fedora-rpm

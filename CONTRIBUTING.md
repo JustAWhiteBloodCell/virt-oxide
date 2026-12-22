@@ -89,7 +89,8 @@ UI never waits on libvirt.
 
 `packaging/rpm/build.sh` builds a Fedora RPM with every crate vendored, so
 `rpmbuild` itself needs no network (the same sources work on Copr;
-`build.sh --srpm` makes just the source RPM). CI builds the RPM on every push
+`build.sh --srpm` makes just the source RPM, which is what
+[Copr](#copr-maintainer) runs). CI builds the RPM on every push
 as the `fedora-rpm` artifact.
 
 ## Versions and releases
@@ -129,3 +130,40 @@ If CI fails, nothing is tagged. Re-run a flaky job; for a real fault, fix it on
 `main` and press the button again. The newest version is tagged where `main`
 is, so it includes fixes made after it was cut. Never move or reuse a tag.
 Pushing a `v<number>` tag by hand makes its draft the same way.
+
+### Copr (maintainer)
+
+[Copr](https://copr.fedorainfracloud.org) builds the RPM for Fedora whenever a
+version is tagged, and `dnf` updates everyone who enabled the project. It
+clones the repository, runs `.copr/Makefile` to make the source RPM (that step
+has network, for the crates), then builds it without. CI's `rpm` job runs the
+same Makefile.
+
+To set it up once:
+
+1. Press **Tag versions** first (above) if older versions have no tag yet.
+   Tags on commits from before `.copr/Makefile` existed fail to build on Copr;
+   that does no harm, but they needn't be sent there.
+2. On Copr, make a **New Project** called `virt-oxide`. Tick the newest Fedora
+   releases for `x86_64` (they need Rust 1.100, so Fedora 44 or later) and
+   **Follow Fedora branching**, which adds new releases as they come out.
+   Leave internet access during builds off.
+3. In the project, **Packages > New package**, source type **SCM**:
+   - Package name: `virt-oxide`
+   - Clone URL: `https://github.com/JustAWhiteBloodCell/virt-oxide.git`, with
+     those capitals: Copr compares it with what GitHub sends
+   - Committish and subdirectory: empty
+   - Spec file: `packaging/rpm/virt-oxide.spec`
+   - Build SRPM with: **make srpm**
+   - The auto-rebuild option: ticked
+4. Press **Rebuild** on the package to build `main` now.
+5. In the project's **Settings > Integrations**, copy the GitHub webhook URL
+   and add `virt-oxide/` to its end. Our tags are `v7`, not `virt-oxide-7`, so
+   Copr can't tell the package from the tag. The URL is a secret: anyone who
+   has it can start builds.
+6. On GitHub, **Settings > Webhooks > Add webhook**: paste the URL, content
+   type `application/json`, **Let me select individual events**, and tick only
+   **Branch or tag creation** (untick **Pushes**).
+
+After that, **Tag versions** is all it takes: the package goes to Copr as soon
+as the tag exists, before the GitHub release is published.

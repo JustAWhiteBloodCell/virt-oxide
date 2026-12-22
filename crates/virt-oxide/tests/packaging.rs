@@ -70,6 +70,23 @@ fn every_file_the_rpm_installs_is_listed_in_it() {
     }
 }
 
+/// Copr clones the repository and runs this file's `srpm` target; without
+/// it no update reaches people who installed with dnf.
+#[test]
+fn copr_can_make_the_source_rpm() {
+    let makefile = packaging("../.copr/Makefile");
+    assert!(makefile.contains("\nsrpm:\n"), "{makefile}");
+    assert!(makefile.contains("packaging/rpm/build.sh\" --srpm"));
+    assert!(
+        makefile.contains("\"$(outdir)\""),
+        "where Copr looks for it"
+    );
+    // Copr builds the source RPM without network.
+    let spec = packaging("rpm/virt-oxide.spec");
+    assert!(spec.contains("\ncargo build --release --frozen "));
+    assert!(spec.contains("directory = \"vendor\""));
+}
+
 fn release_sh(args: &[&str]) -> std::process::Output {
     std::process::Command::new("sh")
         .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packaging/release.sh"))
