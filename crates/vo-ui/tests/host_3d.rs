@@ -298,3 +298,47 @@ fn setting_up_venus_says_it_lowers_the_vms_security(cx: &mut TestAppContext) {
         Some(vo_core::gpu::SECCOMP_DOCS_URL)
     );
 }
+
+/// A Venus VM on a host whose QEMU wrapper is missing or out of date
+/// starts, but Venus can't (its render server is killed), and nothing says
+/// why. Powering it on opens Set Up 3D instead, saying so; a host with the
+/// current wrapper powers it on.
+#[gpui::test]
+fn powering_on_a_venus_vm_without_the_current_wrapper_opens_3d_setup(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    let mut venus = fixtures::arch_gpu();
+    venus.set_display3d(&vo_model::Display3d {
+        accel: vo_model::Accel::Venus,
+        render_node: None,
+    });
+    let xml = venus.to_xml();
+    let mut stale = fixtures::local_resources();
+    stale.qemu_3d.as_mut().unwrap().wrapper = false;
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Resources(stale), cx);
+        w.open_vm("arch-gpu", &xml, cx);
+        w.power(vo_ui::main_window::Power::On, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        !sent
+            .0
+            .borrow()
+            .contains(&HostCommand::Start("arch-gpu".into())),
+        "{:?}",
+        sent.0.borrow()
+    );
+    assert!(cx.debug_bounds("host3d").is_some());
+    assert!(cx.debug_bounds("host3d-reason").is_some(), "says why");
+
+    // With the current wrapper it powers on.
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Resources(fixtures::local_resources()), cx);
+        w.power(vo_ui::main_window::Power::On, cx);
+    });
+    assert!(
+        sent.0
+            .borrow()
+            .contains(&HostCommand::Start("arch-gpu".into()))
+    );
+}

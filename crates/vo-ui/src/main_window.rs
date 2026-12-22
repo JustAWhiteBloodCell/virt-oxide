@@ -3002,9 +3002,34 @@ impl MainWindow {
         if matches!(action, Power::Pause | Power::Resume) && !self.driver(host).can_pause() {
             return;
         }
+        if action == Power::On && self.venus_without_wrapper(host, &name) {
+            // It would start, but Venus's render server would be killed by
+            // QEMU's sandbox and nothing would say why.
+            let reason = format!(
+                "{name} uses Venus, and this host's QEMU wrapper for it is missing or out of date (it lets Venus VMs start the render server). Set up 3D to install the current one, then power it on."
+            );
+            self.open_host_3d(host, Some(reason), cx);
+            return;
+        }
         self.notice = None;
         self.send(host, action.command(&name));
         cx.notify();
+    }
+
+    /// `name` uses Venus and its host's QEMU is known to lack the current
+    /// wrapper (set up by Set Up 3D) that lets Venus VMs start the render
+    /// server.
+    fn venus_without_wrapper(&self, host: usize, name: &str) -> bool {
+        let venus = self.tabs.iter().any(|t| {
+            t.host == host
+                && t.name == name
+                && matches!(&t.config, TabConfig::Loaded(d) if d.display3d().accel == vo_model::Accel::Venus)
+        });
+        venus
+            && self.resources[host]
+                .as_ref()
+                .and_then(|r| r.qemu_3d.as_ref())
+                .is_some_and(|q| !q.wrapper)
     }
 
     pub fn tab_titles(&self) -> Vec<&str> {
