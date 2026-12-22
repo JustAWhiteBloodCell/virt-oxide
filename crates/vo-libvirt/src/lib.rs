@@ -56,6 +56,9 @@ pub struct SpiceSockets {
     pub playback: Option<Socket>,
     /// On this machine (libvirt's own sockets), rather than tunnelled.
     pub local: bool,
+    /// With SPICE OpenGL, the host render node the VM draws on: its GPU
+    /// buffers are read back through the same GPU.
+    pub render_node: Option<String>,
 }
 
 /// Whether a domain's XML gives it a sound card, so its SPICE display
@@ -1505,6 +1508,7 @@ impl Hypervisor for FakeHypervisor {
                 cursor: s.cursor.expect("the fake serves a cursor channel"),
                 playback: s.playback,
                 local: true,
+                render_node: None,
             }));
         }
         let (server, client) =

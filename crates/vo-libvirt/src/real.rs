@@ -631,6 +631,7 @@ impl Hypervisor for LibvirtHypervisor {
                     cursor: open()?,
                     playback: sound.then(open).transpose()?,
                     local: false,
+                    render_node: None,
                 })
             });
         }
@@ -663,6 +664,10 @@ impl Hypervisor for LibvirtHypervisor {
                 cursor: open()?,
                 playback: sound.then(open).transpose()?,
                 local: true,
+                render_node: vo_model::Domain::parse(&live)
+                    .ok()
+                    .filter(|d| d.spice_gl())
+                    .and_then(|d| d.display3d().render_node),
             })
         })
     }

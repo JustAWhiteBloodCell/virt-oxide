@@ -520,7 +520,15 @@ fn send_gl_scanout(s: &Socket, w: u32, h: u32) -> std::io::Result<()> {
         }
         OwnedFd::from_raw_fd(fd)
     };
-    std::fs::File::from(fd.try_clone()?).set_len(u64::from(w * h * 4))?;
+    // Blue = x, green = y, red = 0x80, top row first (XR24 is B, G, R, X
+    // in memory).
+    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            pixels.extend_from_slice(&[x as u8, y as u8, 0x80, 0]);
+        }
+    }
+    std::io::Write::write_all(&mut std::fs::File::from(fd.try_clone()?), &pixels)?;
     let mut body = Vec::new();
     // width, height, stride, DRM fourcc XR24, flags (Y0TOP).
     for v in [w, h, w * 4, 0x3432_5258, 1] {

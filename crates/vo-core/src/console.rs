@@ -192,6 +192,7 @@ impl Console {
             handshake,
             local: s.local,
             sound,
+            render_node: s.render_node,
         };
         let clipboard = Arc::new(AtomicBool::new(true));
         let shared = clipboard.clone();

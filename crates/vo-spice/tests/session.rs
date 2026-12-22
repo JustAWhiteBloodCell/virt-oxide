@@ -589,3 +589,39 @@ fn a_display_without_opengl_says_no_scanout_arrived() {
         "{report:?}"
     );
 }
+
+/// SPICE OpenGL hands over GPU buffers instead of pictures: the console
+/// copies each drawn part into its picture (so it isn't black), and
+/// answers every draw so the guest goes on drawing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_spice_opengl_display_is_shown_from_its_gpu_buffer() {
+    let mut fake = FakeSpice::new(64, 48);
+    fake.gl_scanout = true;
+    let log = fake.input_log();
+    let (s, rx) = start(fake);
+    let end = Instant::now() + WAIT;
+    // The fake's buffer: blue = x, green = y, red = 0x80 (XR24, top row
+    // first).
+    let want = |x: usize, y: usize| [x as u8, y as u8, 0x80, 255];
+    loop {
+        let _ = rx.recv_timeout(Duration::from_millis(20));
+        if let Some(f) = s.take_frame() {
+            let px = |x: usize, y: usize| {
+                let i = (y * f.width as usize + x) * 4;
+                [f.bgra[i], f.bgra[i + 1], f.bgra[i + 2], f.bgra[i + 3]]
+            };
+            if (f.width, f.height) == (64, 48) && px(0, 0) == want(0, 0) {
+                for (x, y) in [(1, 1), (2, 1), (63, 0), (5, 47), (63, 47)] {
+                    assert_eq!(px(x, y), want(x, y), "({x}, {y})");
+                }
+                break;
+            }
+        }
+        assert!(Instant::now() < end, "the GPU buffer was never shown");
+    }
+    while !log.lock().unwrap().contains(&Input::GlDrawDone) {
+        assert!(Instant::now() < end, "the draw was never answered");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

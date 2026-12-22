@@ -55,6 +55,12 @@ pub struct Display {
     glz: GlzDictionary,
     streams: HashMap<u32, Stream>,
     jpeg: Arc<dyn JpegDecoder>,
+    /// SPICE OpenGL's buffer, while the guest draws with it.
+    gl: Option<crate::gl::Scanout>,
+    /// Why the last GPU buffer couldn't be shown, said once.
+    gl_problem: Option<String>,
+    /// Reads GPU buffers back through the GPU that made them.
+    gpu: crate::gl::Gpu,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -73,6 +79,9 @@ impl Display {
             glz: GlzDictionary::new(),
             streams: HashMap::new(),
             jpeg: Arc::new(JpegDecoderRsDecoder::new()),
+            gl: None,
+            gl_problem: None,
+            gpu: crate::gl::Gpu::new(None),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .build()
@@ -106,6 +115,74 @@ impl Display {
 
     pub fn primary_mut(&mut self) -> Option<&mut Surface> {
         self.surfaces.get_mut(&self.primary?)
+    }
+
+    /// GPU buffers are read through `node` (`/dev/dri/renderD128`), the
+    /// render node the VM draws on; without one, the first GPU EGL lists.
+    pub fn with_render_node(mut self, node: Option<String>) -> Self {
+        self.gpu = crate::gl::Gpu::new(node);
+        self
+    }
+
+    /// GL_SCANOUT_UNIX: the guest now draws into the GPU buffer `fd`.
+    /// The primary surface takes its size; GL_DRAWs copy into it.
+    pub fn gl_scanout(&mut self, body: &[u8], fd: Option<crate::wire::Fd>) -> Change {
+        self.gl = None;
+        let Some(layout) = crate::gl::Layout::decode(body) else {
+            // No buffer (the guest stopped using OpenGL): 2D drawing goes on.
+            return Change::None;
+        };
+        let Some(fd) = fd else {
+            self.problem("SPICE sent no GPU buffer with its OpenGL scanout".into());
+            return Change::None;
+        };
+        log::info!(
+            "SPICE OpenGL scanout: {}x{}, stride {}, {}{}",
+            layout.width,
+            layout.height,
+            layout.stride,
+            crate::gl_probe::fourcc(layout.fourcc),
+            if layout.y0_top { ", top row first" } else { "" }
+        );
+        match crate::gl::Scanout::new(layout, fd, &mut self.gpu) {
+            Ok(s) => self.gl = Some(s),
+            Err(e) => {
+                self.problem(e);
+                return Change::None;
+            }
+        }
+        let size = (layout.width, layout.height);
+        if self.primary().map(|p| (p.width, p.height)) == Some(size) {
+            return Change::None;
+        }
+        let id = self.primary.unwrap_or(0);
+        self.surfaces.insert(id, Surface::new(size.0, size.1));
+        self.primary = Some(id);
+        Change::Resized(size.0, size.1)
+    }
+
+    /// GL_DRAW: copies the part the guest drew from the GPU buffer.
+    pub fn gl_draw(&mut self, body: &[u8]) -> Change {
+        let (Some(gl), Some(area)) = (&self.gl, crate::gl::decode_draw(body)) else {
+            return Change::None;
+        };
+        let Some(surface) = self.primary.and_then(|id| self.surfaces.get_mut(&id)) else {
+            return Change::None;
+        };
+        match gl.copy_into(surface, area, &mut self.gpu) {
+            Ok(()) => Change::Drawn,
+            Err(e) => {
+                self.problem(e);
+                Change::None
+            }
+        }
+    }
+
+    fn problem(&mut self, why: String) {
+        if self.gl_problem.as_ref() != Some(&why) {
+            log::warn!("SPICE OpenGL: {why}");
+            self.gl_problem = Some(why);
+        }
     }
 
     /// Applies one display-channel message.

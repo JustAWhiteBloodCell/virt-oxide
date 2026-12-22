@@ -7279,7 +7279,10 @@ name = "vo-spice"
 version = "1.0.0"
 dependencies = [
  "flate2",
+ "glow",
  "libc",
+ "libloading",
+ "log",
  "shakenfist-spice-compression",
  "shakenfist-spice-protocol",
  "thiserror 2.0.21",

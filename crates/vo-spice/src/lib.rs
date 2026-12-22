@@ -11,7 +11,10 @@
 mod agent;
 pub mod cursor;
 pub mod display;
+#[cfg(target_os = "linux")]
+mod egl;
 pub mod fake;
+pub mod gl;
 pub mod gl_probe;
 pub mod keymap;
 pub mod playback;
@@ -27,8 +30,8 @@ use std::time::Duration;
 use vo_vnc::socket::Socket;
 
 use shakenfist_spice_protocol::constants::{
-    ChannelType, MOUSE_MODE_CLIENT, capabilities, image_compression, inputs_client, main_client,
-    main_server,
+    ChannelType, MOUSE_MODE_CLIENT, capabilities, display_client, display_server,
+    image_compression, inputs_client, main_client, main_server,
 };
 use shakenfist_spice_protocol::messages::MainInit;
 use shakenfist_spice_protocol::messages::WireType;
@@ -169,6 +172,9 @@ pub struct Options {
     pub local: bool,
     /// Where the guest's sound goes; without one it isn't fetched.
     pub sound: Option<playback::SoundSink>,
+    /// The host render node a SPICE OpenGL VM draws on, so its GPU
+    /// buffers are read through the GPU that made them.
+    pub render_node: Option<String>,
 }
 
 impl std::fmt::Debug for Options {
@@ -177,6 +183,7 @@ impl std::fmt::Debug for Options {
             .field("handshake", &self.handshake)
             .field("local", &self.local)
             .field("sound", &self.sound.is_some())
+            .field("render_node", &self.render_node)
             .finish()
     }
 }
@@ -187,6 +194,7 @@ impl Default for Options {
             handshake: Duration::from_secs(10),
             local: true,
             sound: None,
+            render_node: None,
         }
     }
 }
@@ -207,7 +215,7 @@ impl Session {
         all.extend(sockets.playback.as_ref());
         let clones = all.iter().filter_map(|s| s.try_clone().ok()).collect();
         let shared = Arc::new(Shared {
-            display: Mutex::new(Display::new()),
+            display: Mutex::new(Display::new().with_render_node(options.render_node.clone())),
             cursor: Mutex::new(Cursor::default()),
             drawn_cursor: Mutex::new(None),
             dirty: AtomicBool::new(false),
@@ -582,15 +590,38 @@ fn run_display(
         | capabilities::DISPLAY_LZ4_COMPRESSION
         | capabilities::DISPLAY_MULTI_CODEC
         | capabilities::DISPLAY_CODEC_MJPEG;
+    // SPICE OpenGL's GPU buffers come as file descriptors, which only a
+    // local Linux socket carries.
+    #[cfg(target_os = "linux")]
+    let caps = caps | gl_probe::CAP_GL_SCANOUT;
     let mut ch = Channel::link(stream, session, ChannelType::Display, 0, caps)?;
     Display::greet(&ch, compression)?;
     loop {
         let (kind, body) = ch.next()?;
-        let change = shared
-            .display
-            .lock()
-            .expect("display")
-            .handle(kind, &body)?;
+        let change = match kind {
+            display_server::GL_SCANOUT_UNIX => {
+                let fd = ch.take_fd();
+                // Older buffers' descriptors aren't needed any more.
+                while ch.take_fd().is_some() {}
+                shared
+                    .display
+                    .lock()
+                    .expect("display")
+                    .gl_scanout(&body, fd)
+            }
+            display_server::GL_DRAW => {
+                let change = shared.display.lock().expect("display").gl_draw(&body);
+                // Answered even when nothing could be shown, or the guest
+                // waits for it and stops drawing.
+                ch.send(display_client::GL_DRAW_DONE, &[])?;
+                change
+            }
+            _ => shared
+                .display
+                .lock()
+                .expect("display")
+                .handle(kind, &body)?,
+        };
         match change {
             Change::None => {}
             Change::Resized(width, height) => {

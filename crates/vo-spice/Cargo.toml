@@ -14,6 +14,13 @@ shakenfist-spice-protocol = "0.4"
 shakenfist-spice-compression = { version = "0.4", default-features = false, features = ["quic", "glz", "lz", "lz4", "jpeg"] }
 tokio = { version = "1", features = ["rt", "time"] }
 flate2 = "1"
+log = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# SPICE OpenGL buffers are read back through EGL, loaded at run time so
+# hosts without it still start.
+libloading = "0.8"
+glow = "0.18"

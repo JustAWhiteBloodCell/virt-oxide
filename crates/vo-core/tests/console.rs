@@ -270,6 +270,7 @@ fn a_spice_console_shares_the_clipboard_both_ways() {
         cursor: s.cursor.expect("cursor channel"),
         playback: s.playback,
         local: true,
+        render_node: None,
     };
     let (tx, rx) = mpsc::channel();
     let console = Console::start_spice(sockets, WAIT, move |ev| {
@@ -327,6 +328,7 @@ fn with_clipboard_sharing_off_nothing_crosses_either_way() {
         cursor: s.cursor.expect("cursor channel"),
         playback: s.playback,
         local: true,
+        render_node: None,
     };
     let (tx, rx) = mpsc::channel();
     let console = Console::start_spice(sockets, WAIT, move |ev| {
