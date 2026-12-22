@@ -68,7 +68,8 @@ virt-manager offers, without hand-editing XML.
   networks, with DHCP reservations.
 - **Virtual Storage Manager** to create, expand, convert, compact and delete
   disk images.
-- **Clone, rename and delete** VMs; start VMs with the host.
+- **Clone, rename and delete** VMs, or **save one to a folder** and open it
+  again later or on another computer; start VMs with the host.
 - **Live usage graphs** and screenshots on each VM's Summary page.
 - **Command palette** (Ctrl+K) to jump to any VM or command; dark and light
   themes.

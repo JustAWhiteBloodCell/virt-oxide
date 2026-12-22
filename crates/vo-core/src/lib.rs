@@ -20,6 +20,7 @@ pub mod ovf;
 pub mod palette;
 pub mod path_access;
 pub mod prefs;
+pub mod saved_vm;
 pub mod snapshots;
 pub mod storage;
 pub mod summary;

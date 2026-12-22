@@ -65,6 +65,17 @@ pub enum HostCommand {
         name: String,
         dest: String,
     },
+    /// Save a powered-off VM, disks and all, into a new folder in
+    /// `parent`, on this computer. Reported with [`HostEvent::Copying`],
+    /// then [`HostEvent::Saved`].
+    SaveToFolder {
+        name: String,
+        parent: String,
+    },
+    /// Open the VM saved at this path (its `.xml`) on this computer's
+    /// host, copying its disks into the host's storage. Reported with
+    /// [`HostEvent::Copying`], then [`HostEvent::Opened`].
+    OpenSaved(String),
     /// Plug a host USB device into the VM or unplug it, live if it runs;
     /// answered by [`HostEvent::Xml`] with the new definition.
     SetUsb {
@@ -250,6 +261,7 @@ impl HostCommand {
             | Self::FetchStorage
             | Self::Probe3d
             | Self::Setup3d(_)
+            | Self::OpenSaved(_)
             | Self::Storage(_) => None,
             Self::Screenshot(n)
             | Self::OpenConsole(n)
@@ -275,6 +287,7 @@ impl HostCommand {
             | Self::FinishInstall(n)
             | Self::Clone { name: n, .. }
             | Self::Export { name: n, .. }
+            | Self::SaveToFolder { name: n, .. }
             | Self::SetUsb { name: n, .. } => Some(n.clone()),
         }
     }
@@ -289,6 +302,11 @@ impl HostCommand {
                 Some("this host".into())
             }
             Self::Storage(op) => Some(op.name().to_owned()),
+            Self::OpenSaved(path) => Some(
+                std::path::Path::new(path)
+                    .file_stem()
+                    .map_or_else(|| path.clone(), |s| s.to_string_lossy().into_owned()),
+            ),
             _ => self.domain(),
         }
     }
@@ -317,6 +335,8 @@ impl HostCommand {
             Self::FinishInstall(_) => "eject the installer of",
             Self::Clone { .. } => "clone",
             Self::Export { .. } => "export",
+            Self::SaveToFolder { .. } => "save",
+            Self::OpenSaved(_) => "open the saved VM",
             Self::SetUsb { on: true, .. } => "plug a USB device into",
             Self::SetUsb { on: false, .. } => "unplug a USB device from",
             Self::Define { .. } => "save the settings of",
@@ -410,6 +430,23 @@ pub enum HostEvent {
     Exported {
         name: String,
         path: String,
+    },
+    /// A VM is being saved to a folder or opened from one: what's being
+    /// copied now.
+    Copying {
+        status: String,
+    },
+    /// The VM was saved in `folder`. `fresh_uefi`: its UEFI variables
+    /// couldn't be read, so the saved VM starts with new ones.
+    Saved {
+        name: String,
+        folder: String,
+        fresh_uefi: bool,
+    },
+    /// A saved VM was opened, as `name`.
+    Opened {
+        name: String,
+        xml: String,
     },
     /// The VM's saved definitions, newest first (empty when history is
     /// off or has nothing yet), and its definition now.
@@ -689,6 +726,38 @@ where
                     emit(HostEvent::Exported {
                         name: name.clone(),
                         path: dest.clone(),
+                    })
+                })
+            }
+            HostCommand::SaveToFolder { name, parent } => {
+                let local = is_local(hv.uri());
+                let emit = &self.emit;
+                crate::saved_vm::save(
+                    hv.as_mut(),
+                    local,
+                    name,
+                    std::path::Path::new(parent),
+                    &crate::ovf::QemuImg,
+                    &|status| emit(HostEvent::Copying { status }),
+                )
+                .map(|s| {
+                    emit(HostEvent::Saved {
+                        name: name.clone(),
+                        folder: s.folder.to_string_lossy().into_owned(),
+                        fresh_uefi: s.fresh_uefi,
+                    })
+                })
+            }
+            HostCommand::OpenSaved(path) => {
+                let emit = &self.emit;
+                crate::saved_vm::open(hv.as_mut(), std::path::Path::new(path), &|status| {
+                    emit(HostEvent::Copying { status })
+                })
+                .map(|o| {
+                    keep(self.history.as_ref(), Some(o.xml.clone()), "Opened");
+                    emit(HostEvent::Opened {
+                        name: o.name,
+                        xml: o.xml,
                     })
                 })
             }

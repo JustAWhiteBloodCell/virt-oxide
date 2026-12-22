@@ -14,6 +14,8 @@ pub use display::{
     Accel, Display3d, Extra, FolderDriver, MAX_VIRTIOFS_TAG, QEMU_WRAPPER_DIR, SANDBOX_SPAWN_ENV,
     SharedFolder, folder_tag,
 };
+mod saved;
+pub use saved::HardDisk;
 mod serial;
 pub use serial::SerialPort;
 mod power;

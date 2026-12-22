@@ -53,6 +53,9 @@ pub enum Command {
     Clone,
     /// Saves the open (powered-off) VM as an OVF package (.ova or .ovf).
     ExportOvf,
+    /// Saves the open (powered-off) VM, disks and all, to a folder that
+    /// File > Open brings back.
+    SaveToFolder,
     /// Starts the open VM with its host, or stops doing so.
     ToggleAutostart,
     SendCtrlAltDel,
@@ -155,7 +158,7 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
     if let (Some((_, name)), Some(state)) = (active, state) {
         use PowerState::*;
         let on = matches!(state, Running | Paused);
-        let vm_commands: [(&str, Option<&'static str>, Command, bool); 12] = [
+        let vm_commands: [(&str, Option<&'static str>, Command, bool); 13] = [
             (
                 "Power on",
                 Some("Ctrl+B"),
@@ -192,6 +195,12 @@ pub fn items(hosts: &[HostNode], active: Option<(usize, &str)>) -> Vec<PaletteIt
             ),
             ("Configuration history of", None, Command::XmlHistory, true),
             ("Pop out", None, Command::PopOut, true),
+            (
+                "Save to a folder:",
+                None,
+                Command::SaveToFolder,
+                state == ShutOff,
+            ),
             ("Export to OVF:", None, Command::ExportOvf, state == ShutOff),
         ];
         out.extend(

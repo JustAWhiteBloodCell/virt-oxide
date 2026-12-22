@@ -1609,3 +1609,62 @@ fn an_export_reports_each_step_as_it_goes() {
     assert!(error.contains("arch-gpu.qcow2"), "{error}");
     assert!(!dest.exists());
 }
+
+#[test]
+fn a_vm_is_saved_to_a_folder_and_opened_again() {
+    let dir = std::env::temp_dir().join(format!("vo-worker-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // The images aren't on this computer, so they come through libvirt.
+    let xml = ARCH_BIOS.replace("/var/lib/libvirt/images", "/vo-none/images");
+    let h = FakeHypervisor::new("qemu:///system")
+        .with_pool("default", "/vo-none/images", 100 << 30)
+        .with_volume("default", "arch-gpu.qcow2", "qcow2", 1 << 30, 1 << 20)
+        .with_domain(&xml, PowerState::ShutOff);
+    let (w, rx) = spawn(h);
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::SaveToFolder {
+        name: "arch-gpu".into(),
+        parent: dir.to_string_lossy().into_owned(),
+    });
+    assert_eq!(
+        next(&rx),
+        HostEvent::Copying {
+            status: "Saving arch-gpu: disk 1 of 1…".into()
+        }
+    );
+    let folder = dir.join("arch-gpu");
+    let HostEvent::Saved {
+        name, folder: f, ..
+    } = next(&rx)
+    else {
+        panic!("expected Saved")
+    };
+    assert_eq!(
+        (name.as_str(), f.as_str()),
+        ("arch-gpu", folder.to_str().unwrap())
+    );
+    w.send(HostCommand::OpenSaved(
+        folder.join("arch-gpu.xml").to_string_lossy().into_owned(),
+    ));
+    assert_eq!(
+        next(&rx),
+        HostEvent::Copying {
+            status: "Opening arch-gpu-2: disk 1 of 1…".into()
+        }
+    );
+    let HostEvent::Opened { name, .. } = next(&rx) else {
+        panic!("expected Opened")
+    };
+    assert_eq!(name, "arch-gpu-2");
+    let HostEvent::Domains(vms) = next(&rx) else {
+        panic!("the library hears of it")
+    };
+    assert!(vms.iter().any(|v| v.name == "arch-gpu-2"));
+    std::fs::remove_dir_all(&dir).ok();
+    w.send(HostCommand::OpenSaved("/gone/web.xml".into()));
+    let HostEvent::Failed { name, action, .. } = next(&rx) else {
+        panic!("expected a failure")
+    };
+    assert_eq!((name.as_str(), action), ("web", "open the saved VM"));
+}

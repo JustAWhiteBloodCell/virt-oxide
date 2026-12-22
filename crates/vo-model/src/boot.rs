@@ -181,7 +181,7 @@ impl Domain {
 }
 
 /// virt-oxide's own metadata namespace.
-const VO_NS: &str = "https://github.com/justawhitebloodcell/virt-oxide";
+pub(crate) const VO_NS: &str = "https://github.com/justawhitebloodcell/virt-oxide";
 
 fn is_install_mark(e: &Element) -> bool {
     e.name == "install" && e.namespace.as_deref() == Some(VO_NS)

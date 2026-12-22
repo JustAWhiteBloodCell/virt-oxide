@@ -117,7 +117,7 @@ menu (or right-clicking a VM in the library) also restarts and resets.
 3. **Type Text…** types text into the guest as key presses.
 4. **Serial Console** (greyed out when the VM has no serial port).
 5. **Settings…**, then Snapshot Manager and Configuration History. Rename,
-   Clone and Delete need the VM powered off.
+   Clone, Save to Folder and Delete need the VM powered off.
 
 ## The console
 
@@ -384,6 +384,36 @@ The VM menu (or right-clicking a VM in the library) renames, deletes and
 clones VMs. A clone copies each hard disk image in its storage pool, shares
 CD/DVD images, and gets its own UUID, MAC addresses and UEFI variables. If a
 copy fails, it is cleaned up.
+
+## Saving a VM to a folder
+
+VM > Save to Folder… copies the open powered-off VM to a folder you pick, such
+as a backup drive. It makes a folder named after the VM there (a new one each
+time, so an earlier save is never overwritten) holding its settings (`.xml`),
+its hard disks in their own formats, and its UEFI variables. The VM itself
+stays where it is.
+
+To bring it back, on this computer or another one, use File > Open… and pick
+the `.xml` in that folder. virt-oxide copies the disks into this computer's
+storage pool and leaves the folder alone. The VM keeps its UUID and MAC
+addresses, unless the VM it was saved from is still there: then it opens as a
+copy, with its own.
+
+Not saved: snapshots (you get the VM as it is now), CD/DVD images, and a
+virtual TPM's contents, so a Windows VM with BitLocker asks for its recovery
+key. If the UEFI variables can't be read, virt-oxide says so and the saved VM
+starts with new ones.
+
+A VM on a remote host is downloaded to this computer. Merging a disk's
+snapshot layers takes `qemu-img` and a disk virt-oxide can read itself; if it
+can't, delete the VM's snapshots first.
+
+Which one to use:
+
+- **Clone** makes a second VM on the same host.
+- **Save to Folder** keeps everything, for virt-oxide to open later.
+- **Export to OVF** makes a package for VMware or VirtualBox, with only the
+  settings they understand.
 
 ## Configuration history
 

@@ -728,6 +728,7 @@ impl MainWindow {
                 Command::Rename => self.open_rename(window, cx),
                 Command::Clone => self.open_clone(window, cx),
                 Command::ExportOvf => self.export_ovf(cx),
+                Command::SaveToFolder => self.save_to_folder(cx),
                 Command::Delete => self.open_delete(cx),
                 Command::SendCtrlAltDel => self.send_ctrl_alt_del(cx),
                 Command::SendKey(k) => self.send_key(k, cx),
@@ -863,6 +864,34 @@ impl MainWindow {
                 this.update(cx, |w, cx| {
                     w.notice = Some(format!("Exporting {name}…"));
                     w.send(host, HostCommand::Export { name, dest });
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// VM > Save to Folder: asks where, then saves the open powered-off VM
+    /// there, disks and all, in a folder of its own.
+    pub fn save_to_folder(&mut self, cx: &mut Context<Self>) {
+        let Some((host, name)) = self.active_if_off() else {
+            return;
+        };
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Save Here".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await
+                && let Some(parent) = paths.first()
+            {
+                let parent = parent.to_string_lossy().into_owned();
+                this.update(cx, |w, cx| {
+                    w.notice = Some(format!("Saving {name}…"));
+                    w.send(host, HostCommand::SaveToFolder { name, parent });
                     cx.notify();
                 })
                 .ok();
@@ -1588,8 +1617,9 @@ impl MainWindow {
     /// Opens the New Virtual Machine wizard on the active tab's host, or
     /// the first connected one.
     /// VMware's File > Open: choose a VM on this computer. A .vmx or .ova
-    /// opens the New VM wizard to import it; a libvirt domain .xml is
-    /// defined as it is.
+    /// opens the New VM wizard to import it; a VM saved to a folder (its
+    /// .xml) is copied back into this computer's storage; any other
+    /// libvirt domain .xml is defined as it is.
     pub fn open_vm_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
@@ -1625,7 +1655,7 @@ impl MainWindow {
             if d.name().is_empty() {
                 return Err("it has no <name>".into());
             }
-            Ok((d.name().to_owned(), x))
+            Ok((d.name().to_owned(), x, d.is_saved()))
         });
         let host = self
             .host_order
@@ -1646,7 +1676,18 @@ impl MainWindow {
                 self.notice = Some("Connect to a host before opening a virtual machine".into());
                 cx.notify();
             }
-            (Ok((name, xml)), Some(host)) => self.create_checked(
+            (Ok((name, _, true)), Some(host)) => {
+                if self.hosts[host].kind == HostKind::Ssh {
+                    self.notice = Some(format!(
+                        "A saved VM opens on this computer. Connect to This computer to open {name}."
+                    ));
+                } else {
+                    self.notice = Some(format!("Opening {name}…"));
+                    self.send(host, HostCommand::OpenSaved(path.to_owned()));
+                }
+                cx.notify();
+            }
+            (Ok((name, xml, false)), Some(host)) => self.create_checked(
                 Creation {
                     host,
                     name,
@@ -2788,6 +2829,32 @@ impl MainWindow {
             HostEvent::Exporting { status, .. } => self.notice = Some(status),
             HostEvent::Exported { name, path } => {
                 self.notice = Some(format!("Exported {name} to {path}"));
+            }
+            HostEvent::Copying { status } => self.notice = Some(status),
+            HostEvent::Saved {
+                name,
+                folder,
+                fresh_uefi,
+            } => {
+                let mut text = format!("Saved {name} to {folder}. File > Open brings it back.");
+                if fresh_uefi {
+                    text += " Its UEFI settings couldn't be read, so it will start with new ones.";
+                }
+                self.notice = Some(text);
+            }
+            HostEvent::Opened { name, xml } => {
+                self.notice = Some(format!(
+                    "Opened {name}. Its disks were copied to this host's storage; the saved folder is unchanged."
+                ));
+                if !self.focus_tab(host, &name, cx) {
+                    let config = match Domain::parse(&xml) {
+                        Ok(d) => TabConfig::Loaded(Box::new(d)),
+                        Err(e) => TabConfig::Failed(format!(
+                            "The host sent XML virt-oxide cannot read: {e}"
+                        )),
+                    };
+                    self.push_tab(host, &name, config, cx);
+                }
             }
             HostEvent::XmlHistory {
                 name,

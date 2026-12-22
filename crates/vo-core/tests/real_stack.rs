@@ -633,6 +633,84 @@ fn a_vm_exported_to_ova_comes_back_in() {
     std::fs::remove_dir_all(&out).ok();
 }
 
+/// VM > Save to Folder and File > Open against real libvirt and qemu-img:
+/// a UEFI VM that has run is saved with its variables, opens beside the
+/// original as a copy, comes back as itself once the original is gone, and
+/// starts each time.
+#[test]
+fn a_vm_saved_to_a_folder_opens_again_and_starts() {
+    use vo_core::saved_vm;
+    let mut hv = real_or_skip!();
+    let ty = domain_type(&hv);
+    let id = format!("vo-test-save-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&id);
+    let _pool = PoolCleanup(id.clone());
+    hv.ensure_dir_pool(&id, dir.to_str().unwrap())
+        .expect("pool");
+    let disk = hv
+        .create_volume(&id, "vo-real-save.qcow2", 64 << 20, "qcow2")
+        .expect("disk");
+    let xml = format!(
+        "<domain type='{ty}'><name>vo-real-save</name><memory unit='MiB'>128</memory>\
+         <os firmware='efi'><type arch='x86_64' machine='q35'>hvm</type></os>\
+         <features><acpi/></features><devices>\
+         <disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+         <source file='{disk}'/><target dev='vda' bus='virtio'/></disk>\
+         <disk type='file' device='cdrom'><source file='/nonexistent/installer.iso'/>\
+         <target dev='sda' bus='sata'/></disk></devices></domain>"
+    );
+    let out = std::env::temp_dir().join(format!("{id}-out"));
+    std::fs::create_dir_all(&out).unwrap();
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(&xml).expect("defined");
+    // Running it makes its UEFI variables. The ISO isn't there.
+    let mut d = Domain::parse(&c.0.domain_xml("vo-real-save").unwrap()).unwrap();
+    d.make_media_optional();
+    c.define(&d.to_xml()).unwrap();
+    c.0.start("vo-real-save").expect("the original starts");
+    c.0.destroy("vo-real-save").unwrap();
+    let uuid = d.uuid().map(str::to_owned);
+
+    // As a remote host's would be (through libvirt), and as a local one's.
+    let mut made = Vec::new();
+    for (local, folder) in [(false, "remote"), (true, "local")] {
+        let parent = out.join(folder);
+        std::fs::create_dir(&parent).unwrap();
+        let saved = saved_vm::save(
+            c.0,
+            local,
+            "vo-real-save",
+            &parent,
+            &vo_core::ovf::QemuImg,
+            &|_| {},
+        )
+        .unwrap_or_else(|e| panic!("save ({folder}): {e}"));
+        assert!(!saved.fresh_uefi, "{folder}: its UEFI variables came too");
+        let path = saved.folder.join("vo-real-save.xml");
+        if local {
+            c.0.undefine("vo-real-save").unwrap();
+        }
+        let opened =
+            saved_vm::open(c.0, &path, &|_| {}).unwrap_or_else(|e| panic!("open ({folder}): {e}"));
+        c.1.push(opened.name.clone());
+        let d = Domain::parse(&opened.xml).unwrap();
+        assert_eq!(opened.name == "vo-real-save", local);
+        assert_eq!(d.uuid().map(str::to_owned) == uuid, local);
+        let nvram = d.nvram_file().expect("its own UEFI variables").0;
+        made.extend(d.hard_disks().unwrap().into_iter().map(|h| h.path));
+        made.push(nvram);
+        c.0.start(&opened.name)
+            .unwrap_or_else(|e| panic!("start ({folder}): {e}\n{}", opened.xml));
+        c.0.destroy(&opened.name).unwrap();
+    }
+    for p in &made {
+        let _ = c.0.delete_volume_at(p);
+    }
+    let _ = c.0.delete_volume(&id, "vo-real-save.qcow2");
+    drop(c);
+    std::fs::remove_dir_all(&out).ok();
+}
+
 /// Settings > Integration > Share the clipboard, off: libvirt keeps
 /// `<clipboard copypaste='no'/>` on the SPICE display and QEMU starts with it.
 #[test]

@@ -121,6 +121,7 @@ fn the_vm_menu_follows_the_power_state() {
             "Configuration History…",
             "Rename…",
             "Clone…",
+            "Save to Folder…",
             "Delete…"
         ]
     );

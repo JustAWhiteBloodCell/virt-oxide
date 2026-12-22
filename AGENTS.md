@@ -150,6 +150,7 @@ each new one.
 | (CI) RPM stopped building when the tray's symbolic icon was added | `every_file_the_rpm_installs_is_listed_in_it` |
 | (CI) Windows tests hung for six hours; a handshake time limit stayed on there and ended idle consoles | `an_idle_guest_keeps_its_console_after_the_handshake` (vo-spice and vo-vnc), `a_display_without_opengl_says_no_scanout_arrived`, CI `windows` job |
 | Threads can't push tags (HTTP 403); wanted a button that does | `every_version_without_a_tag_is_offered_for_tagging`, `.github/workflows/release.yml` |
+| Wanted to save a VM somewhere, from the VM menu | `vo-core/tests/saved_vm.rs` (`a_saved_vm_opens_elsewhere_exactly_as_it_was`, `a_saved_vm_opened_beside_the_original_is_a_copy_with_its_own_identity`, `saving_again_never_writes_over_an_earlier_save`), `a_vm_is_saved_to_a_folder_and_opened_again`, `vo-ui/tests/save_to_folder.rs`, real stack `a_vm_saved_to_a_folder_opens_again_and_starts` |
 | Wanted releases on GitHub, with whole-number versions (v1, v2, v3) per feature | `this_version_can_be_tagged_and_has_release_notes`, `a_tag_that_is_not_this_version_is_refused`, `cutting_a_version_bumps_and_pushes_it`, `losing_the_race_to_a_version_leaves_nothing_behind`, `.github/workflows/release.yml` |
 
 ## Checks

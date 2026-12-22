@@ -384,7 +384,7 @@ pub trait DiskConverter {
 pub struct QemuImg;
 
 impl QemuImg {
-    fn run(args: &[&std::ffi::OsStr]) -> std::io::Result<String> {
+    pub(crate) fn run(args: &[&std::ffi::OsStr]) -> std::io::Result<String> {
         let out = std::process::Command::new("qemu-img")
             .args(args)
             .output()
@@ -393,7 +393,7 @@ impl QemuImg {
                     std::io::Error::new(
                         e.kind(),
                         "qemu-img isn't installed on this computer. It comes with QEMU \
-                         (the qemu-utils or qemu-img package) and writes the .vmdk files.",
+                         (the qemu-utils or qemu-img package) and copies the disks.",
                     )
                 } else {
                     e

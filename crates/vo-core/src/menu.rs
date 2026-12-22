@@ -211,6 +211,8 @@ pub fn menus(c: &MenuContext) -> Vec<Menu> {
                     .when(is(|s| s == ShutOff))
                     .after_separator(),
                 MenuItem::new("Clone…", None, Command::Clone).when(is(|s| s == ShutOff)),
+                MenuItem::new("Save to Folder…", None, Command::SaveToFolder)
+                    .when(is(|s| s == ShutOff)),
                 MenuItem::new("Delete…", None, Command::Delete).when(is(|s| s == ShutOff)),
             ],
         },
