@@ -26,26 +26,25 @@ What's needed:
   or newer in the guest. Venus lowers the VM's security for now; read
   [Venus and the QEMU sandbox](Venus-and-the-QEMU-sandbox) before using it.
 
-The VM renders off screen and the console shows the result over VNC or
-SPICE as usual, so it works on remote hosts too.
+On this computer, turning 3D on also ticks **Draw 3D with SPICE OpenGL**
+(VM Settings > Display and GPU), when the VM has a SPICE display. SPICE then
+hands the console the guest's GPU buffers (dmabufs) on a local socket, and
+the console reads each frame back through the GPU that drew it (the render
+node picked above). Unticked, or on a remote host, the VM renders off screen
+(egl-headless) and the console shows the result over VNC or SPICE as usual;
+GPU buffers can't cross a network.
 
-### Why not SPICE OpenGL?
+### SPICE OpenGL and the console
 
-virt-manager can make VMs whose SPICE display has OpenGL on
-(`<gl enable='yes'/>`). That display hands the client the guest's GPU
-buffers (dmabufs) instead of a picture, and virt-oxide's console, drawn with
-GPUI, can't show those on Linux yet. Opened in virt-oxide, such a VM shows a
-note over its console with a **Draw 3D off-screen** link. It keeps the VM's
-3D and render node and switches it to egl-headless at the next power on.
+VMs made elsewhere with SPICE OpenGL (`<gl enable='yes'/>`, as virt-manager
+makes them) show on this computer's console too. On a remote host they
+can't, so their console shows a note with a **Draw 3D off-screen** link: it
+keeps the VM's 3D and render node and switches it to egl-headless at the
+next power on. If the console can't read a VM's buffers (EGL missing, or a
+GPU that won't take them), it closes saying why; unticking SPICE OpenGL
+brings the picture back.
 
-To try it anyway (in virt-viewer, or to run `--probe-gl`), tick **Draw 3D with
-SPICE OpenGL** under VM Settings > Display and GPU. It is off by default,
-needs virgl or Venus and a SPICE display, and only works for VMs on this
-computer: SPICE then listens on a local socket, since GPU buffers can't cross
-a network. virt-oxide's console is black while it is on. Unticking it goes
-back to egl-headless and a port on 127.0.0.1.
-
-The cost: QEMU reads each frame back from the GPU and the console copies the
+The cost: each frame is read back from the GPU and the console copies the
 parts that changed, so a busy 3D guest uses some CPU that true zero-copy
 scanout wouldn't. This is a known gap. Closing it needs dmabuf import in
 GPUI's Linux renderer.

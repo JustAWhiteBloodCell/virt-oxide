@@ -1792,7 +1792,14 @@ impl SettingsDialog {
 
     /// 3D acceleration as edited. Picks a render node when it turns on.
     pub fn set_accel(&mut self, accel: Accel, cx: &mut Context<Self>) {
+        let was = self.d3.accel;
         self.d3.accel = accel;
+        // 3D turned on draws with SPICE OpenGL where it can (a VM on this
+        // computer with a SPICE display): the GPU's frames go straight to
+        // the console, not through an off-screen copy. Unticking it stays.
+        if was == Accel::Basic && accel != Accel::Basic {
+            self.spice_gl = self.spice_gl_unavailable().is_none();
+        }
         if accel == Accel::Basic {
             self.d3.render_node = None;
             self.spice_gl = false;
@@ -1861,24 +1868,11 @@ impl SettingsDialog {
                     )
                     .child(div().text_size(text_xs()).text_color(t.text_muted).child(
                         why_not.unwrap_or(
-                            "SPICE hands the viewer the GPU's frames instead of copying \
-                             them. Off, 3D is rendered off-screen and the console shows \
-                             it as usual.",
+                            "SPICE hands the console the GPU's own frames. Off, 3D is \
+                             rendered off-screen and copied out, as for a VM on another \
+                             computer. Takes effect the next time the VM powers on.",
                         ),
-                    ))
-                    .when(on, |d| {
-                        d.child(
-                            div()
-                                .debug_selector(|| "settings-spice-gl-black".into())
-                                .text_size(text_xs())
-                                .text_color(t.warn_text)
-                                .child(
-                                    "virt-oxide's console can't show these frames yet: \
-                                     it will be black while this is on. Other SPICE \
-                                     viewers on this computer (virt-viewer) show them.",
-                                ),
-                        )
-                    }),
+                    )),
             )
             .when(can, |d| {
                 d.on_click(

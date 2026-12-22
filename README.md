@@ -188,12 +188,12 @@ in the guide.
 - The SPICE client doesn't do TLS-only ports or USB redirection yet. Sound
   plays only from SPICE displays (not VNC), and only the guest's output, not
   its microphone.
-- No zero-copy OpenGL scanout (SPICE `gl enable='yes'`). 3D guests render
-  off screen (egl-headless) and each frame is copied back through the CPU
-  into the console, which costs some CPU at high frame rates. Showing the
-  guest's GPU buffers directly needs GPUI to import Linux dmabufs, which it
-  can't yet. VMs set up with SPICE OpenGL get a one-click switch to off-screen
-  3D ([details](docs/wiki/GPU-passthrough-and-3D.md#why-not-spice-opengl)).
+- No zero-copy OpenGL scanout. With SPICE OpenGL (on by default for 3D VMs on
+  this computer) the console reads each frame back through the GPU and
+  copies it, which costs some CPU at high frame rates; drawing the guest's
+  GPU buffers directly needs GPUI to import Linux dmabufs, which it can't
+  yet. Remote 3D VMs render off screen (egl-headless)
+  ([details](docs/wiki/GPU-passthrough-and-3D.md#spice-opengl-and-the-console)).
 - Console keys are sent for a US keyboard layout.
 - SSH hosts need key or agent authentication.
 - bhyve hosts have no TPM, pause or snapshots (libvirt's bhyve driver doesn't

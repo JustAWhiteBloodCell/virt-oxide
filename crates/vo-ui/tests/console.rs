@@ -855,7 +855,10 @@ fn a_small_change_in_the_guest_uploads_only_what_changed(cx: &mut TestAppContext
 /// console says so and switches it to off-screen 3D, which it can show.
 #[gpui::test]
 fn a_spice_opengl_vm_is_offered_off_screen_3d_the_console_can_show(cx: &mut TestAppContext) {
-    let mut h = fixtures::local_system();
+    // On a remote host: GPU buffers can't cross the network, so the
+    // console has nothing to show.
+    let mut h = vo_libvirt::FakeHypervisor::new("qemu+ssh://box/system")
+        .with_domain(fixtures::WIN11_XML, PowerState::Running);
     let gl_xml = fixtures::WIN11_XML.replace(
         "</devices>",
         "<graphics type='spice'><listen type='none'/><gl enable='yes'/></graphics>\n\
@@ -863,7 +866,9 @@ fn a_spice_opengl_vm_is_offered_off_screen_3d_the_console_can_show(cx: &mut Test
     );
     h.define_xml(&gl_xml).unwrap();
     let (view, cx) = window(h.clone(), cx);
-    wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
+    wait_until(&view, cx, "domains and resources", |w, _| {
+        !w.hosts()[0].vms.is_empty() && w.host_is_remote(0)
+    });
     view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
     wait_until(&view, cx, "the console and its config", |w, _| {
         w.active_console().is_some() && w.active_config().is_some()
@@ -880,6 +885,28 @@ fn a_spice_opengl_vm_is_offered_off_screen_3d_the_console_can_show(cx: &mut Test
     assert!(cx.debug_bounds("console-spice-gl").is_some());
 }
 
+/// On this computer the console shows SPICE OpenGL frames itself, so
+/// there's nothing to warn about.
+#[gpui::test]
+fn a_spice_opengl_vm_on_this_computer_opens_on_its_console_with_no_note(cx: &mut TestAppContext) {
+    let mut h = fixtures::local_system();
+    let gl_xml = fixtures::WIN11_XML.replace(
+        "</devices>",
+        "<graphics type='spice'><listen type='none'/><gl enable='yes'/></graphics>\n\
+         <video><model type='virtio'><acceleration accel3d='yes'/></model></video>\n</devices>",
+    );
+    h.define_xml(&gl_xml).unwrap();
+    let (view, cx) = window(h.clone(), cx);
+    wait_until(&view, cx, "domains and resources", |w, _| {
+        !w.hosts()[0].vms.is_empty() && w.host_resources_known(0)
+    });
+    view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
+    wait_until(&view, cx, "the console and its config", |w, _| {
+        w.active_console().is_some() && w.active_config().is_some_and(|d| d.spice_gl())
+    });
+    assert!(cx.debug_bounds("console-spice-gl").is_none());
+}
+
 #[test]
 fn main_window_console_spice_gl_note() {
     let mut s = snap();
@@ -890,6 +917,15 @@ fn main_window_console_spice_gl_note() {
     );
     let image = s.render_view(size(px(1280.), px(800.)), move |_, cx| {
         let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        // A remote host's: its GPU buffers can't reach the console.
+        w.apply(
+            0,
+            vo_core::host::HostEvent::Resources(vo_core::host::HostResources {
+                remote: true,
+                ..Default::default()
+            }),
+            cx,
+        );
         w.open_vm("win11-dev", &gl_xml, cx);
         let stream = h.open_graphics("win11-dev").unwrap();
         w.apply(

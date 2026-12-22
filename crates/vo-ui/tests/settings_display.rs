@@ -299,10 +299,11 @@ fn ticked(view: &Entity<SettingsDialog>, cx: &mut VisualTestContext) -> bool {
     view.read_with(cx, |d, _| d.spice_gl())
 }
 
-/// SPICE OpenGL is a clearly named switch under 3D, off unless ticked,
-/// and says the console shows black while it is on.
+/// SPICE OpenGL is a clearly named switch under 3D. Will wanted it on
+/// whenever virgl or Venus is, now the console shows its frames; it can
+/// still be unticked.
 #[gpui::test]
-fn spice_opengl_is_off_until_ticked_and_warns_the_console_goes_black(cx: &mut TestAppContext) {
+fn spice_opengl_comes_on_with_3d_and_can_be_unticked(cx: &mut TestAppContext) {
     let (view, cx) = dialog(cx);
     click(cx, "hardware-display");
     assert!(
@@ -310,11 +311,7 @@ fn spice_opengl_is_off_until_ticked_and_warns_the_console_goes_black(cx: &mut Te
         "2D has no OpenGL"
     );
     click(cx, "settings-accel-virgl");
-    assert!(!ticked(&view, cx));
-    assert!(!saved(&view, cx).spice_gl(), "off by default");
-    assert!(cx.debug_bounds("settings-spice-gl-black").is_none());
-
-    click(cx, "settings-spice-gl");
+    assert!(ticked(&view, cx));
     let d = saved(&view, cx);
     assert!(d.spice_gl(), "{}", d.to_xml());
     assert!(!d.to_xml().contains("egl-headless"), "{}", d.to_xml());
@@ -323,14 +320,22 @@ fn spice_opengl_is_off_until_ticked_and_warns_the_console_goes_black(cx: &mut Te
         Some("/dev/dri/renderD128")
     );
     assert!(
-        cx.debug_bounds("settings-spice-gl-black").is_some(),
-        "the switch says the console will be black"
+        cx.debug_bounds("settings-spice-gl-black").is_none(),
+        "no warning that the console goes black: it shows the frames"
     );
 
     click(cx, "settings-spice-gl");
-    assert!(!saved(&view, cx).spice_gl());
-    // Back to 2D takes OpenGL with it.
+    assert!(
+        !saved(&view, cx).spice_gl(),
+        "unticked, 3D is drawn off-screen"
+    );
+    // Moving between virgl and Venus keeps what was picked.
+    click(cx, "settings-accel-venus");
+    assert!(!ticked(&view, cx));
     click(cx, "settings-spice-gl");
+    click(cx, "settings-accel-virgl");
+    assert!(ticked(&view, cx));
+    // Back to 2D takes OpenGL with it.
     click(cx, "settings-accel-basic");
     assert_eq!(view.read_with(cx, |d, _| d.pending_xml()), None);
     assert!(!ticked(&view, cx));
@@ -377,6 +382,7 @@ fn spice_opengl_cannot_be_ticked_for_a_remote_host(cx: &mut TestAppContext) {
     });
     view.update(cx, |d, cx| d.show(SettingsPage::Display, cx));
     click(cx, "settings-accel-virgl");
+    assert!(!ticked(&view, cx), "not ticked with 3D on a remote host");
     click(cx, "settings-spice-gl");
     assert!(!ticked(&view, cx));
     assert!(!saved(&view, cx).spice_gl());

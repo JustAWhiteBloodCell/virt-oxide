@@ -4272,20 +4272,36 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Over the console of a VM whose SPICE display does OpenGL: why it's
-    /// black, and the way out.
+    /// Whether host `i` is reached over a network (once its resources
+    /// are in).
+    pub fn host_is_remote(&self, i: usize) -> bool {
+        self.resources
+            .get(i)
+            .and_then(Option::as_ref)
+            .is_some_and(|r| r.remote)
+    }
+
+    /// Whether host `i` has said what it has (networks, GPUs, ...).
+    pub fn host_resources_known(&self, i: usize) -> bool {
+        self.resources.get(i).is_some_and(Option::is_some)
+    }
+
+    /// Over the console of a VM on a remote host whose SPICE display does
+    /// OpenGL: why it's black, and the way out. (On this computer the
+    /// console reads the GPU buffers itself.)
     fn spice_gl_note(&self, i: usize, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let t = &self.theme;
         let vm = &self.tabs[i];
         let switched = self.gl_switched.contains(&(vm.host, vm.name.clone()));
-        let gl = matches!(&vm.config, TabConfig::Loaded(d) if d.spice_gl());
+        let gl = matches!(&vm.config, TabConfig::Loaded(d) if d.spice_gl())
+            && self.host_is_remote(vm.host);
         if !gl && !switched {
             return None;
         }
         let text = if switched {
             "3D is now drawn off-screen, where the console can show it. Shut the VM down and power it on again for it to take effect."
         } else {
-            "This VM's SPICE display draws with OpenGL, handing over GPU buffers the console can't show, so it may stay black. Draw its 3D off-screen instead; it takes effect the next time the VM powers on."
+            "This VM's SPICE display draws with OpenGL, handing over GPU buffers that can't cross the network, so its console stays black here. Draw its 3D off-screen instead; it takes effect the next time the VM powers on."
         };
         Some(
             div()
