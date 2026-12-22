@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v10
+
+- Typing with the pointer over a VM's console now gives it the keyboard and mouse, as VMware's grab on key press does, and the key you typed reaches the VM.
+
 ## v9
 
 - New VMs are checked on real Ubuntu 24.04, 26.04 and Fedora hosts before each version, and New VM uses the host's UEFI firmware even when opened right after connecting.
