@@ -210,6 +210,7 @@ impl Domain {
             // Another build's variables may not fit the firmware picked.
             remove_children(os, "loader");
             remove_children(os, "nvram");
+            self.ask_for_stateful_uefi();
         }
     }
 }

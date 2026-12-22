@@ -258,3 +258,23 @@ fn a_devices_xml_can_be_read_and_replaced() {
             .starts_with("<interface")
     );
 }
+
+/// Without `stateless='no'` libvirt may pick firmware meant for
+/// confidential VMs: Ubuntu's AMD SEV build, a ROM AppArmor then refuses.
+#[test]
+fn uefi_asks_for_firmware_that_keeps_its_variables() {
+    for secure_boot in [false, true] {
+        let mut d = Domain::parse(ARCH_BIOS).unwrap();
+        d.set_firmware(Firmware::Uefi { secure_boot });
+        let xml = d.to_xml();
+        assert!(xml.contains("<loader stateless=\"no\""), "{xml}");
+        assert_eq!(d.firmware(), Firmware::Uefi { secure_boot });
+        d.set_firmware(Firmware::Bios);
+        assert!(!d.to_xml().contains("<loader"), "{}", d.to_xml());
+    }
+    // A confidential VM keeps the choice open.
+    let sev = ARCH_BIOS.replace("</domain>", "<launchSecurity type='sev-snp'/></domain>");
+    let mut d = Domain::parse(&sev).unwrap();
+    d.set_firmware(Firmware::Uefi { secure_boot: false });
+    assert!(!d.to_xml().contains("stateless"), "{}", d.to_xml());
+}

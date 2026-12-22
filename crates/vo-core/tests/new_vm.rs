@@ -490,3 +490,30 @@ fn a_host_without_spice_gets_a_vnc_console() {
     .to_xml();
     assert!(xml.contains("<graphics type=\"spice\""), "{xml}");
 }
+
+/// ZFS and LVM pools hold raw volumes that are block devices: no qcow2,
+/// no `.qcow2` in the name, and not attached as a file.
+#[test]
+fn a_new_disk_on_zfs_or_lvm_is_a_raw_block_device() {
+    for dir in ["/dev/zvol/tank0/vms", "/dev/vg0"] {
+        let mut vm = win11();
+        vm.storage = Some(StorageChoice {
+            pool: "tank".into(),
+            dir: dir.into(),
+        });
+        // Even if qcow2 was picked for another pool before.
+        vm.disk_format = vo_core::new_vm::DiskFormat::Qcow2;
+        let v = &vm.volumes()[0];
+        assert_eq!((v.name.as_str(), v.format.as_str()), ("win11", "raw"));
+        let xml = vm.to_xml();
+        assert!(
+            xml.contains("<disk type=\"block\" device=\"disk\""),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(&format!("<source dev=\"{dir}/win11\"")),
+            "{xml}"
+        );
+        assert!(!xml.contains("qcow2"), "{xml}");
+    }
+}

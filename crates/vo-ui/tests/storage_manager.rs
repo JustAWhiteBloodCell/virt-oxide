@@ -316,3 +316,27 @@ fn home_opens_the_manager_and_tools_go_through_the_host(cx: &mut TestAppContext)
     click(cx, "sto-close");
     assert!(view.read_with(cx, |w, _| w.storage_manager()).is_none());
 }
+
+#[gpui::test]
+fn a_new_disk_on_zfs_is_raw_without_a_choice(cx: &mut TestAppContext) {
+    let (view, cx, events) = manager(cx);
+    let mut storage = fixtures::demo_storage();
+    storage.pools.push(vo_libvirt::PoolInfo {
+        name: "zvols".into(),
+        active: true,
+        path: Some("/dev/zvol/tank0/vms".into()),
+        available: 1 << 42,
+        kind: "zfs".into(),
+        ..Default::default()
+    });
+    view.update(cx, |m, cx| m.set_storage(storage, cx));
+    click(cx, "sto-pool-zvols");
+    click(cx, "sto-new");
+    assert!(cx.debug_bounds("sto-name").is_some());
+    assert!(cx.debug_bounds("sto-fmt-qcow2").is_none());
+    click(cx, "sto-go");
+    let Some(StorageOp::Create { name, format, .. }) = ran(&events) else {
+        panic!("expected create")
+    };
+    assert_eq!((name.as_str(), format.as_str()), ("disk1", "raw"));
+}

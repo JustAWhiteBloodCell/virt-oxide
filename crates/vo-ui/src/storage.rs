@@ -185,8 +185,9 @@ impl StorageManager {
         self.tool = Some(tool);
         match tool {
             Tool::New => {
-                self.format = "qcow2".into();
-                self.name_text = self.free_name("qcow2");
+                let raw = self.is_block_pool();
+                self.format = if raw { "raw" } else { "qcow2" }.into();
+                self.name_text = self.free_name(if raw { "" } else { ".qcow2" });
                 self.size_text = "40 GiB".into();
             }
             Tool::Expand => {
@@ -197,8 +198,13 @@ impl StorageManager {
             }
             Tool::Convert => {
                 let v = vol.expect("checked");
-                self.format = if v.format == "qcow2" { "raw" } else { "qcow2" }.into();
-                self.name_text = converted_name(&v.name, &self.format);
+                if self.is_block_pool() {
+                    self.format = "raw".into();
+                    self.name_text = format!("{}-copy", v.name);
+                } else {
+                    self.format = if v.format == "qcow2" { "raw" } else { "qcow2" }.into();
+                    self.name_text = converted_name(&v.name, &self.format);
+                }
             }
             Tool::Compact | Tool::Delete => {}
         }
@@ -240,6 +246,11 @@ impl StorageManager {
         self.view.pools.iter().find(|x| &x.name == p)
     }
 
+    /// The pool's disks are block devices (ZFS, LVM): raw, no choice.
+    fn is_block_pool(&self) -> bool {
+        self.pool_info().is_some_and(PoolInfo::is_block)
+    }
+
     fn volumes(&self) -> &[VolumeInfo] {
         self.pool
             .as_ref()
@@ -256,9 +267,9 @@ impl StorageManager {
         self.view.users.get(&vol.path).map_or(&[], Vec::as_slice)
     }
 
-    fn free_name(&self, format: &str) -> String {
+    fn free_name(&self, ext: &str) -> String {
         (1..)
-            .map(|i| format!("disk{i}.{format}"))
+            .map(|i| format!("disk{i}{ext}"))
             .find(|n| !self.volumes().iter().any(|v| &v.name == n))
             .expect("a free name exists")
     }
@@ -591,6 +602,9 @@ impl StorageManager {
     }
 
     fn formats(&self, cx: &mut Context<Self>) -> Div {
+        if self.is_block_pool() {
+            return div();
+        }
         let t = self.theme;
         let option = |format: &'static str, hint: &'static str| {
             let on = self.format == format;

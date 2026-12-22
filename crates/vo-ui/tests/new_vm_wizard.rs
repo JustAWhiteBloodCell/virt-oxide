@@ -1184,3 +1184,63 @@ fn wizard_ready_windows_98_advanced() {
     });
     assert_snapshot!("wizard_ready_windows_98_advanced", image);
 }
+
+fn zfs_pool() -> vo_libvirt::PoolInfo {
+    vo_libvirt::PoolInfo {
+        name: "zvols".into(),
+        active: true,
+        path: Some("/dev/zvol/tank0/vms".into()),
+        available: 1 << 42,
+        kind: "zfs".into(),
+        ..Default::default()
+    }
+}
+
+/// Will: "if it's a zvol then I guess you shouldn't allow me to choose
+/// qcow2".
+#[gpui::test]
+fn a_zfs_pool_offers_no_qcow2_and_gets_a_block_device(cx: &mut TestAppContext) {
+    let dir = fixtures::local_resources().pools[0].clone();
+    let (view, cx, events) = wizard_with(cx, vec![host_with_pools(vec![dir, zfs_pool()])]);
+    type_into(cx, "iso-path", "/isos/minix.iso");
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    click(cx, "disk-advanced");
+    // Picked while the disk was still going to a folder.
+    click(cx, "disk-format-qcow2");
+    click(cx, "wizard-back");
+    click(cx, "pool-zvols");
+    click(cx, "wizard-next");
+    assert_eq!(step(&view, cx), WizardStep::Disk);
+    assert!(cx.debug_bounds("disk-bus-virtio").is_some());
+    assert!(cx.debug_bounds("disk-format-qcow2").is_none());
+    click(cx, "wizard-next");
+    click(cx, "wizard-next");
+    click(cx, "wizard-finish");
+    let events = events.borrow();
+    let [WizardEvent::Create { xml, volumes, .. }] = events.as_slice() else {
+        panic!("one Create, got {events:?}")
+    };
+    assert_eq!(volumes[0].format, "raw");
+    assert!(!volumes[0].name.contains('.'), "{}", volumes[0].name);
+    assert!(
+        xml.contains("<disk type=\"block\" device=\"disk\""),
+        "{xml}"
+    );
+    assert!(xml.contains("<source dev=\"/dev/zvol/tank0/vms/"), "{xml}");
+}
+
+/// libvirt can't make a named volume in these: they hold what's there.
+#[gpui::test]
+fn pools_that_cant_make_disks_are_not_offered(cx: &mut TestAppContext) {
+    let dir = fixtures::local_resources().pools[0].clone();
+    let mut iscsi = zfs_pool();
+    iscsi.name = "san".into();
+    iscsi.kind = "iscsi".into();
+    iscsi.path = Some("/dev/disk/by-path".into());
+    let (_, cx, _) = wizard_with(cx, vec![host_with_pools(vec![dir, iscsi])]);
+    type_into(cx, "iso-path", "/isos/minix.iso");
+    click(cx, "wizard-next");
+    assert!(cx.debug_bounds("pool-default").is_some());
+    assert!(cx.debug_bounds("pool-san").is_none());
+}

@@ -162,6 +162,8 @@ each new one.
 | Wanted to save a VM somewhere, from the VM menu | `vo-core/tests/saved_vm.rs` (`a_saved_vm_opens_elsewhere_exactly_as_it_was`, `a_saved_vm_opened_beside_the_original_is_a_copy_with_its_own_identity`, `saving_again_never_writes_over_an_earlier_save`), `a_vm_is_saved_to_a_folder_and_opened_again`, `vo-ui/tests/save_to_folder.rs`, real stack `a_vm_saved_to_a_folder_opens_again_and_starts` |
 | Wanted releases on GitHub, with whole-number versions (v1, v2, v3) per feature | `this_version_can_be_tagged_and_has_release_notes`, `a_tag_that_is_not_this_version_is_refused`, `cutting_a_version_bumps_and_pushes_it`, `losing_the_race_to_a_version_leaves_nothing_behind`, `.github/workflows/release.yml` |
 | Wanted it published somewhere that updates by itself (Copr) | `copr_can_make_the_source_rpm`, CI `rpm` job (runs `.copr/Makefile` on Fedora) |
+| New UEFI VM got Ubuntu's AMD SEV firmware (a ROM), which AppArmor refused at power on | `uefi_asks_for_firmware_that_keeps_its_variables`, `the_firmware_preview_never_names_confidential_builds`, real stack `libvirt_gives_a_new_uefi_vm_ordinary_firmware` |
+| qcow2 offered on a ZFS zvol ("if it's a zvol you shouldn't let me choose qcow2") | `a_new_disk_on_zfs_or_lvm_is_a_raw_block_device`, `vo-model/tests/block_disks.rs`, `a_zfs_pool_offers_no_qcow2_and_gets_a_block_device`, `a_new_disk_on_zfs_is_raw_without_a_choice`, `a_disk_added_on_zfs_is_a_raw_block_device`, `pools_that_cant_make_disks_are_not_offered`, `a_clone_gets_its_own_copy_of_a_block_device` |
 
 ## Checks
 

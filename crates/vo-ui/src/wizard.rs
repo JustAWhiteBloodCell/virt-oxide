@@ -342,6 +342,7 @@ impl NewVmWizard {
             .resources
             .pools
             .iter()
+            .filter(|p| p.makes_disks())
             .filter_map(|p| {
                 Some(StorageChoice {
                     pool: p.name.clone(),
@@ -1385,10 +1386,11 @@ impl NewVmWizard {
                 self.vm.os.name, self.vm.os.disk_gib
             )))
             .child(div().text_color(t.text_muted).child(format!(
-                "{} file, {} bus.",
+                "{}, {} bus.",
                 match self.vm.disk_format {
-                    DiskFormat::Qcow2 => "One qcow2",
-                    DiskFormat::Raw => "One raw",
+                    _ if self.vm.on_block_pool() => "One raw volume",
+                    DiskFormat::Qcow2 => "One qcow2 file",
+                    DiskFormat::Raw => "One raw file",
                 },
                 bus_label(&self.vm.disk_bus)
             )))
@@ -1454,7 +1456,8 @@ impl NewVmWizard {
             .child(hint(
                 "VirtIO is fastest but Windows needs its drivers during setup. SATA works everywhere.",
             ))
-            .child(
+            // A block device holds a raw disk: nothing to choose.
+            .when(!self.vm.on_block_pool(), |d| d.child(
                 div()
                     .flex()
                     .items_center()
@@ -1470,7 +1473,7 @@ impl NewVmWizard {
             )
             .child(hint(
                 "qcow2 grows as the guest writes and can take snapshots while off. raw is a little faster.",
-            ))
+            )))
     }
 
     /// How the VM is run: KVM or QEMU's emulator, the PC it is, its CPU.

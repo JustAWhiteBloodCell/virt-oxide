@@ -205,7 +205,7 @@ impl SettingsDialog {
             .resources
             .pools
             .iter()
-            .filter(|p| p.active)
+            .filter(|p| p.active && p.makes_disks())
             .filter_map(|p| Some((p.name.clone(), p.path.clone()?)))
             .collect();
         // libvirt's usual pool first.
@@ -218,7 +218,7 @@ impl SettingsDialog {
         self.new_volumes.iter().map(|(_, v)| v.clone()).collect()
     }
 
-    /// Adds a new 40 GiB qcow2 hard disk in the host's first pool and
+    /// Adds a new 40 GiB hard disk (qcow2, or raw on ZFS and LVM) in the host's first pool and
     /// shows it. Does nothing if the host has no pool to put it in.
     pub fn add_hard_disk(&mut self, cx: &mut Context<Self>) {
         let Some((pool, dir)) = self.disk_pools().into_iter().next() else {
@@ -231,8 +231,9 @@ impl SettingsDialog {
             .chain(self.new_volumes.iter().map(|(p, _)| p.clone()))
             .collect();
         let vm = self.domain.name().to_owned();
+        let (ext, format) = new_disk_kind(&dir);
         let name = (1..)
-            .map(|i| format!("{vm}-{i}.qcow2"))
+            .map(|i| format!("{vm}-{i}{ext}"))
             .find(|n| !taken.iter().any(|t| t.ends_with(&format!("/{n}"))))
             .expect("a free name exists");
         let path = format!("{}/{name}", dir.trim_end_matches('/'));
@@ -243,7 +244,7 @@ impl SettingsDialog {
                 pool,
                 name,
                 capacity: 40 * GIB * 1024,
-                format: "qcow2".into(),
+                format: format.into(),
                 source: None,
                 pool_dir: None,
             },
@@ -283,6 +284,11 @@ impl SettingsDialog {
         };
         if let Some((path, v)) = self.current_new_volume() {
             v.pool = pool;
+            // The kind of image goes with the pool.
+            let (ext, format) = new_disk_kind(&dir);
+            let stem = v.name.strip_suffix(".qcow2").unwrap_or(&v.name);
+            v.name = format!("{stem}{ext}");
+            v.format = format.into();
             *path = format!("{}/{}", dir.trim_end_matches('/'), v.name);
             let path = path.clone();
             let _ = self.edited.set_media(&target, Some(&path));
@@ -1233,10 +1239,19 @@ impl SettingsDialog {
                         |this, pool, cx| this.set_new_disk_pool(pool, cx),
                         cx,
                     ))
-                    .child(div().text_color(self.theme.text_muted).child(format!(
-                        "A new qcow2 image, created in the {} pool when you click OK. It only takes space as the guest writes to it.",
-                        v.pool
-                    )));
+                    .child(div().text_color(self.theme.text_muted).child(
+                        if v.format == "raw" {
+                            format!(
+                                "A new raw volume, created in the {} pool when you click OK.",
+                                v.pool
+                            )
+                        } else {
+                            format!(
+                                "A new qcow2 image, created in the {} pool when you click OK. It only takes space as the guest writes to it.",
+                                v.pool
+                            )
+                        },
+                    ));
             }
         }
         page.child(self.remove_button(cx))
@@ -3248,6 +3263,16 @@ fn short(f: Firmware) -> &'static str {
     match f {
         Firmware::Bios => "BIOS",
         Firmware::Uefi { .. } => "UEFI",
+    }
+}
+
+/// The file extension and format of a new disk in a pool at `dir`: a block
+/// device (ZFS, LVM) is raw, and not a file.
+fn new_disk_kind(dir: &str) -> (&'static str, &'static str) {
+    if vo_model::is_block_path(dir) {
+        ("", "raw")
+    } else {
+        (".qcow2", "qcow2")
     }
 }
 

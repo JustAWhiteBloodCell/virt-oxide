@@ -103,8 +103,8 @@ impl FirmwareCaps {
             Driver::Qemu => {
                 let code = loaders
                     .iter()
-                    .find(|p| !p.contains("secboot") && !p.contains(".ms."))
-                    .or_else(|| loaders.first())
+                    .find(|p| !is_confidential(p) && !p.contains("secboot") && !p.contains(".ms."))
+                    .or_else(|| loaders.iter().find(|p| !is_confidential(p)))
                     .cloned();
                 let vars = code.as_ref().map(|c| c.replace("OVMF_CODE", "OVMF_VARS"));
                 (code, vars)
@@ -330,6 +330,13 @@ impl FirmwarePlan {
         }
         rows
     }
+}
+
+/// UEFI builds for confidential VMs (`OVMF.amdsev.fd`,
+/// `OVMF.inteltdx.ms.fd`), which ordinary VMs don't get.
+fn is_confidential(path: &str) -> bool {
+    let name = file_name(path).to_ascii_lowercase();
+    name.contains("amdsev") || name.contains("inteltdx") || name.contains(".sev")
 }
 
 fn file_name(path: &str) -> &str {

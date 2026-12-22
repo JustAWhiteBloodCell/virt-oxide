@@ -19,6 +19,13 @@ pub struct StorageChoice {
     pub dir: String,
 }
 
+impl StorageChoice {
+    /// Its disks are block devices (ZFS, LVM): always raw.
+    pub fn is_block(&self) -> bool {
+        vo_model::is_block_path(&self.dir)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NewVmError {
     #[error("Give the virtual machine a name.")]
@@ -339,25 +346,34 @@ impl NewVm {
         self.domain_type == "bhyve"
     }
 
-    /// As chosen under QEMU; bhyve reads raw images only.
+    /// The new disk goes to a pool of block devices (ZFS, LVM).
+    pub fn on_block_pool(&self) -> bool {
+        self.storage.as_ref().is_some_and(StorageChoice::is_block)
+    }
+
+    /// As chosen under QEMU; bhyve reads raw images only, and a block
+    /// device holds a raw disk.
     fn image_format(&self) -> &'static str {
-        if self.is_bhyve() {
+        if self.is_bhyve() || self.on_block_pool() {
             "raw"
         } else {
             self.disk_format.as_str()
         }
     }
 
+    /// A block device's name has no extension: it isn't a file.
     fn image_ext(&self) -> &'static str {
-        if self.image_format() == "raw" {
-            "img"
+        if self.on_block_pool() {
+            ""
+        } else if self.image_format() == "raw" {
+            ".img"
         } else {
-            "qcow2"
+            ".qcow2"
         }
     }
 
     fn disk_file_name(&self) -> String {
-        format!("{}.{}", self.name.trim(), self.image_ext())
+        format!("{}{}", self.name.trim(), self.image_ext())
     }
 
     /// A VMware VM's settings on top of its OS's defaults. Its disks are
@@ -422,8 +438,8 @@ impl NewVm {
         let ext = self.image_ext();
         (0..self.imports.len())
             .map(|i| match i {
-                0 => format!("{base}.{ext}"),
-                n => format!("{base}-{}.{ext}", n + 1),
+                0 => format!("{base}{ext}"),
+                n => format!("{base}-{}{ext}", n + 1),
             })
             .collect()
     }

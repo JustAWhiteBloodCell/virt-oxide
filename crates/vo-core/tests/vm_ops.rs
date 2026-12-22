@@ -132,3 +132,17 @@ fn the_clone_gets_a_new_identity_and_its_own_disks() {
         ]
     );
 }
+
+/// A clone of a VM on a block device must not share the original's disk.
+#[test]
+fn a_clone_gets_its_own_copy_of_a_block_device() {
+    let xml = "<domain type='kvm'><name>a</name><devices><disk type='block' device='disk'>\
+        <source dev='/dev/vg0/a'/><target dev='vda' bus='virtio'/></disk></devices></domain>";
+    assert_eq!(
+        clone_copies(xml, "b"),
+        [("/dev/vg0/a".to_owned(), "b".to_owned())]
+    );
+    let out = clone_xml(xml, "b", &[("/dev/vg0/a".into(), "/dev/vg0/b".into())]).unwrap();
+    assert!(out.contains("dev=\"/dev/vg0/b\""), "{out}");
+    assert!(!out.contains("/dev/vg0/a"), "{out}");
+}

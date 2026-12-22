@@ -105,6 +105,36 @@ fn libvirt_accepts_every_kind_of_new_vm() {
     }
 }
 
+/// UEFI as New VM asks for it gets firmware that keeps its variables, not
+/// a build for confidential VMs, whichever the host lists first.
+#[test]
+fn libvirt_gives_a_new_uefi_vm_ordinary_firmware() {
+    let mut hv = real_or_skip!();
+    let caps = caps(&hv);
+    let ty = domain_type(&hv);
+    let mut c = Cleanup(&mut hv, Vec::new());
+    for (name, secure_boot) in [("vo-real-uefi", false), ("vo-real-uefi-sb", true)] {
+        if !caps.uefi || (secure_boot && !caps.secure_boot) {
+            eprintln!("{name}: the host has no such firmware");
+            continue;
+        }
+        let mut d = Domain::parse(&format!(
+            "<domain type='{ty}'><name>{name}</name><memory unit='MiB'>128</memory>\
+             <os><type arch='x86_64' machine='q35'>hvm</type></os>\
+             <features><acpi/></features><devices/></domain>"
+        ))
+        .unwrap();
+        d.set_firmware(Firmware::Uefi { secure_boot });
+        c.define(&d.to_xml())
+            .unwrap_or_else(|e| panic!("{name}: libvirt refused it: {e}\n{}", d.to_xml()));
+        let xml = c.0.domain_xml(name).unwrap();
+        let kept = Domain::parse(&xml).unwrap();
+        assert!(!kept.has_confidential_firmware(), "{xml}");
+        assert!(xml.contains("type='pflash'"), "{xml}");
+        assert!(kept.nvram_file().is_some(), "{xml}");
+    }
+}
+
 /// DOS and Windows 9x as the wizard makes them (emulated, a Pentium-class
 /// CPU, Sound Blaster, PC speaker, Cirrus, PCnet or NE2000, a floppy
 /// drive, no ACPI before 98) start on the real QEMU: defining alone

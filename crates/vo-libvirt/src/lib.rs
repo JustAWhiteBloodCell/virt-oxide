@@ -149,6 +149,24 @@ pub struct PoolInfo {
     pub kind: String,
 }
 
+impl PoolInfo {
+    /// Its volumes are block devices (ZFS, LVM): raw, with no format to
+    /// choose.
+    pub fn is_block(&self) -> bool {
+        self.path.as_deref().is_some_and(vo_model::is_block_path)
+    }
+
+    /// Whether libvirt can make a disk of a given name and size here. It
+    /// can't in iSCSI, SCSI and multipath pools, and a `disk` pool's
+    /// volumes are partitions, named by the disk.
+    pub fn makes_disks(&self) -> bool {
+        !matches!(
+            self.kind.as_str(),
+            "disk" | "iscsi" | "iscsi-direct" | "scsi" | "mpath"
+        )
+    }
+}
+
 /// A disk image (or other volume) in a storage pool.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VolumeInfo {

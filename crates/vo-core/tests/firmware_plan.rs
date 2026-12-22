@@ -254,3 +254,17 @@ fn bhyve_refuses_secure_boot_and_bios() {
     assert_eq!(err, PlanError::NoBiosOnBhyve);
     assert!(err.to_string().contains("bhyve"));
 }
+
+#[test]
+fn the_firmware_preview_never_names_confidential_builds() {
+    let caps =
+        FirmwareCaps::from_domcaps_xml(include_str!("fixtures/domcaps-ubuntu-tcg.xml")).unwrap();
+    assert_eq!(
+        caps.efi_code.as_deref(),
+        Some("/usr/share/OVMF/OVMF_CODE_4M.fd")
+    );
+    assert_eq!(
+        caps.efi_vars_template.as_deref(),
+        Some("/usr/share/OVMF/OVMF_VARS_4M.fd")
+    );
+}

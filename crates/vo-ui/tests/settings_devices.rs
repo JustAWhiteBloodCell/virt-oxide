@@ -873,3 +873,36 @@ fn settings_floppy_page() {
     });
     assert_snapshot!("settings_floppy_page", image);
 }
+
+#[gpui::test]
+fn a_disk_added_on_zfs_is_a_raw_block_device(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let mut res = resources();
+    res.pools.push(vo_libvirt::PoolInfo {
+        name: "zvols".into(),
+        active: true,
+        path: Some("/dev/zvol/tank0/vms".into()),
+        kind: "zfs".into(),
+        ..Default::default()
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_resources(res);
+        d.add_hard_disk(cx);
+        d
+    });
+    cx.run_until_parked();
+    let qcow2 = view.read_with(cx, |d, _| d.new_volumes()[0].clone());
+    assert_eq!(qcow2.format, "qcow2");
+    click(cx, "disk-pool-zvols");
+    let v = view.read_with(cx, |d, _| d.new_volumes()[0].clone());
+    assert_eq!((v.pool.as_str(), v.format.as_str()), ("zvols", "raw"));
+    assert!(!v.name.contains('.'), "{}", v.name);
+    let xml = saved(&view, cx).to_xml();
+    let source = format!("<source dev=\"/dev/zvol/tank0/vms/{}\"", v.name);
+    assert!(xml.contains(&source), "{xml}");
+    // And back to a folder.
+    click(cx, "disk-pool-default");
+    assert_eq!(view.read_with(cx, |d, _| d.new_volumes()[0].clone()), qcow2);
+    assert!(!saved(&view, cx).to_xml().contains("/dev/zvol"));
+}

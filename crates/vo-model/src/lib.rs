@@ -157,6 +157,28 @@ pub struct DiskFile {
     pub backing: bool,
 }
 
+/// Points `disk` at `path`: a block device as one, anything else as a file.
+/// QEMU refuses to open a device as a file. libvirt's bhyve driver takes
+/// only files, and bhyve opens a device given as one.
+fn set_disk_source(disk: &mut Element, path: &str, bhyve: bool) {
+    let (kind, attr) = if is_block_path(path) && !bhyve {
+        ("block", "dev")
+    } else {
+        ("file", "file")
+    };
+    disk.attributes.insert("type".into(), kind.into());
+    remove_children(disk, "source");
+    let mut source = Element::new("source");
+    source.attributes.insert(attr.into(), path.into());
+    // libvirt wants <source> before <target>.
+    let at = disk
+        .children
+        .iter()
+        .position(|n| n.as_element().is_some_and(|e| e.name == "target"))
+        .unwrap_or(disk.children.len());
+    disk.children.insert(at, XMLNode::Element(source));
+}
+
 /// A disk or drive to add with [`Domain::add_disk`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewDisk {
@@ -186,9 +208,21 @@ impl NewDisk {
     }
 }
 
+/// Whether `path` (a volume's, or a pool's directory of them) is on the
+/// host's devices: ZFS volumes (`/dev/zvol/…`), LVM (`/dev/vg0/…`),
+/// partitions and iSCSI disks. Those are block devices, which hold raw
+/// disks.
+pub fn is_block_path(path: &str) -> bool {
+    path.starts_with("/dev/") && !path.starts_with("/dev/shm/")
+}
+
 /// QEMU's name for a disk image's format, from its file name: `qcow2`,
 /// `vmdk` (VMware), `vdi` (VirtualBox), `vhdx` and `vpc` (Hyper-V), or `raw`.
+/// A block device is `raw` whatever its name.
 pub fn image_format(path: &str) -> &'static str {
+    if is_block_path(path) {
+        return "raw";
+    }
     let ext = path
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
@@ -390,7 +424,9 @@ impl Domain {
     /// Switches firmware using libvirt's firmware autoselection.
     ///
     /// Hard-coded `<loader>` and `<nvram>` paths are dropped so libvirt picks a
-    /// matching OVMF build and creates fresh NVRAM on the next define.
+    /// matching OVMF build and creates fresh NVRAM on the next define. It is
+    /// asked for a build that keeps its variables (see
+    /// [`Self::has_confidential_firmware`]).
     pub fn set_firmware(&mut self, firmware: Firmware) {
         let os = child_or_insert(&mut self.root, "os");
         remove_children(os, "loader");
@@ -424,6 +460,7 @@ impl Domain {
             // run instead of the UEFI firmware.
             remove_children(&mut self.root, "bootloader");
             remove_children(&mut self.root, "bootloader_args");
+            self.ask_for_stateful_uefi();
         }
         let wants_smm = matches!(firmware, Firmware::Uefi { secure_boot: true });
         if wants_smm {
@@ -431,6 +468,50 @@ impl Domain {
             let smm = child_or_insert(features, "smm");
             smm.attributes.insert("state".into(), "on".into());
         }
+    }
+
+    /// With firmware autoselection, rules out builds without variables of
+    /// their own: those are for confidential VMs (AMD SEV, Intel TDX), and
+    /// libvirt takes one if its descriptor sorts first, as on Ubuntu 26.04.
+    fn ask_for_stateful_uefi(&mut self) {
+        // libvirt's bhyve driver has no such builds.
+        if self.is_bhyve() || self.root.get_child("launchSecurity").is_some() {
+            return;
+        }
+        let os = child_or_insert(&mut self.root, "os");
+        let mut loader = Element::new("loader");
+        loader.attributes.insert("stateless".into(), "no".into());
+        let at = os
+            .children
+            .iter()
+            .rposition(|n| {
+                n.as_element()
+                    .is_some_and(|e| matches!(e.name.as_str(), "type" | "firmware"))
+            })
+            .map_or(0, |i| i + 1);
+        os.children.insert(at, XMLNode::Element(loader));
+    }
+
+    /// An ordinary VM that libvirt gave UEFI firmware meant for
+    /// confidential VMs: a ROM, which AppArmor refuses and which can't
+    /// remember boot entries.
+    pub fn has_confidential_firmware(&self) -> bool {
+        let Some(os) = self.root.get_child("os") else {
+            return false;
+        };
+        os.attributes.get("firmware").is_some_and(|f| f == "efi")
+            && self.root.get_child("launchSecurity").is_none()
+            && os.get_child("loader").is_some_and(|l| {
+                let is = |k: &str, v: &str| l.attributes.get(k).is_some_and(|a| a == v);
+                is("type", "rom") || is("stateless", "yes")
+            })
+    }
+
+    fn is_bhyve(&self) -> bool {
+        self.root
+            .attributes
+            .get("type")
+            .is_some_and(|t| t == "bhyve")
     }
 
     /// Every image file the VM's disks use, backing files included.
@@ -606,6 +687,7 @@ impl Domain {
             .unwrap_or_else(|| format!("{prefix}aa"));
         let mut disk = Element::new("disk");
         disk.attributes.insert("type".into(), "file".into());
+        let bhyve = self.is_bhyve();
         let device = match &new.device {
             DiskDevice::Disk => "disk",
             DiskDevice::Cdrom => "cdrom",
@@ -623,9 +705,7 @@ impl Domain {
         driver.attributes.insert("type".into(), format.into());
         disk.children.push(XMLNode::Element(driver));
         if let Some(path) = &new.source {
-            let mut source = Element::new("source");
-            source.attributes.insert("file".into(), path.clone());
-            disk.children.push(XMLNode::Element(source));
+            set_disk_source(&mut disk, path, bhyve);
         }
         let mut t = Element::new("target");
         t.attributes.insert("dev".into(), target.clone());
@@ -714,8 +794,10 @@ impl Domain {
         Ok(())
     }
 
-    /// Puts an ISO in a CD/DVD drive, or ejects it with `None`.
+    /// Puts an ISO in a CD/DVD drive, or ejects it with `None`. A hard
+    /// disk moves to another image, in the format its name says.
     pub fn set_media(&mut self, target: &str, iso: Option<&str>) -> Result<(), ModelError> {
+        let bhyve = self.is_bhyve();
         let disk = self
             .root
             .get_mut_child("devices")
@@ -728,16 +810,13 @@ impl Domain {
             .ok_or_else(|| ModelError::NoSuchDisk(target.to_owned()))?;
         remove_children(disk, "source");
         if let Some(path) = iso {
-            disk.attributes.insert("type".into(), "file".into());
-            let mut source = Element::new("source");
-            source.attributes.insert("file".into(), path.into());
-            // libvirt wants <source> before <target>.
-            let at = disk
-                .children
-                .iter()
-                .position(|n| n.as_element().is_some_and(|e| e.name == "target"))
-                .unwrap_or(disk.children.len());
-            disk.children.insert(at, XMLNode::Element(source));
+            set_disk_source(disk, path, bhyve);
+            let hard_disk = disk.attributes.get("device").is_none_or(|d| d == "disk");
+            if hard_disk && let Some(driver) = disk.get_mut_child("driver") {
+                driver
+                    .attributes
+                    .insert("type".into(), image_format(path).into());
+            }
         }
         Ok(())
     }
@@ -745,6 +824,7 @@ impl Domain {
     /// Points every disk reading file `old` at `new` instead. Whether any
     /// did.
     pub fn replace_source(&mut self, old: &str, new: &str) -> bool {
+        let bhyve = self.is_bhyve();
         let Some(devices) = self.root.get_mut_child("devices") else {
             return false;
         };
@@ -755,10 +835,11 @@ impl Domain {
             .filter_map(XMLNode::as_mut_element)
             .filter(|e| e.name == "disk")
         {
-            if let Some(src) = disk.get_mut_child("source")
-                && src.attributes.get("file").is_some_and(|f| f == old)
+            if disk
+                .get_child("source")
+                .is_some_and(|s| s.attributes.get("file").is_some_and(|f| f == old))
             {
-                src.attributes.insert("file".into(), new.into());
+                set_disk_source(disk, new, bhyve);
                 any = true;
             }
         }

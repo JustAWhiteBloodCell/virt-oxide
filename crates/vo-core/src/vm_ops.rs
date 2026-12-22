@@ -147,11 +147,14 @@ pub fn clone_xml(xml: &str, new_name: &str, copies: &[(String, String)]) -> Resu
                     .children
                     .retain(|n| !matches!(n, XMLNode::Element(e) if e.name == "mac")),
                 "disk" => {
-                    if let Some(src) = dev.get_mut_child("source")
-                        && let Some(file) = src.attributes.get_mut("file")
-                        && let Some((_, new)) = copies.iter().find(|(old, _)| old == file)
-                    {
-                        *file = new.clone();
+                    if let Some(src) = dev.get_mut_child("source") {
+                        for attr in ["file", "dev"] {
+                            if let Some(path) = src.attributes.get_mut(attr)
+                                && let Some((_, new)) = copies.iter().find(|(old, _)| old == path)
+                            {
+                                *path = new.clone();
+                            }
+                        }
                     }
                 }
                 _ => {}
