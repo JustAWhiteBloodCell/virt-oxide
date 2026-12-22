@@ -121,7 +121,7 @@ fn ctrl_g_grabs_then_every_key_goes_to_the_guest_until_ctrl_alt(cx: &mut TestApp
     assert_eq!(
         view.read_with(cx, |w, cx| w.console_hint(cx)),
         Some(
-            "Keyboard goes to the VM. Move the pointer out or press Ctrl+Alt to take it back"
+            "Keyboard goes to the VM. Press Ctrl+Alt or click outside the VM to take it back"
                 .into()
         )
     );
@@ -196,7 +196,7 @@ fn the_release_keys_set_in_preferences_take_input_back(cx: &mut TestAppContext) 
     assert_eq!(
         view.read_with(cx, |w, cx| w.console_hint(cx)),
         Some(
-            "Keyboard goes to the VM. Move the pointer out or press Ctrl+Alt+Shift to take it back"
+            "Keyboard goes to the VM. Press Ctrl+Alt+Shift or click outside the VM to take it back"
                 .into()
         )
     );
@@ -287,7 +287,7 @@ fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) 
     assert_eq!(
         view.read_with(cx, |w, cx| w.console_hint(cx)),
         Some(
-            "Keyboard goes to the VM. Move the pointer out or press Ctrl+Alt to take it back"
+            "Keyboard goes to the VM. Press Ctrl+Alt or click outside the VM to take it back"
                 .into()
         )
     );
@@ -318,18 +318,15 @@ fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) 
         got.iter()
             .any(|i| matches!(i, Input::Pointer { buttons: 0, x, y } if (*x, *y) != (512, 384)))
     });
-    // Leaving the console lets go: the pointer is the app's again and the
-    // guest hears nothing of it.
+    // Leaving the console: the pointer is the app's again and the guest
+    // hears nothing of it, but the keyboard stays with the guest (Will:
+    // "keyboard shouldnt lose focus as soon as i move my mouse outside").
     let toolbar = cx.debug_bounds("tool-power-on").unwrap();
     cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
     cx.run_until_parked();
     assert!(
-        !console.read_with(cx, |c, _| c.grabbed()),
-        "leaving the console lets go"
-    );
-    assert_eq!(
-        view.read_with(cx, |w, cx| w.console_hint(cx)),
-        Some("Click in the console or press Ctrl+G to send input to the VM".into())
+        console.read_with(cx, |c, _| c.grabbed()),
+        "leaving the console keeps the keyboard"
     );
     std::thread::sleep(Duration::from_millis(50));
     assert!(
@@ -339,9 +336,7 @@ fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) 
         "nothing sent from outside the console"
     );
 
-    // Ctrl+Alt lets go too.
-    cx.simulate_click(b.center(), Modifiers::none());
-    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    // Ctrl+Alt lets go.
     cx.simulate_modifiers_change(Modifiers {
         control: true,
         alt: true,
@@ -362,6 +357,163 @@ fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) 
     );
     cx.simulate_keystrokes("ctrl-w");
     assert_eq!(view.read_with(cx, |w, _| w.tab_titles().join(",")), "Home");
+}
+
+#[gpui::test]
+fn the_keyboard_stays_with_the_vm_when_the_pointer_leaves(cx: &mut TestAppContext) {
+    // Will: "i click inside the vm. i start typing. as soon as i move my
+    // mouse outside the screen, it removes keyboard focus YEESH". After a
+    // click the keyboard stays with the guest wherever the pointer goes,
+    // until the release keys, a click elsewhere in the app, or another
+    // window coming to the front. The pointer itself is free and the guest
+    // hears nothing of it outside the console.
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    cx.update(|window, _| window.activate_window());
+    open_console(&view, cx);
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    let hint = |cx: &mut VisualTestContext| view.read_with(cx, |w, cx| w.console_hint(cx));
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    assert_eq!(
+        hint(cx).as_deref(),
+        Some("Keyboard goes to the VM. Press Ctrl+Alt or click outside the VM to take it back")
+    );
+
+    // Out of the console, over the toolbar, and out of the window.
+    let toolbar = cx.debug_bounds("tool-power-on").unwrap();
+    cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    let outside = gpui::point(px(-40.), px(-40.));
+    cx.simulate_mouse_move(outside, None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        console.read_with(cx, |c, _| c.grabbed()),
+        "the pointer leaving doesn't take the keyboard back"
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    let pointers = |h: &FakeHypervisor| {
+        h.console_input("win11-dev")
+            .iter()
+            .filter(|i| matches!(i, Input::Pointer { .. }))
+            .count()
+    };
+    let before = pointers(&h);
+    cx.simulate_keystrokes("h i");
+    wait_for_input(&h, "win11-dev", |got| {
+        got.contains(&key(true, 0x68)) && got.contains(&key(true, 0x69))
+    });
+    cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        pointers(&h),
+        before,
+        "nothing sent from outside the console"
+    );
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+
+    // Coming back over the console moves the guest's pointer again, with
+    // no click needed.
+    cx.simulate_mouse_move(
+        b.center() + gpui::point(px(30.), px(20.)),
+        None,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    wait_for_input(&h, "win11-dev", |got| {
+        got.iter()
+            .filter(|i| matches!(i, Input::Pointer { .. }))
+            .count()
+            > before
+    });
+
+    // The release keys take it back.
+    cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
+    cx.simulate_modifiers_change(Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    });
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert!(!console.read_with(cx, |c, _| c.grabbed()));
+
+    // So does a click elsewhere in the app.
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    let row = cx.debug_bounds("library-vm-win11-dev").unwrap();
+    cx.simulate_click(row.center(), Modifiers::none());
+    assert!(!console.read_with(cx, |c, _| c.grabbed()));
+
+    // And another window coming to the front.
+    view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
+    cx.run_until_parked();
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert!(
+        !console.read_with(cx, |c, _| c.grabbed()),
+        "switching to another window takes the keyboard back"
+    );
+    assert_eq!(
+        hint(cx).as_deref(),
+        Some("Click in the console or press Ctrl+G to send input to the VM")
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    let after = h.console_input("win11-dev").len();
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_keystrokes("x");
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        h.console_input("win11-dev").len(),
+        after,
+        "coming back to the window needs a click again"
+    );
+}
+
+#[gpui::test]
+fn leaving_the_console_lets_go_when_preferences_say_so(cx: &mut TestAppContext) {
+    // VMware's "Ungrab when cursor leaves window", off unless asked for.
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    assert!(
+        !view.read_with(cx, |w, _| w.release_on_leave()),
+        "off by default"
+    );
+    view.update(cx, |w, cx| w.set_release_on_leave(true, cx));
+    open_console(&view, cx);
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    let b = cx.debug_bounds("console").unwrap();
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    assert_eq!(
+        view.read_with(cx, |w, cx| w.console_hint(cx)),
+        Some(
+            "Keyboard goes to the VM. Move the pointer out or press Ctrl+Alt to take it back"
+                .into()
+        )
+    );
+    // A drag that strays outside keeps going.
+    let toolbar = cx.debug_bounds("tool-power-on").unwrap();
+    cx.simulate_mouse_down(b.center(), gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        toolbar.center(),
+        Some(gpui::MouseButton::Left),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(console.read_with(cx, |c, _| c.grabbed()), "mid-drag");
+    cx.simulate_mouse_up(toolbar.center(), gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        !console.read_with(cx, |c, _| c.grabbed()),
+        "leaving lets go when asked to"
+    );
 }
 
 #[gpui::test]
@@ -1217,8 +1369,8 @@ fn the_status_bar_says_only_what_the_vm_really_has_of_a_tablet_console(cx: &mut 
     let said = hint(cx).unwrap();
     assert_eq!(
         said,
-        "Keyboard goes to the VM, Super and Alt+Tab included. Move the pointer out or press \
-         Ctrl+Alt to take it back"
+        "Keyboard goes to the VM, Super and Alt+Tab included. Press Ctrl+Alt or click \
+         outside the VM to take it back"
     );
     assert!(!said.contains("mouse") && !said.contains("input"), "{said}");
     let shown = cx
@@ -1232,20 +1384,21 @@ fn the_status_bar_says_only_what_the_vm_really_has_of_a_tablet_console(cx: &mut 
     assert_eq!(held.get(), 0);
     assert_eq!(
         hint(cx).as_deref(),
-        Some("Keyboard goes to the VM. Move the pointer out or press Ctrl+Alt to take it back")
+        Some("Keyboard goes to the VM. Press Ctrl+Alt or click outside the VM to take it back")
     );
     view.update(cx, |w, cx| w.toggle_system_keys(cx));
     cx.run_until_parked();
     assert_eq!(held.get(), 1);
     assert!(hint(cx).unwrap().contains("Super and Alt+Tab included"));
 
-    // Another window in front gets them back, and the hint stops claiming them.
+    // Another window in front gets them back, with the keyboard, and the
+    // hint stops claiming them.
     cx.deactivate_window();
     cx.run_until_parked();
     assert_eq!(held.get(), 0);
     assert_eq!(
         hint(cx).as_deref(),
-        Some("Keyboard goes to the VM. Move the pointer out or press Ctrl+Alt to take it back")
+        Some("Click in the console or press Ctrl+G to send input to the VM")
     );
 }
 
@@ -1469,15 +1622,33 @@ fn a_usb_tablet_never_traps_the_host_pointer(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(10));
     }
 
+    // The pointer leaves freely; the guest hears nothing of it outside,
+    // and the keyboard stays with the guest.
     let toolbar = cx.debug_bounds("tool-power-on").unwrap();
     cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
     cx.run_until_parked();
-    assert!(
-        !console.read_with(cx, |c, _| c.grabbed()),
-        "leaving lets go"
-    );
     std::thread::sleep(Duration::from_millis(50));
     let after = positions(&h);
+    cx.simulate_mouse_move(
+        toolbar.center() + gpui::point(px(5.), px(0.)),
+        None,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(positions(&h), after, "nothing sent from outside");
+    assert!(
+        console.read_with(cx, |c, _| c.grabbed()),
+        "leaving keeps the keyboard"
+    );
+    assert!(captures.borrow().is_empty());
+    // Once Ctrl+Alt lets go, coming back needs a click again.
+    cx.simulate_modifiers_change(Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    });
+    cx.simulate_modifiers_change(Modifiers::none());
     cx.simulate_mouse_move(b.center(), None, Modifiers::none());
     cx.run_until_parked();
     std::thread::sleep(Duration::from_millis(50));

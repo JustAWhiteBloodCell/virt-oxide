@@ -23,6 +23,8 @@ pub struct PrefValues {
     pub toolbar_labels: bool,
     /// A grabbed console takes the desktop's shortcuts (Super, Alt+Tab).
     pub system_keys: bool,
+    /// The pointer leaving a console takes the keyboard back.
+    pub release_on_leave: bool,
     pub hotkeys: Hotkeys,
 }
 
@@ -32,6 +34,7 @@ impl Default for PrefValues {
             theme: ThemeChoice::default(),
             toolbar_labels: false,
             system_keys: true,
+            release_on_leave: false,
             hotkeys: Hotkeys::default(),
         }
     }
@@ -291,6 +294,7 @@ impl Preferences {
             .label(Hotkey::GrabInput)
             .unwrap_or_else(|| "no shortcut".into());
         let on = self.values.system_keys;
+        let leave = self.values.release_on_leave;
         div()
             .flex()
             .flex_col()
@@ -315,7 +319,20 @@ impl Preferences {
                                 cx.notify();
                             })),
                     )
-                    .child(hint(&t, "Super, Alt+Tab and Print Screen go to the guest instead of your desktop.")),
+                    .child(hint(&t, "Super, Alt+Tab and Print Screen go to the guest instead of your desktop."))
+                    .child(
+                        choice_row(&t, "prefs-release-on-leave".into(), "prefs-release-on-leave".into())
+                            .child(checkbox(&t, leave))
+                            .child("Release the keyboard when the pointer leaves the console")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.values.release_on_leave = !this.values.release_on_leave;
+                                cx.notify();
+                            })),
+                    )
+                    .child(hint(&t, format!(
+                        "Otherwise the keyboard stays with the virtual machine until you press {}, click outside it or switch to another window.",
+                        self.release_label()
+                    ))),
             )
     }
 
@@ -475,11 +492,11 @@ fn section(t: &Theme, title: &'static str) -> gpui::Div {
         .text_color(t.text)
 }
 
-fn hint(t: &Theme, text: &'static str) -> impl IntoElement {
+fn hint(t: &Theme, text: impl Into<gpui::SharedString>) -> impl IntoElement {
     div()
         .text_size(text_xs())
         .text_color(t.text_muted)
-        .child(text)
+        .child(text.into())
 }
 
 /// A clickable row holding a radio button or checkbox and its label.

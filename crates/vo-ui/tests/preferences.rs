@@ -183,6 +183,26 @@ fn toolbar_labels_and_system_keys_are_set_in_preferences(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn leaving_the_console_releases_the_keyboard_only_when_ticked(cx: &mut TestAppContext) {
+    // VMware's "Ungrab when cursor leaves window". Will wants the keyboard
+    // to stay with the VM, so it is off unless ticked.
+    let mut f = window(cx, "leave");
+    assert!(!f.view.read_with(f.cx, |w, _| w.release_on_leave()));
+    open(&mut f);
+    click(f.cx, "prefs-page-input");
+    click(f.cx, "prefs-release-on-leave");
+    click(f.cx, "prefs-ok");
+    assert!(f.view.read_with(f.cx, |w, _| w.release_on_leave()));
+    assert_eq!(f.prefs.get("release_on_leave").as_deref(), Some("true"));
+    open(&mut f);
+    click(f.cx, "prefs-page-input");
+    click(f.cx, "prefs-release-on-leave");
+    click(f.cx, "prefs-ok");
+    assert!(!f.view.read_with(f.cx, |w, _| w.release_on_leave()));
+    assert_eq!(f.prefs.get("release_on_leave").as_deref(), Some("false"));
+}
+
+#[gpui::test]
 fn a_shortcut_is_changed_by_pressing_the_new_keys(cx: &mut TestAppContext) {
     let mut f = window(cx, "record");
     f.view

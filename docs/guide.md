@@ -139,8 +139,10 @@ Fedora's defaults, have only SPICE.
 
 - Click in the console (or press Ctrl+G) to send keyboard and mouse to the VM.
   Ctrl+Alt gives them back. With a tablet pointer (a USB tablet, or VNC)
-  the pointer is never held: it moves in and out freely, and moving it
-  out of the console gives the keyboard back too. The status bar says what the
+  the pointer is never held: it moves in and out freely, and the keyboard
+  stays with the VM until you press Ctrl+Alt, click outside the VM or switch
+  to another window. (Preferences > Input can make moving the pointer out
+  give the keyboard back instead.) The status bar says what the
   VM has right now: the keyboard, or mouse and keyboard, and Super and Alt+Tab
   while Edit > Send System Keys to the VM is on.
 - The toolbar's Summary/Console button switches views.
@@ -517,8 +519,9 @@ It also switches between the dark and **light theme**.
 ![Preferences on its Hot Keys page, numbered 1 to 4](images/preferences.png)
 
 1. **Pages**: Workspace (light, dark, or your desktop's setting; toolbar
-   labels), Input (whether Super and Alt+Tab go to the VM while it has input)
-   and Hot Keys.
+   labels), Input (whether Super and Alt+Tab go to the VM while it has input,
+   and whether the pointer leaving the console gives the keyboard back) and
+   Hot Keys.
 2. **Release input**: tick the keys that, held together, take the keyboard
    and mouse back from a VM. Ctrl+Alt unless you change it; at least two.
 3. **Change** a shortcut, then press the new keys. Esc stops without

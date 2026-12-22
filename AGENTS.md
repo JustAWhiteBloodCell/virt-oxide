@@ -38,7 +38,10 @@ Known traps, each covered by a test:
   `tests/console.rs`.)
 - An element's `on_mouse_move` only fires while the pointer is over it. A
   grabbed console listens with `window.on_mouse_event`, so it sees the
-  pointer leave (an absolute pointer then lets go).
+  pointer leave (an absolute pointer then stops moving the guest's, but
+  the keyboard stays grabbed). Likewise `capture_any_mouse_up` only fires
+  over the element, so the console takes button releases from
+  `window.on_mouse_event` and a drag that strays out still ends.
 - Rows in a flex column shrink unless they are `flex_none()` (library,
   `tests/hosts.rs`).
 - A flex child that holds long text needs `min_w_0()` or it widens the
@@ -173,6 +176,7 @@ each new one.
 | Wanted a tab right-click menu: close others / left / right, pop out | `right_clicking_a_tab_closes_the_other_tabs`, `right_clicking_a_tab_closes_the_tabs_to_its_left`, `right_clicking_a_tab_closes_the_tabs_to_its_right`, `right_clicking_a_tab_can_close_just_that_tab`, `the_tab_menu_greys_out_closing_tabs_that_are_not_there`, `home_has_no_tab_menu`, `right_clicking_a_tab_pops_it_out_and_brings_it_back`, `main_window_tab_menu` snapshot |
 | Wanted Preferences: light/dark (or the desktop's) and changeable hot keys, release keys included | `tests/preferences.rs` (`preferences_opens_from_the_edit_menu_and_ctrl_p`, `light_dark_or_the_desktops_look_is_chosen_and_remembered`, `a_shortcut_is_changed_by_pressing_the_new_keys`, `the_release_keys_are_picked_and_need_at_least_two`, `cancel_changes_nothing`), `the_release_keys_set_in_preferences_take_input_back`, `vo-core/tests/hotkeys.rs`, `preferences_workspace`, `preferences_hot_keys` and `preferences_input_light` snapshots, guide `preferences` |
 | Hard disk page couldn't change the format (qcow2/raw), the type (file/block device) or the image (wanted a picker) | `tests/settings_disk.rs` (`the_format_is_changed_to_what_libvirt_reads_in_the_image`, `a_format_that_isnt_whats_in_the_image_is_explained_and_not_saved`, `a_block_device_is_raw_and_says_why_qcow2_is_not_offered`, `a_file_is_not_opened_as_a_block_device`, `the_image_is_typed_or_browsed_for`), `settings_browses_the_hosts_disk_images_for_a_hard_disk`, `a_remote_hosts_disk_is_picked_from_the_hosts_paths`, `vo-model/tests/block_disks.rs`, `settings_disk_page`, `settings_disk_block_device` and `settings_disk_wrong_format` snapshots, real stack `libvirt_reads_an_images_format_from_its_contents_and_takes_the_switch` |
+| Keyboard left the VM as soon as the pointer left the console (wanted VMware's focus; leaving letting go is now an off-by-default preference) | `the_keyboard_stays_with_the_vm_when_the_pointer_leaves`, `leaving_the_console_lets_go_when_preferences_say_so`, `leaving_the_console_releases_the_keyboard_only_when_ticked`, `preferences_input_light` snapshot |
 
 ## Checks
 

@@ -247,6 +247,10 @@ pub struct MainWindow {
     /// A grabbed console takes the desktop's shortcuts for the guest;
     /// shared with every console.
     system_keys: Rc<Cell<bool>>,
+    /// The pointer leaving a console takes the keyboard back (VMware's
+    /// "Ungrab when cursor leaves window"); off unless asked for. Shared
+    /// with every console.
+    release_on_leave: Rc<Cell<bool>>,
     /// The library's edge is being dragged.
     resizing_library: bool,
     /// Browse… over the wizard or Settings, for a host's images.
@@ -360,6 +364,7 @@ impl MainWindow {
             library_open: true,
             toolbar_labels: false,
             system_keys: Rc::new(Cell::new(true)),
+            release_on_leave: Rc::new(Cell::new(false)),
             library_width: LIBRARY_WIDTH,
             resizing_library: false,
             prefs: None,
@@ -521,6 +526,8 @@ impl MainWindow {
         self.toolbar_labels = prefs.get("toolbar_labels").as_deref() == Some("true");
         self.system_keys
             .set(prefs.get("system_keys").as_deref() != Some("false"));
+        self.release_on_leave
+            .set(prefs.get("release_on_leave").as_deref() == Some("true"));
         if let Some(open) = prefs.get("library_open") {
             self.library_open = open != "false";
         }
@@ -1340,6 +1347,22 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Whether the pointer leaving a console takes the keyboard back, as
+    /// VMware's "Ungrab when cursor leaves window" does. Off by default:
+    /// the keyboard stays with the VM until the release keys, a click
+    /// elsewhere, or another window coming to the front.
+    pub fn release_on_leave(&self) -> bool {
+        self.release_on_leave.get()
+    }
+
+    pub fn set_release_on_leave(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.release_on_leave.set(on);
+        if let Some(p) = &self.prefs {
+            p.set("release_on_leave", if on { "true" } else { "false" });
+        }
+        cx.notify();
+    }
+
     /// Edit > Preferences: appearance, input and hot keys. OK applies them
     /// at once and keeps them for the next start.
     pub fn open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1348,6 +1371,7 @@ impl MainWindow {
             theme: crate::theme::choice(cx),
             toolbar_labels: self.toolbar_labels,
             system_keys: self.system_keys(),
+            release_on_leave: self.release_on_leave(),
             hotkeys: crate::hotkeys::current(cx),
         };
         let dialog = cx.new(|cx| Preferences::new(values, cx));
@@ -1383,6 +1407,9 @@ impl MainWindow {
         }
         if v.system_keys != self.system_keys() {
             self.set_system_keys(v.system_keys, cx);
+        }
+        if v.release_on_leave != self.release_on_leave() {
+            self.set_release_on_leave(v.release_on_leave, cx);
         }
         if v.hotkeys != crate::hotkeys::current(cx) {
             if let Some(p) = &self.prefs {
@@ -2779,7 +2806,12 @@ impl MainWindow {
             return; // The tab closed meanwhile; dropping the socket hangs up.
         }
         let keys = self.system_keys.clone();
-        let view = cx.new(|cx| ConsoleView::new(&key.1, stream, cx).with_system_keys(keys));
+        let leave = self.release_on_leave.clone();
+        let view = cx.new(|cx| {
+            ConsoleView::new(&key.1, stream, cx)
+                .with_system_keys(keys)
+                .with_release_on_leave(leave)
+        });
         let shared = self.clipboard_shared(&key);
         view.update(cx, |v, _| v.set_clipboard_shared(shared));
         let k = key.clone();
@@ -5091,8 +5123,9 @@ impl MainWindow {
     /// What the active console has of the host's input, and how to get it
     /// back, as VMware's status bar says it. It says only what is really
     /// held: a tablet's pointer moves freely, so then it speaks of the
-    /// keyboard alone, and Super and Alt+Tab only while they are the
-    /// guest's.
+    /// keyboard alone (which stays with the VM when the pointer leaves,
+    /// unless Preferences says otherwise), and Super and Alt+Tab only
+    /// while they are the guest's.
     pub fn console_hint(&self, cx: &gpui::App) -> Option<String> {
         let console = self.active_console()?;
         let c = console.read(cx);
@@ -5113,9 +5146,13 @@ impl MainWindow {
         };
         Some(if c.holds_pointer() {
             format!("Mouse and keyboard go to the VM{system}. Press {release} to take them back")
-        } else {
+        } else if self.release_on_leave() {
             format!(
                 "Keyboard goes to the VM{system}. Move the pointer out or press {release} to take it back"
+            )
+        } else {
+            format!(
+                "Keyboard goes to the VM{system}. Press {release} or click outside the VM to take it back"
             )
         })
     }

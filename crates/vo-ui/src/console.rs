@@ -5,8 +5,10 @@
 //! Ctrl+G to send input to the VM, hold Ctrl+Alt to get it back (both can be
 //! changed in Preferences > Hot Keys). Pointing
 //! at the console sends it nothing. An absolute pointer (a USB tablet, VNC)
-//! is never held: it moves the guest's while over the console, and leaving
-//! the console lets go. A relative one is locked in the console while
+//! is never held: it moves the guest's while over the console and leaves
+//! freely, and the keyboard stays with the guest until the release keys, a
+//! click elsewhere, or another window coming to the front (unless
+//! Preferences > Input says leaving lets go). A relative one is locked in the console while
 //! grabbed, its motion sent to the guest (`host_keys`). While the
 //! console has the grab every key goes to the guest, app shortcuts included,
 //! and (unless Edit > Send System Keys to the VM is off) the desktop's own
@@ -80,6 +82,14 @@ pub struct ConsoleView {
     /// Whether a grab takes the desktop's shortcuts too (the main
     /// window's preference).
     system_keys: Rc<Cell<bool>>,
+    /// Whether the pointer leaving the console takes the keyboard back
+    /// (the main window's preference, VMware's "Ungrab when cursor leaves
+    /// window"). Off: the keyboard stays until the release keys, a click
+    /// elsewhere, or another window coming to the front.
+    release_on_leave: Rc<Cell<bool>>,
+    /// Whether the window was in front when last drawn: it going behind
+    /// takes the keyboard back.
+    was_active: bool,
     /// The desktop's shortcuts, held for the guest while grabbed.
     host_keys: Option<HostKeysGrab>,
     /// The host pointer, held in the console while grabbed: whether it
@@ -129,6 +139,8 @@ impl ConsoleView {
             resize: None,
             typing: None,
             system_keys: Rc::new(Cell::new(true)),
+            release_on_leave: Rc::new(Cell::new(false)),
+            was_active: false,
             host_keys: None,
             captured: None,
             last: None,
@@ -141,6 +153,13 @@ impl ConsoleView {
     /// shortcuts (Super, Alt+Tab) for the guest.
     pub fn with_system_keys(mut self, on: Rc<Cell<bool>>) -> Self {
         self.system_keys = on;
+        self
+    }
+
+    /// Shares the preference saying whether the pointer leaving the
+    /// console takes the keyboard back.
+    pub fn with_release_on_leave(mut self, on: Rc<Cell<bool>>) -> Self {
+        self.release_on_leave = on;
         self
     }
 
@@ -499,8 +518,11 @@ impl ConsoleView {
         }
     }
 
+    /// A button let go anywhere in the window: a drag that strayed out of
+    /// the console ends where it is let go. Buttons the guest never saw go
+    /// down (a click on the toolbar) are none of its business.
     fn mouse_up(&mut self, ev: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        if !self.grabbed {
+        if !self.grabbed || self.buttons & button_bit(ev.button) == 0 {
             return;
         }
         self.buttons &= !button_bit(ev.button);
@@ -523,11 +545,15 @@ impl ConsoleView {
         }
         let area = self.painted.get();
         if !self.relative() {
-            // An absolute pointer leaves freely, and leaving lets go, as
-            // VMware does with a tablet. A drag that strays outside keeps
-            // going, at the edge.
+            // An absolute pointer leaves freely and the guest hears
+            // nothing of it outside. The keyboard stays with the guest
+            // unless the preference says leaving lets go (VMware's
+            // "Ungrab when cursor leaves window"). A drag that strays
+            // outside keeps going, at the edge.
             if !area.contains(&ev.position) && self.buttons == 0 {
-                self.release(cx);
+                if self.release_on_leave.get() {
+                    self.release(cx);
+                }
                 return;
             }
             self.send_pointer(ev.position);
@@ -718,10 +744,16 @@ fn fit(outer: Bounds<Pixels>, w: u16, h: u16) -> Bounds<Pixels> {
 impl Render for ConsoleView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = crate::theme::active(cx);
+        let active = window.is_window_active();
         if self.grabbed && !self.focus.is_focused(window) {
             // Focus went elsewhere (a dialog, a click in the Library).
             self.release(cx);
+        } else if self.grabbed && self.was_active && !active {
+            // Another window came to the front: the keyboard is the
+            // desktop's again, and coming back needs a click, as in VMware.
+            self.release(cx);
         }
+        self.was_active = active;
         self.sync_host_keys(window, cx);
         self.take_update();
         self.fit_guest(cx);
@@ -754,18 +786,25 @@ impl Render for ConsoleView {
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_any_mouse_down(cx.listener(Self::mouse_down))
-            .capture_any_mouse_up(cx.listener(Self::mouse_up))
-            // Moves anywhere in the window: a captured pointer pushing
-            // past the console's edge still moves the guest's to that edge.
+            // Moves and button releases anywhere in the window: a captured
+            // pointer pushing past the console's edge still moves the
+            // guest's to that edge, and a drag that strays outside ends
+            // where the button is let go.
             .child({
                 let me = me.clone();
                 canvas(
                     |_, _, _| {},
                     move |_, _, window, _| {
-                        let me = me.clone();
+                        let m = me.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
                             if phase == gpui::DispatchPhase::Bubble {
-                                let _ = me.update(cx, |v, cx| v.mouse_move(ev, window, cx));
+                                let _ = m.update(cx, |v, cx| v.mouse_move(ev, window, cx));
+                            }
+                        });
+                        let m = me.clone();
+                        window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Capture {
+                                let _ = m.update(cx, |v, cx| v.mouse_up(ev, window, cx));
                             }
                         });
                     },
