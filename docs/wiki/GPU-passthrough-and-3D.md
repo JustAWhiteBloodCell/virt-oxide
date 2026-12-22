@@ -23,7 +23,8 @@ What's needed:
 - **virgl**: a Linux guest with Mesa. Windows has no stable virgl driver;
   give Windows guests Basic 2D or passthrough.
 - **Venus**: QEMU 9.2 or newer and Vulkan drivers on the host, and Mesa 24.2
-  or newer in the guest.
+  or newer in the guest. Venus lowers the VM's security for now; read
+  [Venus and the QEMU sandbox](Venus-and-the-QEMU-sandbox) before using it.
 
 The VM renders off screen and the console shows the result over VNC or
 SPICE as usual, so it works on remote hosts too.

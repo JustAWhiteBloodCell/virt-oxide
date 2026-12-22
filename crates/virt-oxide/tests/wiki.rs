@@ -131,3 +131,18 @@ fn the_wiki_checker_catches_a_missing_page_and_heading() {
         ["bhyve-hosts-freebsd"]
     );
 }
+
+/// The Venus warning's link (Settings, Set Up 3D, the guide) is the wiki's
+/// page on why QEMU's seccomp sandbox matters, and that page exists.
+#[test]
+fn the_venus_warning_links_to_the_wikis_page_on_the_sandbox() {
+    let url = vo_core::gpu::SECCOMP_DOCS_URL;
+    let page = url
+        .strip_prefix(&format!("{REPO}/wiki/"))
+        .unwrap_or_else(|| panic!("{url} is not on the wiki"));
+    assert!(pages().iter().any(|p| p == page), "no docs/wiki/{page}.md");
+    let text = read(&wiki().join(format!("{page}.md")));
+    for must in ["spawn", "elevateprivileges", "security research"] {
+        assert!(text.contains(must), "the page explains {must}");
+    }
+}

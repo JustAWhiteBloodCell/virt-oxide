@@ -4,6 +4,7 @@
 - [Preparing a host](Preparing-a-host)
 - [Coming from VMware Workstation](Coming-from-VMware-Workstation)
 - [GPU passthrough and 3D](GPU-passthrough-and-3D)
+- [Venus and the QEMU sandbox](Venus-and-the-QEMU-sandbox)
 
 **When things go wrong**
 - [Troubleshooting](Troubleshooting)

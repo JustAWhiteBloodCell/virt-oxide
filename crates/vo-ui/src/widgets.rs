@@ -306,8 +306,8 @@ pub fn dropdown(
     )))
 }
 
-/// The warning that Venus lowers a VM's security, with a link to what
-/// seccomp is. `prefix` names them: `{prefix}-venus-security` for the
+/// The warning that Venus lowers a VM's security, with a link to the wiki's
+/// page on why the sandbox matters. `prefix` names them: `{prefix}-venus-security` for the
 /// notice, `{prefix}-seccomp-docs` for the link.
 pub fn venus_security_notice(t: &Theme, prefix: &'static str) -> Stateful<Div> {
     let notice: SharedString = format!("{prefix}-venus-security").into();
@@ -329,7 +329,7 @@ pub fn venus_security_notice(t: &Theme, prefix: &'static str) -> Stateful<Div> {
         .text_size(crate::theme::text_xs())
         .child(div().flex_1().min_w_0().child(vo_core::gpu::VENUS_SECURITY))
         .child(
-            button_on(t, "About seccomp", t.warn_bg, t.warn_border)
+            button_on(t, "Why This Matters", t.warn_bg, t.warn_border)
                 .id(docs.clone())
                 .debug_selector(move || docs.to_string())
                 .flex_none()

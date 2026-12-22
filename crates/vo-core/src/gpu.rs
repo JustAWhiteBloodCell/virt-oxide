@@ -238,8 +238,11 @@ pub fn render_checks(
 /// Set Up 3D, the user guide).
 pub const VENUS_SECURITY: &str = "Venus lowers this VM's security, for now. Its QEMU's seccomp sandbox is loosened so it can start Venus's render server (spawn and elevateprivileges are allowed), and the render server runs the host's GPU driver on what the guest sends it. Don't use Venus for security research or with guests you don't trust.";
 
-/// Public documentation on seccomp, linked beside [`VENUS_SECURITY`].
-pub const SECCOMP_DOCS_URL: &str = "https://docs.kernel.org/userspace-api/seccomp_filter.html";
+/// The wiki's page on why QEMU's seccomp sandbox matters and what Venus
+/// gives up (`docs/wiki/Venus-and-the-QEMU-sandbox.md`), linked beside
+/// [`VENUS_SECURITY`].
+pub const SECCOMP_DOCS_URL: &str =
+    "https://github.com/justawhitebloodcell/virt-oxide/wiki/Venus-and-the-QEMU-sandbox";
 
 /// `venus` ("Property 'virtio-vga.venus' not found").
 pub fn display_device_checks(accel: Accel, qemu: Option<&crate::host::Qemu3d>) -> Vec<Check> {

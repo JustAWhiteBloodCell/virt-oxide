@@ -308,11 +308,10 @@ can pick another.
 > (`spawn` and `elevateprivileges` allowed; see Set Up 3D Acceleration
 > below), and the render server runs the host's GPU driver on what the guest
 > sends it. Don't use Venus for security research or with guests you don't
-> trust: use virgl or Basic 2D there. On seccomp:
-> [the kernel's seccomp documentation](https://docs.kernel.org/userspace-api/seccomp_filter.html)
-> and QEMU's `-sandbox` option
-> ([QEMU invocation](https://www.qemu.org/docs/master/system/invocation.html)).
-> Settings and Set Up 3D say the same where Venus is turned on.
+> trust: use Basic 2D there. Why the sandbox matters and exactly what Venus
+> gives up: [Venus and the QEMU sandbox](https://github.com/justawhitebloodcell/virt-oxide/wiki/Venus-and-the-QEMU-sandbox)
+> on the wiki. Settings and Set Up 3D say the same where Venus is turned on,
+> with a **Why This Matters** button to that page.
 
 Under **PCI passthrough**, ticking a card passes it through with its other
 functions (its HDMI audio) as managed hostdevs, so libvirt binds them to
