@@ -26,8 +26,12 @@ passes. If a feature has no test, adding one comes before changing it.
 Known traps, each covered by a test:
 
 - GPUI's `on_hover` treats a key press as the pointer leaving unless the
-  element sets `HoverListenerMode::InputModalityIndependent` (console grab,
-  `tests/console.rs`).
+  element sets `HoverListenerMode::InputModalityIndependent`. (The console
+  no longer grabs on hover; typing keeping the grab is still tested in
+  `tests/console.rs`.)
+- An element's `on_mouse_move` only fires while the pointer is over it. A
+  captured console listens with `window.on_mouse_event` so moves past its
+  edge still reach the guest.
 - Rows in a flex column shrink unless they are `flex_none()` (library,
   `tests/hosts.rs`).
 - A flex child that holds long text needs `min_w_0()` or it widens the
@@ -80,12 +84,12 @@ each new one.
 | Installer disc stayed in, CD booted first | `finishing_an_install_ejects_the_installer_once`, `tests/boot.rs` |
 | Adding a remote lost This computer; no reorder/remove | `adding_a_remote_keeps_this_computer`, `hosts_move_and_go_and_that_is_remembered` |
 | New VM defaulted to a remote host | `the_new_vm_wizard_starts_on_this_computer` |
-| Keys needed a click first | `pointing_at_the_console_sends_input_without_a_click`, `keys_follow_the_pointer_with_a_relative_mouse_too` |
-| Typing dropped console focus | the same two tests (they type and check the grab holds) |
+| Keys needed a click first (later reversed by Will: a click captures, see below) | `the_console_takes_nothing_until_a_click_captures_it` |
+| Typing dropped console focus | `the_console_takes_nothing_until_a_click_captures_it`, `a_relative_mouse_is_captured_by_a_click_and_moves_by_what_the_hand_moves` (they type and check the grab holds) |
 | `\|` typed `\\`; bhyve Backspace | `sends_scancodes_once_the_server_offers_extended_key_events`, `backspace_and_shifted_symbols_have_scancodes` |
 | Help did nothing | `help_explains_each_step`, `help_explains_the_page_that_is_open` |
 | Buttons gave no hover/press feedback | `buttons_lighten_under_the_pointer_and_dim_when_pressed` |
-| Crosshair over a grabbed console | `pointing_at_the_console_sends_input_without_a_click` |
+| Crosshair over a grabbed console | `the_console_takes_nothing_until_a_click_captures_it` |
 | Guest didn't resize with the window (spice-vdagent) | `the_guest_is_asked_to_fit_the_console`, `the_guest_resizes_to_fit_the_console` |
 | Library rows squashed in a short window | `rows_keep_their_height_in_a_short_window` |
 | Window size not remembered (VMware remembers) | `resizing_the_window_is_remembered`, `open_tabs_come_back_at_the_next_start`, `a_vms_window_comes_back_at_its_last_size` |
@@ -128,6 +132,7 @@ each new one.
 | Tray icon was the full-colour app icon; wanted a monochrome glyph | `the_tray_icon_is_a_monochrome_glyph_the_panel_can_recolour`, `the_tray_shows_the_monochrome_glyph`, `a_build_outside_a_package_gets_an_entry_and_icon`, `tray_glyph` snapshot |
 | User guide had no screenshots (wanted markers on them) | `tests/guide.rs` (`docs/images/`, numbered markers via `SnapContext::render_marked`), `a_marker_on_something_not_drawn_fails` |
 | Super/Alt+Tab went to the host while the console had the grab (wanted it optional) | `the_desktops_shortcuts_go_to_the_guest_while_the_console_has_the_grab`, `system_keys_can_be_left_with_the_desktop_and_that_is_remembered`, `edit_says_whether_system_keys_go_to_the_vm` |
+| Pointing at the console captured it and forwarded moves "like a touchscreen"; mouse capture didn't hold the pointer | `the_console_takes_nothing_until_a_click_captures_it`, `a_relative_mouse_is_captured_by_a_click_and_moves_by_what_the_hand_moves` |
 | Wanted OVF/OVA import and export working | `tests/ovf_export.rs` (`an_exported_vm_reads_back_as_the_same_vm`, `export_writes_an_ova_with_the_descriptor_first_and_a_manifest_that_checks_out`, `export_to_an_ovf_puts_the_files_beside_it`), `tests/ova.rs` (`an_ovf_is_read_with_the_files_beside_it`, `a_damaged_package_is_caught_by_its_manifest`, `gzipped_disks_are_unpacked_uncompressed`, `a_virtualbox_appliance_keeps_its_os_firmware_and_adapter`), `vo-ui/tests/export_ovf.rs`, `open_a_virtual_machine_imports_an_ovf_you_pick`, real stack `a_vm_exported_to_ova_comes_back_in` |
 | Wanted DOS and Windows 9x run the best way QEMU can (emulated), with the engine/architecture picked in an advanced mode | `vo-core/tests/retro_pc.rs` (`dos_and_windows_9x_run_emulated_on_a_pc_of_their_time`, `kvm_can_still_be_picked_and_windows_9x_is_warned`, `a_qemu_without_period_devices_gets_ones_it_has`), `windows_98_is_emulated_and_advanced_picks_the_engine_arch_and_cpu`, `a_dos_boot_floppy_goes_in_the_floppy_drive`, `a_floppy_drive_takes_and_ejects_a_disk_image`, `wizard_ready_windows_98_advanced` and `settings_floppy_page` snapshots, real stack `dos_and_windows_9x_start_as_period_pcs` |
 | Wanted to choose the name shared folders are mounted by | `a_folder_is_named_when_it_is_added`, `a_shared_folder_is_renamed_from_its_row`, `a_shared_folder_can_be_renamed`, `a_folder_name_the_guest_cant_use_is_explained`, `a_long_folder_name_is_cut_to_a_tag_virtiofs_takes`, `settings_folders_page` and `settings_folders_renaming` snapshots |

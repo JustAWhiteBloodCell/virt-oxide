@@ -390,10 +390,35 @@ impl Session {
             .write(&mut body);
             self.send_input(inputs_client::MOUSE_MOTION, &body);
         }
-        let mut state = old.buttons;
+        self.send_buttons(old.buttons, buttons);
+        *p = Pointer { buttons, x, y };
+    }
+
+    /// Relative motion in guest pixels and held buttons, for a guest in
+    /// server mouse mode with the host pointer locked: the guest moves its
+    /// pointer by this much, wherever it is.
+    pub fn motion(&self, buttons: u8, dx: i32, dy: i32) {
+        let mut p = self.shared.pointer.lock().expect("pointer");
+        if dx != 0 || dy != 0 {
+            let mut body = Vec::new();
+            MouseMotion {
+                dx,
+                dy,
+                buttons_state: u16::from(p.buttons),
+            }
+            .write(&mut body);
+            self.send_input(inputs_client::MOUSE_MOTION, &body);
+        }
+        self.send_buttons(p.buttons, buttons);
+        p.buttons = buttons;
+    }
+
+    /// Presses and releases what changed from `old` to `buttons`.
+    fn send_buttons(&self, old: u8, buttons: u8) {
+        let mut state = old;
         for bit in 0..5u8 {
             let mask = 1 << bit;
-            if (old.buttons ^ buttons) & mask == 0 {
+            if (old ^ buttons) & mask == 0 {
                 continue;
             }
             state ^= mask;
@@ -410,7 +435,6 @@ impl Session {
             };
             self.send_input(kind, &body);
         }
-        *p = Pointer { buttons, x, y };
     }
 
     fn send_input(&self, kind: u16, body: &[u8]) {

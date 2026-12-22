@@ -194,18 +194,50 @@ fn clicking_in_the_console_grabs_and_clicks_in_the_guest(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn pointing_at_the_console_sends_input_without_a_click(cx: &mut TestAppContext) {
-    // VMware's "grab when the pointer enters": with an absolute pointer
-    // (VNC, or SPICE with its agent or a tablet) there's nothing to trap,
-    // so the guest gets the pointer and keys while it's over the console.
+fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) {
+    // Will: "it auto captures relative mouse input, no bueno. if i put my
+    // mouse inside the console area it says ctrl+alt to release but
+    // immediately its forwarding inside like its a touchscreen". As in
+    // VMware: pointing sends nothing, a click captures mouse and keyboard,
+    // Ctrl+Alt lets go.
     let h = fixtures::local_system();
     let (view, cx) = window(h.clone(), cx);
+    let captures = watch_pointer_capture(cx);
     open_console(&view, cx);
     let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
     let b = cx.debug_bounds("console").unwrap();
     cx.simulate_mouse_move(b.center(), None, Modifiers::none());
     cx.run_until_parked();
-    assert!(console.read_with(cx, |c, _| c.grabbed()), "no click needed");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        !console.read_with(cx, |c, _| c.grabbed()),
+        "pointing isn't a click"
+    );
+    assert!(
+        !h.console_input("win11-dev")
+            .iter()
+            .any(|i| matches!(i, Input::Pointer { .. })),
+        "the guest sees nothing of the pointer"
+    );
+    assert_eq!(
+        view.read_with(cx, |w, cx| w.console_hint(cx)),
+        Some("Click in the console or press Ctrl+G to send input to the VM".into())
+    );
+    cx.simulate_keystrokes("a");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!h.console_input("win11-dev").contains(&key(true, 0x61)));
+
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    assert_eq!(
+        captures.borrow().as_slice(),
+        [(true, false)],
+        "the pointer is held in the console (absolute)"
+    );
+    assert_eq!(
+        view.read_with(cx, |w, cx| w.console_hint(cx)),
+        Some("Press Ctrl+Alt to release input".into())
+    );
     // The pointer stays an arrow, not a crosshair (Will: "it shows a
     // crosshair when I'm clicking the VM despite abs positioning").
     assert_eq!(
@@ -214,24 +246,54 @@ fn pointing_at_the_console_sends_input_without_a_click(cx: &mut TestAppContext) 
     );
     wait_for_input(&h, "win11-dev", |got| {
         got.iter()
-            .any(|i| matches!(i, Input::Pointer { buttons: 0, .. }))
+            .any(|i| matches!(i, Input::Pointer { buttons: 1, .. }))
     });
-    cx.simulate_keystrokes("a");
-    wait_for_input(&h, "win11-dev", |got| got.contains(&key(true, 0x61)));
     // Typing doesn't let go: keys and the frames they cause leave the
     // console grabbed.
     for _ in 0..5 {
         cx.simulate_keystrokes("shift-\\ b enter backspace");
         cx.run_until_parked();
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20));
         cx.run_until_parked();
         assert!(console.read_with(cx, |c, _| c.grabbed()), "still grabbed");
     }
-    // Pointing back at the app gives it the keyboard back.
+    // Pushing against the edge (the pointer is held, so it can't leave)
+    // keeps the capture and the guest's pointer at the edge.
     let toolbar = cx.debug_bounds("tool-power-on").unwrap();
     cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
     cx.run_until_parked();
+    assert!(
+        console.read_with(cx, |c, _| c.grabbed()),
+        "held until Ctrl+Alt"
+    );
+    wait_for_input(&h, "win11-dev", |got| {
+        matches!(
+            got.last(),
+            Some(Input::Pointer {
+                buttons: 0,
+                y: 0,
+                ..
+            })
+        )
+    });
+
+    cx.simulate_modifiers_change(Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    });
+    cx.simulate_modifiers_change(Modifiers::none());
     assert!(!console.read_with(cx, |c, _| c.grabbed()));
+    assert_eq!(captures.borrow().last(), Some(&(false, false)), "let go");
+    let before = h.console_input("win11-dev").len();
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        h.console_input("win11-dev").len(),
+        before,
+        "nothing after release"
+    );
     cx.simulate_keystrokes("ctrl-w");
     assert_eq!(view.read_with(cx, |w, _| w.tab_titles().join(",")), "Home");
 }
@@ -503,34 +565,87 @@ fn leaving_the_console_leaves_full_screen(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn keys_follow_the_pointer_with_a_relative_mouse_too(cx: &mut TestAppContext) {
-    // A SPICE guest with no tablet or agent only takes mouse movements, so
-    // the pointer can't be trapped; the keyboard still goes to the guest
-    // while the pointer is over it, without a click.
+fn a_relative_mouse_is_captured_by_a_click_and_moves_by_what_the_hand_moves(
+    cx: &mut TestAppContext,
+) {
+    // A SPICE guest with no tablet or agent only takes mouse movements.
+    // Pointing still sends nothing; a click locks the host pointer and the
+    // guest gets the motion, also where the platform reports it itself
+    // (a locked pointer on Wayland never moves).
     let h = fixtures::local_system()
         .with_domain(fixtures::ARCH_GPU_XML, PowerState::Running)
         .with_server_mouse_only();
     let (view, cx) = window(h.clone(), cx);
+    let captures = watch_pointer_capture(cx);
     wait_until(&view, cx, "domains", |w, _| !w.hosts()[0].vms.is_empty());
     view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
-    wait_until(&view, cx, "console", |w, _| w.active_console().is_some());
+    wait_until(&view, cx, "console picture", |w, cx| {
+        w.active_console().is_some_and(|c| c.read(cx).has_picture())
+    });
     let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
     let b = cx.debug_bounds("console").unwrap();
-    // Wait for the first picture, which sets where the guest is drawn.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !console.read_with(cx, |c, _| c.grabbed()) {
-        assert!(std::time::Instant::now() < deadline, "no click needed");
-        cx.simulate_mouse_move(b.center(), None, Modifiers::none());
-        cx.run_until_parked();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!console.read_with(cx, |c, _| c.grabbed()));
+    let moved = |h: &FakeHypervisor| {
+        h.spice_input("arch-gpu")
+            .iter()
+            .filter(|i| matches!(i, vo_spice::fake::Input::Motion { .. }))
+            .count()
+    };
+    assert_eq!(moved(&h), 0, "pointing moves nothing in the guest");
+
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    assert_eq!(
+        captures.borrow().as_slice(),
+        [(true, true)],
+        "locked, relative"
+    );
     cx.simulate_keystrokes("a b c");
     cx.run_until_parked();
     assert!(console.read_with(cx, |c, _| c.grabbed()), "typing keeps it");
-    let toolbar = cx.debug_bounds("tool-power-on").unwrap();
-    cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
-    cx.run_until_parked();
+
+    // Motion the platform reports for the locked pointer reaches the guest.
+    cx.update(|_, _| PENDING_MOTION.with(|m| m.set((12.0, -7.0))));
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        let got = h.spice_input("arch-gpu");
+        let (dx, dy) = got.iter().fold((0, 0), |(x, y), i| match i {
+            vo_spice::fake::Input::Motion { dx, dy } => (x + dx, y + dy),
+            _ => (x, y),
+        });
+        if (dx, dy) != (0, 0) {
+            // In guest pixels: the console shows the guest scaled.
+            let (gw, gh) = console.read_with(cx, |c, _| c.guest_size()).unwrap();
+            let shown = (f32::from(b.size.width) / f32::from(gw))
+                .min(f32::from(b.size.height) / f32::from(gh));
+            let scale = 1.0 / shown;
+            let want = ((12.0 * scale).round() as i32, (-7.0 * scale).round() as i32);
+            assert!(
+                (dx - want.0).abs() <= 1 && (dy - want.1).abs() <= 1,
+                "{dx},{dy} vs {want:?}"
+            );
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "no motion: {got:?}"
+        );
+        cx.executor().advance_clock(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    cx.simulate_modifiers_change(Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    });
+    cx.simulate_modifiers_change(Modifiers::none());
     assert!(!console.read_with(cx, |c, _| c.grabbed()), "given back");
+    assert_eq!(captures.borrow().last(), Some(&(false, true)));
 }
 
 #[gpui::test]
@@ -1098,4 +1213,41 @@ fn switching_clipboard_sharing_off_in_settings_stops_it_at_once(cx: &mut TestApp
     });
     // It is what the host now has for the VM, not only the console's say.
     assert!(view.read_with(cx, |w, _| !w.active_config().unwrap().clipboard_shared()));
+}
+
+thread_local! {
+    /// Motion the fake platform reports for a locked pointer, once.
+    static PENDING_MOTION: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0.0, 0.0)) };
+}
+
+/// Records each pointer capture as (held, relative): `true` when taken,
+/// `false` when let go, in place of the desktop's.
+fn watch_pointer_capture(
+    cx: &mut VisualTestContext,
+) -> std::rc::Rc<std::cell::RefCell<Vec<(bool, bool)>>> {
+    struct Held(std::rc::Rc<std::cell::RefCell<Vec<(bool, bool)>>>, bool);
+    impl vo_ui::host_keys::PointerCapture for Held {
+        fn take_motion(&mut self) -> Option<(f64, f64)> {
+            Some(PENDING_MOTION.with(|m| m.replace((0.0, 0.0))))
+        }
+        fn reports_motion(&self) -> bool {
+            self.1
+        }
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push((false, self.1));
+        }
+    }
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let l = log.clone();
+    cx.update(|window, cx| {
+        window.activate_window();
+        vo_ui::host_keys::set_pointer_capturer(cx, move |_, _, relative| {
+            l.borrow_mut().push((true, relative));
+            Some(Box::new(Held(l.clone(), relative)) as Box<dyn vo_ui::host_keys::PointerCapture>)
+        })
+    });
+    cx.run_until_parked();
+    log
 }

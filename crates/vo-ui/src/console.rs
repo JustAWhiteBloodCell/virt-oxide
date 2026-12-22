@@ -2,7 +2,10 @@
 //! with keyboard and mouse going to the guest while it has the grab.
 //!
 //! Grabbing works like VMware Workstation: click in the console or press
-//! Ctrl+G to send input to the VM, press Ctrl+Alt to get it back. While the
+//! Ctrl+G to send input to the VM, press Ctrl+Alt to get it back. Pointing
+//! at the console sends it nothing. While grabbed the host pointer is held
+//! in the console (`host_keys`): confined for an absolute pointer, locked
+//! with its motion sent for a relative one. While the
 //! console has the grab every key goes to the guest, app shortcuts included,
 //! and (unless Edit > Send System Keys to the VM is off) the desktop's own
 //! shortcuts such as Super and Alt+Tab too (`host_keys`).
@@ -14,16 +17,15 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Corners, EventEmitter, FocusHandle, KeyDownEvent,
-    KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, RenderImage, ScrollEvent, Window, canvas, div, point, prelude::*,
-    px, size,
+    Bounds, ClipboardItem, Context, Corners, EventEmitter, FocusHandle, KeyDownEvent, KeyUpEvent,
+    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, RenderImage, ScrollEvent, Window, canvas, div, point, prelude::*, px, size,
 };
 use vo_core::console::{Console, ConsoleEvent, Graphics};
 use vo_vnc::damage::Tile;
 use vo_vnc::keysym;
 
-use crate::host_keys::HostKeysGrab;
+use crate::host_keys::{HostKeysGrab, PointerCapture};
 use crate::theme::Theme;
 
 /// What the console tells the main window.
@@ -75,6 +77,15 @@ pub struct ConsoleView {
     system_keys: Rc<Cell<bool>>,
     /// The desktop's shortcuts, held for the guest while grabbed.
     host_keys: Option<HostKeysGrab>,
+    /// The host pointer, held in the console while grabbed, and whether
+    /// it is locked for relative motion.
+    captured: Option<(Box<dyn PointerCapture>, bool)>,
+    /// Where the host pointer was last seen, for relative motion.
+    last: Option<Point<Pixels>>,
+    /// Motion smaller than a guest pixel, carried to the next move.
+    rest: (f32, f32),
+    /// Polls a locked pointer's motion where the platform reports it.
+    motion_poll: Option<gpui::Task<()>>,
 }
 
 impl EventEmitter<ConsoleViewEvent> for ConsoleView {}
@@ -114,6 +125,10 @@ impl ConsoleView {
             typing: None,
             system_keys: Rc::new(Cell::new(true)),
             host_keys: None,
+            captured: None,
+            last: None,
+            rest: (0., 0.),
+            motion_poll: None,
         }
     }
 
@@ -137,14 +152,76 @@ impl ConsoleView {
     /// Holds the desktop's shortcuts while the guest has the keyboard, the
     /// preference is on and the window is in front; gives them back
     /// otherwise.
-    fn sync_host_keys(&mut self, window: &Window, cx: &App) {
-        let want = self.grabbed && self.system_keys.get() && window.is_window_active();
+    fn sync_host_keys(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let active = window.is_window_active();
+        let want = self.grabbed && self.system_keys.get() && active;
         if want != self.host_keys.is_some() {
             self.host_keys = if want {
                 crate::host_keys::grab(window, cx)
             } else {
                 None
             };
+        }
+        // The pointer is held while grabbed and in front, locked when the
+        // guest takes relative motion (which can change mid-session).
+        let relative = !self.console.absolute_pointer();
+        let want = self.grabbed && active;
+        let held = self.captured.as_ref().map(|(_, r)| *r);
+        if held != want.then_some(relative) {
+            self.captured = None;
+            self.motion_poll = None;
+            self.last = None;
+            if want {
+                let area = self.painted.get();
+                self.captured = crate::host_keys::capture_pointer(window, area, relative, cx)
+                    .map(|c| (c, relative));
+                if relative {
+                    self.poll_motion(cx);
+                }
+            }
+        }
+    }
+
+    /// Sends a locked pointer's motion, where the platform reports it
+    /// rather than moving the pointer (Wayland), every few milliseconds.
+    fn poll_motion(&mut self, cx: &mut Context<Self>) {
+        self.motion_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(8))
+                    .await;
+                let more = this.update(cx, |v, _| {
+                    let Some((c, true)) = v.captured.as_mut() else {
+                        return false;
+                    };
+                    let Some((dx, dy)) = c.take_motion() else {
+                        return false; // Motion arrives as pointer moves.
+                    };
+                    v.send_motion(dx as f32, dy as f32);
+                    true
+                });
+                if !matches!(more, Ok(true)) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Moves a relative guest pointer by host logical pixels, scaled to
+    /// the guest's pixels as the console shows them.
+    fn send_motion(&mut self, dx: f32, dy: f32) {
+        let (Some((gw, _)), b) = (self.guest, self.painted.get()) else {
+            return;
+        };
+        if b.size.width <= px(0.) {
+            return;
+        }
+        let scale = gw as f32 / f32::from(b.size.width);
+        let (x, y) = (dx * scale + self.rest.0, dy * scale + self.rest.1);
+        let (ix, iy) = (x.round(), y.round());
+        self.rest = (x - ix, y - iy);
+        if ix != 0. || iy != 0. {
+            self.console.motion(self.buttons, ix as i32, iy as i32);
         }
     }
 
@@ -207,6 +284,8 @@ impl ConsoleView {
             ConsoleEvent::Closed(reason) => {
                 self.grabbed = false;
                 self.host_keys = None;
+                self.captured = None;
+                self.motion_poll = None;
                 cx.emit(ConsoleViewEvent::Closed(reason));
             }
         }
@@ -244,6 +323,9 @@ impl ConsoleView {
         }
         self.grabbed = false;
         self.host_keys = None;
+        self.captured = None;
+        self.motion_poll = None;
+        self.last = None;
         for (_, sym) in self.held.drain() {
             self.console.key(false, sym);
         }
@@ -355,16 +437,23 @@ impl ConsoleView {
     }
 
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.painted.get().contains(&ev.position) {
+        if !self.grabbed && !self.painted.get().contains(&ev.position) {
             return;
         }
         // Otherwise the main window takes focus back as the click bubbles.
         cx.stop_propagation();
-        if !self.grabbed {
+        let first = !self.grabbed;
+        if first {
+            // A click captures, as in VMware; the click itself goes to
+            // the guest too.
             self.grab(window, cx);
         }
         self.buttons |= button_bit(ev.button);
-        self.send_pointer(ev.position);
+        if self.relative() {
+            self.console.motion(self.buttons, 0, 0);
+        } else {
+            self.send_pointer(ev.position);
+        }
     }
 
     fn mouse_up(&mut self, ev: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -372,27 +461,57 @@ impl ConsoleView {
             return;
         }
         self.buttons &= !button_bit(ev.button);
-        self.send_pointer(ev.position);
-    }
-
-    fn mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // Pointing at the guest's screen gives it the keyboard and pointer,
-        // as VMware's "grab when the pointer enters" does. A relative
-        // (SPICE server mode) pointer can't be trapped, so it gets moves
-        // while it's over the screen.
-        if !self.grabbed && self.painted.get().contains(&ev.position) {
-            self.grab(window, cx);
-        }
-        if self.grabbed {
+        if self.relative() {
+            self.console.motion(self.buttons, 0, 0);
+        } else {
             self.send_pointer(ev.position);
         }
     }
 
-    /// The pointer left the console: input goes back to the app, unless a
-    /// button is held (a drag that strays outside).
-    fn hover(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
-        if !*hovered && self.grabbed && self.buttons == 0 {
-            self.release(cx);
+    /// Whether the guest takes relative motion (SPICE server mouse mode).
+    fn relative(&self) -> bool {
+        !self.console.absolute_pointer()
+    }
+
+    fn mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+        // Pointing sends nothing: only a click (or Ctrl+G) captures.
+        if !self.grabbed {
+            return;
+        }
+        let area = self.painted.get();
+        if !self.relative() {
+            // Held to the console: where the platform can, the pointer is
+            // put back inside; the guest's stays at the edge either way.
+            if !area.contains(&ev.position)
+                && let Some((c, _)) = self.captured.as_mut()
+            {
+                c.warp(clamp_to(area, ev.position));
+            }
+            self.send_pointer(ev.position);
+            return;
+        }
+        if let Some((c, true)) = &self.captured
+            && c.reports_motion()
+        {
+            return; // Locked: the platform reports the motion (Wayland).
+        }
+        let last = self.last.replace(ev.position);
+        if let Some(last) = last {
+            self.send_motion(
+                f32::from(ev.position.x - last.x),
+                f32::from(ev.position.y - last.y),
+            );
+        }
+        // Keep the host pointer away from the edges so motion never stops
+        // (X11): put it back in the middle once it strays.
+        let c = area.center();
+        let far = (ev.position.x - c.x).abs() > area.size.width / 4.
+            || (ev.position.y - c.y).abs() > area.size.height / 4.;
+        if far
+            && let Some((cap, _)) = self.captured.as_mut()
+            && cap.warp(c)
+        {
+            self.last = Some(c);
         }
     }
 
@@ -593,11 +712,24 @@ impl Render for ConsoleView {
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_any_mouse_down(cx.listener(Self::mouse_down))
             .capture_any_mouse_up(cx.listener(Self::mouse_up))
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_hover(cx.listener(Self::hover))
-            // GPUI counts a key press as the pointer leaving; typing into
-            // the guest must not hand the keyboard back.
-            .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+            // Moves anywhere in the window: a captured pointer pushing
+            // past the console's edge still moves the guest's to that edge.
+            .child({
+                let me = me.clone();
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let me = me.clone();
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Bubble {
+                                let _ = me.update(cx, |v, cx| v.mouse_move(ev, window, cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            })
             .on_scroll(cx.listener(Self::scroll))
             .map(|d| match picture {
                 Some((size, tiles)) => d.child(
@@ -657,4 +789,13 @@ impl Render for ConsoleView {
                     .child(format!("Connecting to {}'s display…", self.name)),
             })
     }
+}
+
+/// `at`, moved inside `area` if it is outside.
+fn clamp_to(area: Bounds<Pixels>, at: Point<Pixels>) -> Point<Pixels> {
+    let max = area.bottom_right() - point(px(1.), px(1.));
+    point(
+        at.x.clamp(area.origin.x, max.x.max(area.origin.x)),
+        at.y.clamp(area.origin.y, max.y.max(area.origin.y)),
+    )
 }

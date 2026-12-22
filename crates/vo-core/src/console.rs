@@ -356,6 +356,15 @@ impl Console {
         }
     }
 
+    /// Moves a relative (SPICE server mode) guest pointer by `dx`, `dy`
+    /// guest pixels, with `buttons` held. An absolute guest takes
+    /// positions through [`Console::pointer`] instead.
+    pub fn motion(&self, buttons: u8, dx: i32, dy: i32) {
+        if let Some(s) = &self.spice {
+            s.motion(buttons, dx, dy);
+        }
+    }
+
     /// Offers text copied on the host to the guest. Only SPICE guests
     /// running spice-vdagent take it; it's ignored otherwise.
     /// Nothing crosses while sharing is off.

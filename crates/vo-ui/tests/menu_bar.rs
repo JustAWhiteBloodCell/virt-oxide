@@ -107,9 +107,9 @@ fn edit_opens_the_palette_and_help_says_what_this_is(cx: &mut TestAppContext) {
     click(cx, "menu-item-about-virt-oxide");
     let notice = view.read_with(cx, |w, _| w.notice().map(str::to_owned));
     assert!(
-        notice
-            .as_deref()
-            .is_some_and(|n| n.starts_with("virt-oxide 1")),
+        notice.as_deref().is_some_and(
+            |n| n.starts_with(&format!("virt-oxide {} ", env!("CARGO_PKG_VERSION_MAJOR")))
+        ),
         "{notice:?}"
     );
 }
