@@ -13,10 +13,20 @@ const QEMU_NS: &str = "http://libvirt.org/schemas/domain/qemu/1.0";
 /// The alias virt-oxide gives the video device so the override can find it.
 /// libvirt requires user aliases to start with `ua-`.
 const VIDEO_ALIAS: &str = "ua-video0";
-/// libvirt's own sandbox (`qemu_command.c`) without `spawn=deny`, which
-/// would stop QEMU starting virglrenderer's render server. The render
-/// server inherits it.
-pub const VENUS_SANDBOX: &str = "on,obsolete=deny,elevateprivileges=deny,resourcecontrol=deny";
+/// What the build before the QEMU wrapper gave Venus VMs: libvirt's own
+/// sandbox (`qemu_command.c`) without `spawn=deny`, in place of libvirt's.
+/// Only removed now, when a VM moves to the wrapper.
+const OLD_VENUS_SANDBOX: &str = "on,obsolete=deny,elevateprivileges=deny,resourcecontrol=deny";
+/// Where Set Up 3D puts virt-oxide's QEMU wrapper: the wrapper for
+/// `/usr/bin/qemu-system-x86_64` is this followed by that path. It runs
+/// the QEMU it is named after, with the same arguments, except as
+/// [`SANDBOX_SPAWN_ENV`] says.
+pub const QEMU_WRAPPER_DIR: &str = "/usr/local/libexec/virt-oxide";
+/// Set to `allow` in a VM's `<qemu:commandline>` environment, it has the
+/// wrapper turn the `spawn=deny` in libvirt's `-sandbox` into
+/// `spawn=allow`, so QEMU can start Venus's render server. Every other
+/// rule of libvirt's sandbox stays, and other VMs aren't touched.
+pub const SANDBOX_SPAWN_ENV: &str = "VIRT_OXIDE_SANDBOX_SPAWN";
 /// Host memory window for Venus blob resources (4 GiB).
 const VENUS_HOSTMEM: &str = "4294967296";
 
@@ -637,9 +647,8 @@ impl Domain {
         self.root.children[at].as_mut_element().expect("an element")
     }
 
-    /// Venus's sandbox on its own (Venus sets it): libvirt's seccomp
-    /// sandbox dropped for this VM and [`VENUS_SANDBOX`] in its place, or
-    /// not.
+    /// Venus's sandbox on its own (Venus sets it): QEMU run through
+    /// virt-oxide's wrapper, told to let this VM's QEMU spawn, or not.
     pub fn set_venus_sandbox(&mut self, on: bool) {
         self.remove_venus_sandbox();
         if on {
@@ -647,29 +656,50 @@ impl Domain {
         }
     }
 
-    /// Venus's render server is a process QEMU starts: libvirt's sandbox
-    /// is dropped for this VM only and put back without `spawn=deny`.
-    fn add_venus_sandbox(&mut self) {
-        let mut del = self.qemu_element("del");
-        del.attributes
-            .insert("capability".into(), "seccomp-sandbox".into());
-        self.qemu_section("capabilities")
-            .children
-            .push(XMLNode::Element(del));
-        let args: Vec<Element> = ["-sandbox", VENUS_SANDBOX]
-            .into_iter()
-            .map(|v| {
-                let mut a = self.qemu_element("arg");
-                a.attributes.insert("value".into(), v.into());
-                a
-            })
-            .collect();
-        self.qemu_section("commandline")
-            .children
-            .extend(args.into_iter().map(XMLNode::Element));
+    /// `<devices><emulator>`, if the XML names one (libvirt's always does).
+    fn emulator_mut(&mut self) -> Option<&mut Element> {
+        self.root
+            .get_mut_child("devices")?
+            .get_mut_child("emulator")
     }
 
+    /// Venus's render server is a process QEMU starts, which libvirt's
+    /// sandbox forbids (`spawn=deny`). The VM runs QEMU through the
+    /// wrapper, and the flag in its environment has the wrapper allow it.
+    fn add_venus_sandbox(&mut self) {
+        if let Some(e) = self.emulator_mut() {
+            let path = e
+                .get_text()
+                .map(|t| t.trim().to_owned())
+                .unwrap_or_default();
+            if path.starts_with('/') && !path.starts_with(QEMU_WRAPPER_DIR) {
+                e.children = vec![XMLNode::Text(format!("{QEMU_WRAPPER_DIR}{path}"))];
+            }
+        }
+        let mut env = self.qemu_element("env");
+        env.attributes
+            .insert("name".into(), SANDBOX_SPAWN_ENV.into());
+        env.attributes.insert("value".into(), "allow".into());
+        self.qemu_section("commandline")
+            .children
+            .push(XMLNode::Element(env));
+    }
+
+    /// Takes the wrapper and its flag away, and what the build before the
+    /// wrapper put in their place (`qemu:del seccomp-sandbox` and a
+    /// `-sandbox` of its own). What anybody else wrote stays.
     fn remove_venus_sandbox(&mut self) {
+        if let Some(e) = self.emulator_mut() {
+            let path = e
+                .get_text()
+                .map(|t| t.trim().to_owned())
+                .unwrap_or_default();
+            if let Some(real) = path.strip_prefix(QEMU_WRAPPER_DIR)
+                && real.starts_with('/')
+            {
+                e.children = vec![XMLNode::Text(real.to_owned())];
+            }
+        }
         let in_qemu =
             |e: &Element, name: &str| e.name == name && e.namespace.as_deref() == Some(QEMU_NS);
         for e in self
@@ -697,8 +727,13 @@ impl Domain {
                     .filter(|n| !matches!(n, XMLNode::Text(t) if t.trim().is_empty()))
                     .peekable();
                 while let Some(n) = it.next() {
+                    if n.as_element().is_some_and(|e| {
+                        e.name == "env" && attr(e, "name") == Some(SANDBOX_SPAWN_ENV)
+                    }) {
+                        continue;
+                    }
                     if value(&n).as_deref() == Some("-sandbox")
-                        && it.peek().and_then(value).as_deref() == Some(VENUS_SANDBOX)
+                        && it.peek().and_then(value).as_deref() == Some(OLD_VENUS_SANDBOX)
                     {
                         it.next();
                         continue;

@@ -264,38 +264,54 @@ fn switching_3d_lets_libvirt_pick_the_3d_display_device_again() {
     }
 }
 
-/// Venus runs in a render server QEMU starts, which libvirt's seccomp
-/// sandbox (`spawn=deny`) forbids. Only a Venus VM is let off that one
-/// rule: libvirt's `-sandbox` is dropped for it and the same sandbox is
-/// put back without `spawn=deny`. Nothing changes on the host.
+const EMULATOR_VM: &str = "<domain type='kvm'>
+  <name>ubuntu</name>
+  <memory unit='KiB'>4194304</memory>
+  <devices>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <graphics type='vnc' port='-1' autoport='yes'/>
+    <video><model type='virtio'/></video>
+  </devices>
+</domain>";
+
+/// Venus's render server is a process QEMU starts, which libvirt's seccomp
+/// sandbox (`spawn=deny`) forbids. The host's sandbox stays on: a Venus VM
+/// runs QEMU through virt-oxide's wrapper, and a flag in its own XML has
+/// the wrapper let QEMU spawn. Everything else libvirt asks of QEMU stays.
 #[test]
 fn venus_keeps_qemus_sandbox_except_starting_the_render_server() {
-    let mut d = vnc();
+    let mut d = Domain::parse(EMULATOR_VM).unwrap();
     d.set_display3d(&Display3d {
         accel: Accel::Venus,
         render_node: None,
     });
     let xml = d.to_xml();
     assert!(
-        xml.contains("<qemu:del capability=\"seccomp-sandbox\""),
-        "libvirt's own -sandbox is dropped: {xml}"
+        xml.contains(&format!(
+            "<emulator>{}/usr/bin/qemu-system-x86_64</emulator>",
+            vo_model::QEMU_WRAPPER_DIR
+        )),
+        "QEMU runs through the wrapper: {xml}"
     );
-    assert!(xml.contains("<qemu:arg value=\"-sandbox\""), "{xml}");
     assert!(
-        xml.contains(
-            "<qemu:arg value=\"on,obsolete=deny,elevateprivileges=deny,resourcecontrol=deny\""
-        ),
-        "every other rule stays: {xml}"
+        xml.contains(&format!(
+            "<qemu:env name=\"{}\" value=\"allow\"",
+            vo_model::SANDBOX_SPAWN_ENV
+        )),
+        "the flag for this VM: {xml}"
     );
-    assert!(!xml.contains("spawn"), "{xml}");
+    // libvirt's sandbox itself is left to libvirt.
+    assert!(!xml.contains("seccomp-sandbox"), "{xml}");
+    assert!(!xml.contains("-sandbox"), "{xml}");
     let again = reparse(&d);
     assert_eq!(again.display3d().accel, Accel::Venus);
 
-    // Setting it twice adds nothing more; virgl needs none of it.
+    // Setting it twice wraps once; virgl and plain 2D need none of it.
     let mut twice = again.clone();
     twice.set_display3d(&again.display3d());
-    assert_eq!(twice.to_xml().matches("value=\"-sandbox\"").count(), 1);
-    assert_eq!(twice.to_xml().matches("seccomp-sandbox").count(), 1);
+    let xml = twice.to_xml();
+    assert_eq!(xml.matches(vo_model::QEMU_WRAPPER_DIR).count(), 1, "{xml}");
+    assert_eq!(xml.matches(vo_model::SANDBOX_SPAWN_ENV).count(), 1, "{xml}");
     for accel in [Accel::Virgl, Accel::Basic] {
         let mut d = again.clone();
         d.set_display3d(&Display3d {
@@ -303,20 +319,50 @@ fn venus_keeps_qemus_sandbox_except_starting_the_render_server() {
             render_node: None,
         });
         let xml = d.to_xml();
-        assert!(!xml.contains("sandbox"), "{accel:?}: {xml}");
-        assert!(!xml.contains("qemu:capabilities"), "{accel:?}: {xml}");
+        assert!(
+            xml.contains("<emulator>/usr/bin/qemu-system-x86_64</emulator>"),
+            "{accel:?}: QEMU is run directly again: {xml}"
+        );
+        assert!(
+            !xml.contains(vo_model::SANDBOX_SPAWN_ENV),
+            "{accel:?}: {xml}"
+        );
+        assert!(!xml.contains("qemu:commandline"), "{accel:?}: {xml}");
     }
 }
 
-/// QEMU arguments and capability changes made by hand stay when Venus
-/// comes and goes.
+/// VMs given Venus by the build before the wrapper (libvirt's sandbox
+/// capability dropped, a `-sandbox` of our own) move to the wrapper.
+#[test]
+fn venus_vms_from_before_the_wrapper_move_to_it() {
+    let old = "<domain type='kvm' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>
+  <name>old</name>
+  <memory unit='KiB'>4194304</memory>
+  <devices><emulator>/usr/bin/qemu-system-x86_64</emulator><graphics type='vnc' port='-1' autoport='yes'/></devices>
+  <qemu:commandline>
+    <qemu:arg value='-sandbox'/>
+    <qemu:arg value='on,obsolete=deny,elevateprivileges=deny,resourcecontrol=deny'/>
+  </qemu:commandline>
+  <qemu:capabilities><qemu:del capability='seccomp-sandbox'/></qemu:capabilities>
+</domain>";
+    let mut d = Domain::parse(old).unwrap();
+    d.set_venus_sandbox(true);
+    let xml = d.to_xml();
+    assert!(!xml.contains("seccomp-sandbox"), "{xml}");
+    assert!(!xml.contains("-sandbox"), "{xml}");
+    assert!(!xml.contains("qemu:capabilities"), "{xml}");
+    assert!(xml.contains(vo_model::SANDBOX_SPAWN_ENV), "{xml}");
+}
+
+/// QEMU arguments, environment and capability changes made by hand, and an
+/// emulator of the admin's choosing, stay when Venus comes and goes.
 #[test]
 fn venus_leaves_hand_made_qemu_arguments_alone() {
     let own = "<domain type='kvm' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>
   <name>tuned</name>
   <memory unit='KiB'>4194304</memory>
-  <devices><graphics type='vnc' port='-1' autoport='yes'/></devices>
-  <qemu:commandline><qemu:arg value='-overcommit'/><qemu:arg value='cpu-pm=on'/></qemu:commandline>
+  <devices><emulator>/opt/qemu/bin/qemu-system-x86_64</emulator><graphics type='vnc' port='-1' autoport='yes'/></devices>
+  <qemu:commandline><qemu:arg value='-overcommit'/><qemu:arg value='cpu-pm=on'/><qemu:env name='MESA_DEBUG' value='1'/></qemu:commandline>
   <qemu:capabilities><qemu:add capability='blockdev'/></qemu:capabilities>
 </domain>";
     let mut d = Domain::parse(own).unwrap();
@@ -324,9 +370,22 @@ fn venus_leaves_hand_made_qemu_arguments_alone() {
         accel: Accel::Venus,
         render_node: None,
     });
+    assert!(
+        d.to_xml().contains(&format!(
+            "{}/opt/qemu/bin/qemu-system-x86_64",
+            vo_model::QEMU_WRAPPER_DIR
+        )),
+        "{}",
+        d.to_xml()
+    );
     d.set_display3d(&Display3d::default());
     let xml = d.to_xml();
     assert!(xml.contains("cpu-pm=on"), "{xml}");
+    assert!(xml.contains("MESA_DEBUG"), "{xml}");
     assert!(xml.contains("capability=\"blockdev\""), "{xml}");
-    assert!(!xml.contains("sandbox"), "{xml}");
+    assert!(
+        xml.contains("<emulator>/opt/qemu/bin/qemu-system-x86_64</emulator>"),
+        "{xml}"
+    );
+    assert!(!xml.contains(vo_model::SANDBOX_SPAWN_ENV), "{xml}");
 }

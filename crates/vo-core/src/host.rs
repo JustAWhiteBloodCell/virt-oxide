@@ -229,6 +229,9 @@ pub struct Qemu3d {
     pub gl: Vec<String>,
     /// One of them takes `venus`.
     pub venus: bool,
+    /// virt-oxide's QEMU wrapper, which Venus VMs run QEMU through, is
+    /// installed for it (Set Up 3D does that).
+    pub wrapper: bool,
 }
 
 impl HostCommand {
@@ -1001,15 +1004,16 @@ where
         }
         let found = self.emulator().filter(|_| !help.is_empty()).map(|path| {
             let gl = crate::nic::gl_devices(help);
-            let venus = !gl.is_empty()
-                && crate::host_3d::run(
-                    &self.uri(),
-                    crate::host_3d::VENUS_CHECK,
-                    &[("QEMU", &path)],
-                    false,
-                )
-                .is_ok_and(|o| o.contains("venus=1"));
-            Qemu3d { gl, venus }
+            let out = crate::host_3d::run(
+                &self.uri(),
+                crate::host_3d::VENUS_CHECK,
+                &[("QEMU", &path)],
+                false,
+            )
+            .unwrap_or_default();
+            let venus = !gl.is_empty() && out.contains("venus=1");
+            let wrapper = out.contains("wrapper=1");
+            Qemu3d { gl, venus, wrapper }
         });
         *self.qemu_3d.borrow_mut() = Some(found.clone());
         found

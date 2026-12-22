@@ -78,7 +78,9 @@ fn set_up_fedora() -> Probe {
         root: true,
         gl_devices: vec!["virtio-gpu-gl-pci".into(), "virtio-vga-gl".into()],
         venus: true,
-        seccomp: Some(false),
+        // libvirt's sandbox stays on; the wrapper lets Venus VMs spawn.
+        seccomp: Some(true),
+        wrapper: true,
         groups: vec!["qemu".into(), "kvm".into(), "render".into()],
         render_server: Some("/usr/libexec/virgl_render_server".into()),
         vulkan: vec!["lvp".into(), "radeon".into()],

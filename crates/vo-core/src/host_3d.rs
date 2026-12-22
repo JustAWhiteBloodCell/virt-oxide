@@ -5,11 +5,13 @@
 //!   are a separate package. Without them libvirt quietly gives a 3D VM a
 //!   2D `virtio-vga`, which then refuses `venus`.
 //! - Venus runs in virglrenderer's render server, a process QEMU starts.
-//!   libvirt's seccomp sandbox (`spawn=deny`) forbids that; Venus VMs carry
-//!   their own sandbox without that one rule (see `vo_model::display`), so
-//!   the host's stays as it is. SELinux (`setpgid` for `svirt_t`) and
-//!   AppArmor (the render server, Vulkan drivers and `/dev/dri`) block it
-//!   too.
+//!   libvirt's seccomp sandbox (`spawn=deny`) forbids that. The host's
+//!   sandbox stays on: Venus VMs run QEMU through a wrapper setup installs
+//!   ([`qemu_wrapper`]), which turns that one rule into `spawn=allow` for
+//!   VMs whose XML asks for it (`vo_model::SANDBOX_SPAWN_ENV`). SELinux
+//!   (`setpgid` for `svirt_t`) and AppArmor (the render server, Vulkan
+//!   drivers and `/dev/dri`) block it too, and need telling the wrapper is
+//!   QEMU.
 //! - The emulator's user needs the GPU's render node, which some
 //!   distributions give only to the `render` group.
 //!
@@ -41,6 +43,18 @@ macro_rules! venus_check {
     };
 }
 
+/// A shell function: prints `wrapper=1` if virt-oxide's wrapper for
+/// `$QEMU` is installed (under `$R`), and is this version of it.
+macro_rules! wrapper_check {
+    () => {
+        r#"wrapper_check() {
+  w="${R:-}/usr/local/libexec/virt-oxide$QEMU"
+  if [ -x "$w" ] && grep -qs '^# virt-oxide qemu wrapper 1$' "$w"; then echo "wrapper=1"; fi
+}
+"#
+    };
+}
+
 /// Prints what Venus needs on this host, a `key=value` a line. Reads files
 /// under `$ROOT` (empty: `/`) so tests can give it a made-up host, and
 /// asks `$QEMU` (the emulator libvirt uses) which devices it has.
@@ -49,6 +63,7 @@ pub const PROBE_SCRIPT: &str = concat!(
 R="${ROOT:-}"
 "#,
     venus_check!(),
+    wrapper_check!(),
     r#"
 osf() { sed -n "s/^$1=//p" "$R/etc/os-release" 2>/dev/null | head -n 1 | tr -d "\"'"; }
 echo "os=$(osf ID)"
@@ -58,6 +73,7 @@ if [ -n "${QEMU:-}" ] && command -v "$QEMU" >/dev/null 2>&1; then
   echo "qemu=$QEMU"
   "$QEMU" -device help 2>/dev/null | sed -n 's/^name "\(virtio-[a-z-]*-gl\(-[a-z]*\)\{0,1\}\)", bus PCI.*/device=\1/p'
   venus_check
+  wrapper_check
 fi
 conf="$R/etc/libvirt/qemu.conf"
 conf_user=
@@ -77,7 +93,7 @@ done
 for n in "$R"/dev/dri/renderD*; do
   [ -e "$n" ] || continue
   b=${n##*/}
-  echo "render=${n#"$R"} $(stat -L -c '%a %G' "$n") $(cat "$R/sys/class/drm/$b/device/vendor" 2>/dev/null)"
+  echo "render=${n#"$R"} $(stat -L -c '%a %G' "$n" 2>/dev/null || stat -L -f '%Lp %Sg' "$n") $(cat "$R/sys/class/drm/$b/device/vendor" 2>/dev/null)"
 done
 for p in "$R"/usr/libexec/virgl_render_server "$R"/usr/local/libexec/virgl_render_server \
   "$R"/usr/lib/virgl_render_server "$R"/usr/lib64/virgl_render_server \
@@ -90,7 +106,7 @@ done
 if [ -r "$R/sys/fs/selinux/enforce" ]; then
   echo "selinux=$(cat "$R/sys/fs/selinux/enforce")"
   if [ -z "$R" ] && [ "$(id -u)" = 0 ] && command -v semodule >/dev/null 2>&1; then
-    if semodule -l 2>/dev/null | grep -q '^virt_oxide_venus'; then echo "se_module=1"; else echo "se_module=0"; fi
+    if semodule -l 2>/dev/null | grep -q '^virt_oxide_qemu'; then echo "se_module=1"; else echo "se_module=0"; fi
   fi
 fi
 a="$R/etc/apparmor.d/abstractions/libvirt-qemu"
@@ -102,15 +118,92 @@ if [ "$(cat "$R/sys/module/apparmor/parameters/enabled" 2>/dev/null)" = Y ] && [
     echo "aa_file=/etc/apparmor.d/local/abstractions/libvirt-qemu"
   fi
   for f in "$R"/etc/apparmor.d/abstractions/libvirt-qemu.d/virt-oxide-venus "$R"/etc/apparmor.d/local/abstractions/libvirt-qemu; do
-    grep -qs '^# virt-oxide venus 1$' "$f" && echo "aa_ours=1"
+    grep -qs '^# virt-oxide venus 2$' "$f" && echo "aa_ours=1"
   done
 fi
 exit 0
 "#
 );
 
-/// Prints `venus=1` if `$QEMU`'s 3D display takes `venus`.
-pub const VENUS_CHECK: &str = concat!(venus_check!(), "venus_check\n");
+/// Prints `venus=1` if `$QEMU`'s 3D display takes `venus`, and
+/// `wrapper=1` if virt-oxide's wrapper for it is installed.
+pub const VENUS_CHECK: &str = concat!(
+    venus_check!(),
+    wrapper_check!(),
+    "venus_check\nwrapper_check\n"
+);
+
+/// The wrapper's second line, which says it is ours and which version.
+const WRAPPER_MARK: &str = "# virt-oxide qemu wrapper 1";
+
+/// The wrapper after its first lines (which set `real`, the QEMU it runs).
+const WRAPPER_BODY: &str = r#"# Runs QEMU for libvirt, with the arguments libvirt gave, except for VMs
+# whose XML asks (virt-oxide sets it for Venus VMs):
+#   <qemu:env name='VIRT_OXIDE_SANDBOX_SPAWN' value='allow'/>
+# For those, the spawn=deny in libvirt's own -sandbox becomes spawn=allow,
+# so QEMU can start virglrenderer's render server. Every other rule of
+# libvirt's sandbox stays, and the host's setting is not changed.
+if [ "${VIRT_OXIDE_SANDBOX_SPAWN:-}" = allow ]; then
+  n=$#
+  next=0
+  for a in "$@"; do
+    if [ "$next" = 1 ]; then
+      case $a in
+        *spawn=deny*) a="${a%%spawn=deny*}spawn=allow${a#*spawn=deny}" ;;
+      esac
+    fi
+    next=0
+    if [ "$a" = -sandbox ]; then next=1; fi
+    set -- "$@" "$a"
+  done
+  shift "$n"
+fi
+unset VIRT_OXIDE_SANDBOX_SPAWN
+exec "$real" "$@"
+"#;
+
+/// virt-oxide's wrapper for the QEMU at `real`, as setup installs it at
+/// `vo_model::QEMU_WRAPPER_DIR` followed by `real`.
+pub fn qemu_wrapper(real: &str) -> String {
+    format!(
+        "#!/bin/sh\n{WRAPPER_MARK}\nreal={}\n{WRAPPER_BODY}",
+        quote(real)
+    )
+}
+
+/// Installs the wrapper for `qemu` (libvirt's emulator) and for the other
+/// QEMUs in the usual places, so a VM set to another one finds its wrapper
+/// too.
+fn wrapper_fix(qemu: Option<&str>) -> String {
+    let dir = vo_model::QEMU_WRAPPER_DIR;
+    let mut out = format!(
+        r#"vo_wrap() {{
+  case $1 in *"'"*) return 0 ;; esac
+  w="${{ROOT:-}}{dir}$1"
+  mkdir -p "${{w%/*}}"
+  {{ printf '#!/bin/sh\n%s\nreal=%s\n' '{WRAPPER_MARK}' "'$1'"; cat <<'VO_WRAPPER'
+{WRAPPER_BODY}VO_WRAPPER
+  }} > "$w.new"
+  chmod 755 "$w.new"
+  mv -f "$w.new" "$w"
+}}
+"#
+    );
+    if let Some(q) = qemu {
+        let _ = writeln!(out, "vo_wrap {}", quote(q));
+    }
+    out.push_str(
+        r#"for q in "${ROOT:-}"/usr/bin/qemu-system-* "${ROOT:-}"/usr/bin/qemu-kvm "${ROOT:-}"/usr/libexec/qemu-kvm; do
+  if [ -x "$q" ]; then vo_wrap "${q#"${ROOT:-}"}"; fi
+done
+"#,
+    );
+    let _ = write!(
+        out,
+        r#"if [ -z "${{ROOT:-}}" ] && command -v restorecon >/dev/null 2>&1; then restorecon -R {dir} || true; fi"#
+    );
+    out
+}
 
 /// The SELinux module the fix installs, in CIL (so `semodule` takes it
 /// as it is, with no compiler to install).
@@ -118,6 +211,11 @@ pub const SELINUX_MODULE: &str =
     "; virt-oxide: lets QEMU (svirt_t) start virglrenderer's Venus render
 ; server, which runs in a process group of its own.
 (allow svirt_t self (process (setpgid)))
+; virt-oxide's QEMU wrapper is QEMU to SELinux (libvirt starts VMs in it),
+; and a shell script that then runs the real QEMU.
+(filecon \"/usr/local/libexec/virt-oxide/.*\" file (system_u object_r qemu_exec_t ((s0) (s0))))
+(allow svirt_t shell_exec_t (file (getattr open read execute map)))
+(allow svirt_t qemu_exec_t (file (getattr open read execute execute_no_trans map)))
 ";
 
 /// A render node: `/dev/dri/renderD128`, its permission bits, group and
@@ -148,6 +246,8 @@ pub struct Probe {
     /// libvirt's seccomp sandbox is on (the default) or off; `None` if
     /// qemu.conf can't be read.
     pub seccomp: Option<bool>,
+    /// virt-oxide's QEMU wrapper is installed for `qemu`.
+    pub wrapper: bool,
     /// The user QEMU runs as and its groups.
     pub user: Option<String>,
     pub groups: Vec<String>,
@@ -225,6 +325,7 @@ impl Probe {
                 "apparmor" => p.apparmor = v == "1",
                 "aa_file" => p.apparmor_file = Some(v.to_owned()),
                 "aa_ours" => p.apparmor_ours = v == "1",
+                "wrapper" => p.wrapper = v == "1",
                 _ => {}
             }
         }
@@ -552,18 +653,25 @@ pub fn steps(p: &Probe) -> Vec<Step> {
     });
 
     // libvirt's seccomp sandbox (`spawn=deny`) would stop QEMU starting the
-    // render server. The host's setting is left alone: each Venus VM drops
-    // libvirt's sandbox and gets the same one back without `spawn=deny`
-    // (`vo_model::VENUS_SANDBOX`), which the render server inherits.
-    out.push(Step::new(
-        StepId::Seccomp,
-        "QEMU sandbox lets Venus start",
-        State::Ready,
-        match p.seccomp {
-            Some(false) => "libvirt's seccomp sandbox is off on this host. virt-oxide leaves that as it is; Venus VMs bring their own sandbox, which forbids everything libvirt's does except starting the render server.",
-            _ => "libvirt's seccomp sandbox stays on for this host. Venus VMs get the same sandbox with one rule left out (spawn=deny), so QEMU can start the render server, which inherits the rest. Set per VM: nothing changes on the host.",
-        },
-    ));
+    // render server. The host's setting is left alone: Venus VMs run QEMU
+    // through the wrapper, which lets only them spawn.
+    let dir = vo_model::QEMU_WRAPPER_DIR;
+    out.push(if p.wrapper {
+        Step::new(
+            StepId::Seccomp,
+            "QEMU sandbox lets Venus start",
+            State::Ready,
+            format!("Venus VMs run QEMU through virt-oxide's wrapper in {dir}, which changes spawn=deny in libvirt's seccomp sandbox to spawn=allow for those VMs alone, so QEMU can start the render server. Every other rule stays, and other VMs keep libvirt's sandbox as it is."),
+        )
+    } else {
+        Step::new(
+            StepId::Seccomp,
+            "QEMU sandbox lets Venus start",
+            if p.qemu.is_some() { State::Needed } else { State::Unknown },
+            format!("libvirt's seccomp sandbox stops QEMU starting other programs (spawn=deny), and Venus needs it to start the render server. Setup installs a small wrapper in {dir} that Venus VMs run QEMU through: for them alone it changes spawn=deny to spawn=allow. The host's sandbox setting isn't changed."),
+        )
+        .fix(Some(Fix::Shell(wrapper_fix(p.qemu.as_deref()))))
+    });
 
     if let Some(enforcing) = p.selinux {
         let fix = Some(Fix::Shell(selinux_fix()));
@@ -633,8 +741,10 @@ pub fn anything_to_fix(steps: &[Step]) -> bool {
 }
 
 fn selinux_fix() -> String {
+    let dir = vo_model::QEMU_WRAPPER_DIR;
+    // `virt_oxide_venus` was the module before the wrapper.
     format!(
-        "t=$(mktemp -d)\ncat > \"$t/virt_oxide_venus.cil\" <<'EOF'\n{SELINUX_MODULE}EOF\nsemodule -i \"$t/virt_oxide_venus.cil\"\nrm -rf \"$t\""
+        "t=$(mktemp -d)\ncat > \"$t/virt_oxide_qemu.cil\" <<'EOF'\n{SELINUX_MODULE}EOF\nsemodule -i \"$t/virt_oxide_qemu.cil\"\nrm -rf \"$t\"\nsemodule -r virt_oxide_venus 2>/dev/null || true\nif [ -z \"${{ROOT:-}}\" ] && [ -d {dir} ] && command -v restorecon >/dev/null 2>&1; then restorecon -R {dir} || true; fi"
     )
 }
 
@@ -642,9 +752,12 @@ fn selinux_fix() -> String {
 /// profile), the Vulkan drivers it loads and the GPU it opens.
 pub fn apparmor_rules(render_server: Option<&str>) -> String {
     let mut r = String::from(
-        "# virt-oxide venus 1
+        "# virt-oxide venus 2
 # Venus (Vulkan in VMs with 3D): QEMU starts virglrenderer's render
 # server, which loads the host's Vulkan driver and opens the GPU.
+# Venus VMs run QEMU through virt-oxide's wrapper, a shell script.
+/usr/local/libexec/virt-oxide/** rmix,
+/{usr/,}bin/{sh,dash,bash} rmix,
 /dev/dri/ r,
 /dev/dri/renderD* rw,
 /dev/udmabuf rw,
@@ -676,7 +789,7 @@ fn apparmor_fix(file: &str, render_server: Option<&str>) -> String {
     } else {
         // A file of the admin's own: replace only our block.
         format!(
-            "f=\"${{ROOT:-}}{file}\"\nmkdir -p \"$(dirname \"$f\")\"\ntouch \"$f\"\nsed -i '/^# virt-oxide venus 1$/,/^# end virt-oxide venus$/d' \"$f\"\ncat >> \"$f\" <<'EOF'\n{rules}EOF"
+            "f=\"${{ROOT:-}}{file}\"\nmkdir -p \"$(dirname \"$f\")\"\ntouch \"$f\"\nsed '/^# virt-oxide venus [0-9]*$/,/^# end virt-oxide venus$/d' \"$f\" > \"$f.new\"\ncat \"$f.new\" > \"$f\"\nrm -f \"$f.new\"\ncat >> \"$f\" <<'EOF'\n{rules}EOF"
         )
     }
 }
@@ -836,6 +949,8 @@ pub fn is_3d_start_error(error: &str) -> bool {
         "rendernode",
         "render node",
         "egl-headless",
+        // A Venus VM on a host without virt-oxide's QEMU wrapper yet.
+        "libexec/virt-oxide/",
     ]
     .iter()
     .any(|k| e.contains(k))

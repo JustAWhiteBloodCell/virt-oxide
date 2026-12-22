@@ -132,6 +132,7 @@ fn venus_on_a_qemu_without_venus_is_refused_in_the_checks(cx: &mut TestAppContex
     resources.qemu_3d = Some(vo_core::host::Qemu3d {
         gl: vec!["virtio-vga-gl".into()],
         venus: false,
+        wrapper: true,
     });
     let (view, cx) = cx.add_window_view(move |_, cx| {
         SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
@@ -150,6 +151,43 @@ fn venus_on_a_qemu_without_venus_is_refused_in_the_checks(cx: &mut TestAppContex
     assert_eq!(fails(&view, cx), 1);
     click(cx, "settings-accel-virgl");
     assert_eq!(fails(&view, cx), 0, "virgl works");
+}
+
+/// Venus VMs run QEMU through virt-oxide's wrapper (which lets only them
+/// start the render server). On a host without it yet, the VM couldn't
+/// power on: the checks say so and offer setup. virgl doesn't need it.
+#[gpui::test]
+fn venus_on_a_host_without_the_qemu_wrapper_says_so_and_offers_setup(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let mut resources = fixtures::local_resources();
+    resources.qemu_3d = Some(vo_core::host::Qemu3d {
+        gl: vec!["virtio-vga-gl".into()],
+        venus: true,
+        wrapper: false,
+    });
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_resources(resources)
+    });
+    click(cx, "hardware-display");
+    click(cx, "settings-accel-venus");
+    let fails = |view: &Entity<SettingsDialog>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |d, _| {
+            d.gpu_checks()
+                .into_iter()
+                .filter(|c| c.level == Level::Fail)
+                .map(|c| c.text.to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    let f = fails(&view, cx);
+    assert!(
+        f.len() == 1 && f[0].contains("sandbox") && f[0].contains("Set up 3D"),
+        "{f:?}"
+    );
+    assert!(cx.debug_bounds("settings-setup-3d").is_some());
+    click(cx, "settings-accel-virgl");
+    assert!(fails(&view, cx).is_empty(), "virgl works");
 }
 
 #[gpui::test]

@@ -118,6 +118,7 @@ pub fn local_resources() -> vo_core::host::HostResources {
         qemu_3d: Some(vo_core::host::Qemu3d {
             gl: vec!["virtio-gpu-gl-pci".into(), "virtio-vga-gl".into()],
             venus: true,
+            wrapper: true,
         }),
         vulkan: Some(vec!["radeon".into()]),
         memory_kib: Some(32 << 20),

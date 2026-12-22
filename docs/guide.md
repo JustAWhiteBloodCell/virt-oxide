@@ -327,15 +327,21 @@ Done (the host read again). It sees to:
 - Venus in QEMU (9.2+), virglrenderer's render server and a Vulkan driver.
 - The GPU's render node for QEMU's user (it joins the `render` group).
 - libvirt's seccomp sandbox is left on. Its `spawn=deny` rule would stop
-  QEMU starting the render server, so a Venus VM drops libvirt's sandbox
-  (`<qemu:capabilities>`) and carries the same one without that rule
-  (`<qemu:commandline>`); the render server inherits it. Nothing changes on
-  the host, and only Venus VMs are affected (libvirt marks them tainted for
-  using `qemu:capabilities`).
-- SELinux: a module letting `svirt_t` give the render server its own process
-  group (`setpgid`).
-- AppArmor: rules in libvirt's QEMU profile for the render server, Vulkan
-  drivers and `/dev/dri` (`abstractions/libvirt-qemu.d/virt-oxide-venus`).
+  QEMU starting the render server, so setup installs a small wrapper,
+  `/usr/local/libexec/virt-oxide/usr/bin/qemu-system-x86_64` (one for each
+  QEMU on the host), that runs the real QEMU with libvirt's arguments. A
+  Venus VM runs QEMU through it and sets
+  `<qemu:env name='VIRT_OXIDE_SANDBOX_SPAWN' value='allow'/>`; for that VM
+  alone the wrapper changes `spawn=deny` in libvirt's `-sandbox` to
+  `spawn=allow`, and every other rule stays. The host's setting isn't
+  changed and other VMs aren't affected (libvirt marks Venus VMs tainted for
+  using `qemu:commandline`). Switching Venus off puts the VM back on the
+  real QEMU.
+- SELinux: a module (`virt_oxide_qemu`) letting `svirt_t` give the render
+  server its own process group (`setpgid`), labelling the wrapper as QEMU
+  (`qemu_exec_t`) and letting it run the real QEMU.
+- AppArmor: rules in libvirt's QEMU profile for the wrapper, the render
+  server, Vulkan drivers and `/dev/dri` (`abstractions/libvirt-qemu.d/virt-oxide-venus`).
 
 ## Snapshots
 

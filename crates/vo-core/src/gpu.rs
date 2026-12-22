@@ -254,6 +254,12 @@ pub fn display_device_checks(accel: Accel, qemu: Option<&crate::host::Qemu3d>) -
             "This host's QEMU can't run Venus: it needs QEMU 9.2 or newer built with virglrenderer 1.0 or newer. virgl (OpenGL) works.",
         )];
     }
+    if accel == Accel::Venus && !q.wrapper {
+        return vec![Check::new(
+            Level::Fail,
+            "libvirt's seccomp sandbox stops QEMU starting Venus's render server. Venus VMs run QEMU through a small wrapper that allows just that for them, and this host doesn't have it yet. Set up 3D on the host to install it.",
+        )];
+    }
     Vec::new()
 }
 

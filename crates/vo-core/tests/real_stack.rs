@@ -627,6 +627,73 @@ fn libvirt_keeps_clipboard_sharing_off_and_the_vm_starts() {
     c.0.destroy("vo-real-clipboard").unwrap();
 }
 
+/// Runs Set Up 3D's fix script for `before` as root (sudo, as over ssh);
+/// returns what it printed (its own probe at the end).
+fn set_up_3d_as_root(before: &vo_core::host_3d::Probe) -> String {
+    let script = vo_core::host_3d::fix_script(before);
+    let mut child = std::process::Command::new("sudo")
+        .args(["-n", "sh", "-s"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{script}\n{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout
+}
+
+/// libvirt again, after setup may have restarted it (letting the runner
+/// back into its socket).
+fn reopen(uri: &str) -> LibvirtHypervisor {
+    let _ = std::process::Command::new("sudo")
+        .args(["-n", "chmod", "666", "/var/run/libvirt/libvirt-sock"])
+        .status();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match LibvirtHypervisor::open(uri) {
+            Ok(hv) => break hv,
+            Err(e) if Instant::now() > deadline => panic!("libvirt came back: {e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+}
+
+/// The running QEMU of `name`, its arguments.
+fn qemu_args(name: &str) -> Vec<String> {
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|e| std::fs::read(e.ok()?.path().join("cmdline")).ok())
+        .map(|b| {
+            String::from_utf8_lossy(&b)
+                .split('\0')
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .find(|a| a.iter().any(|a| a.starts_with(&format!("guest={name},"))))
+        .unwrap_or_else(|| panic!("QEMU for {name} is running"))
+}
+
+/// The value QEMU was given for `-sandbox`, each one.
+fn sandboxes(args: &[String]) -> Vec<String> {
+    args.windows(2)
+        .filter(|w| w[0] == "-sandbox")
+        .map(|w| w[1].clone())
+        .collect()
+}
+
 /// Set Up 3D Acceleration on the real host (Ubuntu, AppArmor, QEMU
 /// without its GL package): the probe reads it as it is, the fix script
 /// runs as root (sudo, as over ssh) and leaves it set up, and VMs still
@@ -635,7 +702,7 @@ fn libvirt_keeps_clipboard_sharing_off_and_the_vm_starts() {
 /// (CI's throwaway runner), never on a desk.
 #[test]
 fn setting_up_3d_on_the_real_host_leaves_it_ready_and_vms_starting() {
-    use vo_core::host_3d::{Probe, State, StepId, fix_script, steps};
+    use vo_core::host_3d::{Probe, State, StepId, steps};
     let hv = real_or_skip!();
     if std::env::var("VO_REAL_3D_SETUP").is_err() {
         eprintln!("VO_REAL_3D_SETUP unset: skipped (it changes the host)");
@@ -659,50 +726,19 @@ fn setting_up_3d_on_the_real_host_leaves_it_ready_and_vms_starting() {
     assert_eq!(before.apparmor, apparmor);
     drop(hv);
 
-    let script = fix_script(&before);
-    let mut child = std::process::Command::new("sudo")
-        .args(["-n", "sh", "-s"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    use std::io::Write;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(script.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "{script}\n{stdout}\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let after = Probe::parse(&stdout);
+    let after = Probe::parse(&set_up_3d_as_root(&before));
     let s = steps(&after);
     let state = |id| s.iter().find(|s| s.id == id).map(|s| s.state);
     assert_eq!(state(StepId::GlDevices), Some(State::Ready), "{s:#?}");
     assert_eq!(state(StepId::Seccomp), Some(State::Ready), "{s:#?}");
+    assert!(after.wrapper);
     if apparmor {
         assert_eq!(state(StepId::AppArmor), Some(State::Ready), "{s:#?}");
     }
 
-    // libvirt restarted: let the runner back in, then a VM starts with the
-    // new rules in its AppArmor profile.
-    let _ = std::process::Command::new("sudo")
-        .args(["-n", "chmod", "666", "/var/run/libvirt/libvirt-sock"])
-        .status();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut hv = loop {
-        match LibvirtHypervisor::open(&uri) {
-            Ok(hv) => break hv,
-            Err(e) if Instant::now() > deadline => panic!("libvirt came back: {e}"),
-            Err(_) => std::thread::sleep(Duration::from_millis(500)),
-        }
-    };
+    // libvirt restarted: a VM starts with the new rules in its AppArmor
+    // profile.
+    let mut hv = reopen(&uri);
     let ty = domain_type(&hv);
     let xml = format!(
         "<domain type='{ty}'><name>vo-real-after-3d-setup</name><memory unit='MiB'>128</memory>\
@@ -720,37 +756,63 @@ fn setting_up_3d_on_the_real_host_leaves_it_ready_and_vms_starting() {
     );
 }
 
-/// A Venus VM's own seccomp sandbox: libvirt takes the definition, drops
-/// its `-sandbox` for this VM only, and QEMU starts with every rule of
-/// libvirt's but `spawn=deny` (so it can start Venus's render server).
-/// The host's qemu.conf is untouched.
+/// A Venus VM's seccomp sandbox: libvirt's own, with only `spawn=deny`
+/// turned into `spawn=allow` by virt-oxide's QEMU wrapper (so QEMU can
+/// start Venus's render server). A VM without the flag, through the same
+/// wrapper, keeps libvirt's sandbox exactly. Setup installs the wrapper,
+/// so this runs only where `VO_REAL_3D_SETUP` is set.
 #[test]
 fn a_venus_vm_runs_with_libvirts_sandbox_except_spawn() {
-    let mut hv = real_or_skip!();
+    let hv = real_or_skip!();
+    if std::env::var("VO_REAL_3D_SETUP").is_err() {
+        eprintln!("VO_REAL_3D_SETUP unset: skipped (setup changes the host)");
+        return;
+    }
+    let uri = std::env::var("VO_REAL_LIBVIRT").unwrap();
+    let qemu = vo_core::nic::emulator_path(&hv.domain_capabilities().unwrap()).expect("emulator");
+    drop(hv);
+    let before = vo_core::host_3d::probe(&uri, Some(&qemu)).expect("the probe runs");
+    let after = vo_core::host_3d::Probe::parse(&set_up_3d_as_root(&before));
+    assert!(after.wrapper, "setup installed the wrapper");
+
+    let mut hv = reopen(&uri);
     let ty = domain_type(&hv);
-    let xml = format!(
-        "<domain type='{ty}'><name>vo-real-venus-sandbox</name><memory unit='MiB'>128</memory>\
-         <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
-         <graphics type='vnc' autoport='yes'><listen type='address' address='127.0.0.1'/></graphics>\
-         <video><model type='vga'/></video></devices></domain>"
-    );
-    let mut d = Domain::parse(&xml).unwrap();
-    d.set_venus_sandbox(true);
     let mut c = Cleanup(&mut hv, Vec::new());
-    c.define(&d.to_xml())
-        .expect("libvirt takes the per-VM sandbox");
-    c.0.start("vo-real-venus-sandbox")
-        .expect("QEMU starts under it");
-    let cmdline = std::fs::read_dir("/proc")
-        .unwrap()
-        .filter_map(|e| std::fs::read(e.ok()?.path().join("cmdline")).ok())
-        .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
-        .find(|c| c.contains("guest=vo-real-venus-sandbox"))
-        .expect("QEMU is running");
-    assert!(
-        cmdline.contains(&format!("-sandbox {}", vo_model::VENUS_SANDBOX)),
-        "{cmdline}"
+    let mut start = |name: &str, venus: bool| {
+        let xml = format!(
+            "<domain type='{ty}'><name>{name}</name><memory unit='MiB'>128</memory>\
+             <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+             <graphics type='vnc' autoport='yes'><listen type='address' address='127.0.0.1'/></graphics>\
+             <video><model type='vga'/></video></devices></domain>"
+        );
+        c.define(&xml).expect("defines");
+        // As the app does: libvirt's own XML (with its emulator) changed.
+        let mut d = Domain::parse(&c.0.domain_xml(name).unwrap()).unwrap();
+        d.set_venus_sandbox(true);
+        if !venus {
+            // The wrapper without the flag: what libvirt gave, untouched.
+            let xml = d.to_xml();
+            let at = xml.find("<qemu:env").unwrap();
+            let end = at + xml[at..].find("/>").unwrap() + 2;
+            d = Domain::parse(&format!("{}{}", &xml[..at], &xml[end..])).unwrap();
+        }
+        c.define(&d.to_xml()).expect("libvirt takes the wrapper");
+        let kept = c.0.domain_xml(name).unwrap();
+        assert!(
+            kept.contains(&format!("{}{qemu}", vo_model::QEMU_WRAPPER_DIR)),
+            "{kept}"
+        );
+        c.0.start(name).expect("QEMU starts through the wrapper");
+        qemu_args(name)
+    };
+    let venus = start("vo-real-venus-sandbox", true);
+    let plain = start("vo-real-wrapped-plain", false);
+    let (venus, plain) = (sandboxes(&venus), sandboxes(&plain));
+    assert_eq!(plain.len(), 1, "libvirt's sandbox: {plain:?}");
+    assert!(plain[0].contains("spawn=deny"), "{plain:?}");
+    assert_eq!(
+        venus,
+        [plain[0].replace("spawn=deny", "spawn=allow")],
+        "only spawn changes"
     );
-    assert!(!cmdline.contains("spawn=deny"), "{cmdline}");
-    assert_eq!(cmdline.matches("-sandbox").count(), 1, "{cmdline}");
 }

@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use vo_core::host_3d::{
     Fix, PROBE_SCRIPT, Probe, RenderNode, State, Step, StepId, apparmor_rules, fix_script,
-    is_3d_start_error, steps,
+    is_3d_start_error, qemu_wrapper, steps,
 };
 
 /// A scratch directory for one test, empty.
@@ -231,12 +231,13 @@ fn a_fresh_fedora_lacks_the_gl_package_the_sandbox_and_selinux_room() {
         Some(Fix::Packages(vec!["mesa-vulkan-drivers".into()]))
     );
     assert_eq!(step(&s, StepId::RenderAccess).state, State::Needed);
-    // The host's sandbox stays on: Venus VMs get theirs without spawn=deny.
+    // The host's sandbox stays on: Venus VMs run QEMU through a wrapper
+    // that lets only them spawn the render server.
     let sandbox = step(&s, StepId::Seccomp);
-    assert_eq!(sandbox.state, State::Ready);
+    assert_eq!(sandbox.state, State::Needed);
     assert!(
-        sandbox.fix.is_none(),
-        "the host's qemu.conf is never touched"
+        matches!(&sandbox.fix, Some(Fix::Shell(sh)) if sh.contains("/usr/local/libexec/virt-oxide") && !sh.contains("qemu.conf")),
+        "{sandbox:#?}"
     );
     assert_eq!(
         step(&s, StepId::SeLinux).state,
@@ -247,7 +248,7 @@ fn a_fresh_fedora_lacks_the_gl_package_the_sandbox_and_selinux_room() {
 }
 
 #[test]
-fn an_ubuntu_with_venus_needs_only_apparmor_rules() {
+fn an_ubuntu_with_venus_needs_apparmor_rules_and_the_qemu_wrapper() {
     let (root, qemu) = ubuntu("ubuntu");
     let p = run_probe(&root, &qemu);
     assert_eq!(p.gl_devices, ["virtio-gpu-gl-pci", "virtio-vga-gl"]);
@@ -270,7 +271,7 @@ fn an_ubuntu_with_venus_needs_only_apparmor_rules() {
         .filter(|s| s.state != State::Ready)
         .map(|s| s.id)
         .collect();
-    assert_eq!(not_ready, [StepId::AppArmor], "{s:#?}");
+    assert_eq!(not_ready, [StepId::Seccomp, StepId::AppArmor], "{s:#?}");
     assert!(s.iter().all(|s| s.id != StepId::SeLinux));
 }
 
@@ -350,6 +351,86 @@ fn setup_fixes_fedora_and_reads_the_host_back() {
     let after = Probe::parse(&out);
     assert_eq!(after.vulkan, ["lvp"], "{out}");
     assert_eq!(after.seccomp, Some(true), "still on");
+    assert!(after.wrapper, "{out}");
+    let wrapper = std::fs::read_to_string(
+        root.join(format!("usr/local/libexec/virt-oxide{qemu}").trim_start_matches('/')),
+    )
+    .unwrap();
+    assert_eq!(wrapper, qemu_wrapper(&qemu));
+    assert_eq!(
+        step(&steps(&after), StepId::Seccomp).state,
+        State::Ready,
+        "{:#?}",
+        steps(&after)
+    );
+    // The SELinux module labels the wrapper as QEMU and replaces the one
+    // from before the wrapper.
+    assert!(log.contains("semodule -r virt_oxide_venus"), "{log}");
+    assert!(vo_core::host_3d::SELINUX_MODULE.contains(
+        "(filecon \"/usr/local/libexec/virt-oxide/.*\" file (system_u object_r qemu_exec_t"
+    ));
+}
+
+/// The wrapper Venus VMs run QEMU through: with the VM's flag it changes
+/// libvirt's `spawn=deny` to `spawn=allow` and nothing else; without it,
+/// QEMU gets exactly what libvirt gave.
+#[test]
+fn the_qemu_wrapper_lets_only_flagged_vms_spawn() {
+    let root = scratch("wrapper");
+    let real = executable(
+        &root,
+        "/bin/real-qemu",
+        "#!/bin/sh
+for a in \"$@\"; do printf '%s\\n' \"$a\"; done\necho \"flag=${VIRT_OXIDE_SANDBOX_SPAWN:-}\"\n",
+    );
+    let wrapper = executable(
+        &root,
+        "/wrapper",
+        &qemu_wrapper(&real.display().to_string()),
+    );
+    let sandbox = "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny";
+    let args = [
+        "-name",
+        "guest=a b,debug-threads=on",
+        "-sandbox",
+        sandbox,
+        "-append",
+        "spawn=deny",
+        "",
+    ];
+    let run = |flag: Option<&str>| {
+        let mut c = Command::new(&wrapper);
+        c.args(args).env_remove("VIRT_OXIDE_SANDBOX_SPAWN");
+        if let Some(f) = flag {
+            c.env("VIRT_OXIDE_SANDBOX_SPAWN", f);
+        }
+        let out = c.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let plain: String = args.iter().map(|a| format!("{a}\n")).collect();
+    assert_eq!(run(None), format!("{plain}flag=\n"), "untouched");
+    assert_eq!(
+        run(Some("yes")),
+        format!("{plain}flag=\n"),
+        "only allow counts"
+    );
+    assert_eq!(
+        run(Some("allow")),
+        format!(
+            "{}flag=\n",
+            plain.replacen(
+                sandbox,
+                "on,obsolete=deny,elevateprivileges=deny,spawn=allow,resourcecontrol=deny",
+                1
+            )
+        ),
+        "only the sandbox's spawn changes, and QEMU doesn't see the flag"
+    );
 }
 
 #[test]
@@ -373,6 +454,15 @@ fn setup_adds_apparmor_rules_once() {
         "{rules}"
     );
     assert!(rules.contains("/dev/dri/renderD* rw,"), "{rules}");
+    // The wrapper, and the shell it is a script for, run in QEMU's profile.
+    assert!(
+        rules.contains("/usr/local/libexec/virt-oxide/** rmix,"),
+        "{rules}"
+    );
+    assert!(
+        rules.contains("/{usr/,}bin/{sh,dash,bash} rmix,"),
+        "{rules}"
+    );
     let after = run_probe(&root, &qemu);
     assert!(after.apparmor_ours);
     assert!(
@@ -407,7 +497,8 @@ fn apparmor_rules_go_after_the_admins_own_local_ones() {
         std::fs::read_to_string(root.join("etc/apparmor.d/local/abstractions/libvirt-qemu"))
             .unwrap();
     assert!(local.starts_with("/srv/isos/** r,\n"), "{local}");
-    assert_eq!(local.matches("# virt-oxide venus 1").count(), 1, "{local}");
+    assert_eq!(local.matches("# virt-oxide venus").count(), 1, "{local}");
+    assert!(local.contains("# virt-oxide venus 2\n"), "{local}");
 }
 
 #[test]
@@ -544,6 +635,10 @@ fn power_on_errors_about_3d_are_recognised() {
     assert!(is_3d_start_error(error));
     assert!(is_3d_start_error(
         "unsupported configuration: this QEMU doesn't support the 'virtio-vga-gl' virtio video device frontend"
+    ));
+    // A Venus VM on a host without the wrapper yet.
+    assert!(is_3d_start_error(
+        "Cannot check QEMU binary /usr/local/libexec/virt-oxide/usr/bin/qemu-system-x86_64: No such file or directory"
     ));
     assert!(!is_3d_start_error(
         "Cannot access storage file '/home/will/a.iso': Permission denied"
