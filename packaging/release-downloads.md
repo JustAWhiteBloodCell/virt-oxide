@@ -1,6 +1,8 @@
 ### Downloads
 
 - **Linux:** the AppImage (x86_64, glibc 2.35 or newer) or the Fedora RPM.
+  On Fedora, [Copr](https://copr.fedorainfracloud.org/coprs/whitebloodcell/virt-oxide/)
+  installs it with updates.
 - **Windows:** unzip and run `virt-oxide.exe`.
 - **macOS:** Apple silicon only, and it needs `brew install libvirt` first.
 

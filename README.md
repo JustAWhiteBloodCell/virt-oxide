@@ -87,6 +87,17 @@ If there's nothing there for you yet, [build it yourself](#build-it-yourself).
 The machine that runs your VMs needs libvirt; it can be this one or a remote
 host.
 
+On Fedora 44 or newer (x86_64), install it from
+[Copr](https://copr.fedorainfracloud.org/coprs/whitebloodcell/virt-oxide/) and
+new versions arrive with your system updates:
+
+```sh
+sudo dnf copr enable whitebloodcell/virt-oxide
+sudo dnf install virt-oxide
+```
+
+For everything else, or a single version without updates:
+
 | System | Download | To run it |
 | --- | --- | --- |
 | Fedora (x86_64) | `virt-oxide-*.x86_64.rpm` | `sudo dnf install ./virt-oxide-*.x86_64.rpm` |
