@@ -3,9 +3,10 @@
 //!
 //! Grabbing works like VMware Workstation: click in the console or press
 //! Ctrl+G to send input to the VM, press Ctrl+Alt to get it back. Pointing
-//! at the console sends it nothing. While grabbed the host pointer is held
-//! in the console (`host_keys`): confined for an absolute pointer, locked
-//! with its motion sent for a relative one. While the
+//! at the console sends it nothing. An absolute pointer (a USB tablet, VNC)
+//! is never held: it moves the guest's while over the console, and leaving
+//! the console lets go. A relative one is locked in the console while
+//! grabbed, its motion sent to the guest (`host_keys`). While the
 //! console has the grab every key goes to the guest, app shortcuts included,
 //! and (unless Edit > Send System Keys to the VM is off) the desktop's own
 //! shortcuts such as Super and Alt+Tab too (`host_keys`).
@@ -162,12 +163,14 @@ impl ConsoleView {
                 None
             };
         }
-        // The pointer is held while grabbed and in front, locked when the
-        // guest takes relative motion (which can change mid-session), and
-        // hidden when the guest's cursor shows in the picture instead.
+        // A relative pointer is locked in the console while grabbed and in
+        // front (the guest can switch modes mid-session), and hidden when
+        // the guest's cursor shows in the picture instead. An absolute
+        // pointer (a tablet, VNC) is never held: it follows the hand, so
+        // holding it only traps the user.
         let relative = !self.console.absolute_pointer();
         let hide = self.console.can_draw_guest_cursor();
-        let want = self.grabbed && active;
+        let want = self.grabbed && active && relative;
         let held = self.captured.as_ref().map(|(_, r, h)| (*r, *h));
         if held != want.then_some((relative, hide)) {
             self.captured = None;
@@ -185,10 +188,6 @@ impl ConsoleView {
                     self.poll_motion(cx);
                 }
             }
-            // A tablet guest's cursor is drawn at the pointer while the
-            // host's is hidden.
-            let drawn = self.captured.as_ref().is_some_and(|(_, r, h)| *h && !*r);
-            self.console.draw_cursor_at_pointer(drawn);
         }
     }
 
@@ -342,7 +341,6 @@ impl ConsoleView {
         self.captured = None;
         self.motion_poll = None;
         self.last = None;
-        self.console.draw_cursor_at_pointer(false);
         for (_, sym) in self.held.drain() {
             self.console.key(false, sym);
         }
@@ -490,19 +488,19 @@ impl ConsoleView {
         !self.console.absolute_pointer()
     }
 
-    fn mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         // Pointing sends nothing: only a click (or Ctrl+G) captures.
         if !self.grabbed {
             return;
         }
         let area = self.painted.get();
         if !self.relative() {
-            // Held to the console: where the platform can, the pointer is
-            // put back inside; the guest's stays at the edge either way.
-            if !area.contains(&ev.position)
-                && let Some((c, ..)) = self.captured.as_mut()
-            {
-                c.warp(clamp_to(area, ev.position));
+            // An absolute pointer leaves freely, and leaving lets go, as
+            // VMware does with a tablet. A drag that strays outside keeps
+            // going, at the edge.
+            if !area.contains(&ev.position) && self.buttons == 0 {
+                self.release(cx);
+                return;
             }
             self.send_pointer(ev.position);
             return;
@@ -806,13 +804,4 @@ impl Render for ConsoleView {
                     .child(format!("Connecting to {}'s display…", self.name)),
             })
     }
-}
-
-/// `at`, moved inside `area` if it is outside.
-fn clamp_to(area: Bounds<Pixels>, at: Point<Pixels>) -> Point<Pixels> {
-    let max = area.bottom_right() - point(px(1.), px(1.));
-    point(
-        at.x.clamp(area.origin.x, max.x.max(area.origin.x)),
-        at.y.clamp(area.origin.y, max.y.max(area.origin.y)),
-    )
 }

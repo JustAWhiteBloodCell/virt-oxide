@@ -1,9 +1,10 @@
 //! What the console holds of the host while it has the grab, as VMware
 //! Workstation and virt-viewer do:
 //!
-//! - The pointer, kept inside the console: confined there for an absolute
-//!   (tablet) pointer, locked in place for a relative one, whose motion
-//!   then goes to the guest. X11 grabs the pointer and warps it; Wayland
+//! - A relative pointer, locked in place in the console with its motion
+//!   going to the guest. (Confining an absolute pointer is supported here,
+//!   but the console doesn't: a tablet follows the hand, so holding it
+//!   only traps the user.) X11 grabs the pointer and warps it; Wayland
 //!   uses `zwp_pointer_constraints` and `zwp_relative_pointer`.
 //! - The desktop's own shortcuts (Super, Alt+Tab, Print Screen), so they
 //!   reach the guest instead of opening the host's Start menu. X11 grabs

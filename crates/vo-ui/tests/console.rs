@@ -229,10 +229,11 @@ fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) 
 
     cx.simulate_click(b.center(), Modifiers::none());
     assert!(console.read_with(cx, |c, _| c.grabbed()));
-    assert_eq!(
-        captures.borrow().as_slice(),
-        [(true, false, false)],
-        "the pointer is held in the console (absolute); VNC can't draw the guest's cursor, so the host's stays"
+    // Will: "usb tablet is capturing my mouse". An absolute pointer
+    // (VNC, a SPICE tablet) is never held: it follows the hand anyway.
+    assert!(
+        captures.borrow().is_empty(),
+        "an absolute pointer isn't held in the console"
     );
     assert_eq!(
         view.read_with(cx, |w, cx| w.console_hint(cx)),
@@ -257,26 +258,38 @@ fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) 
         cx.run_until_parked();
         assert!(console.read_with(cx, |c, _| c.grabbed()), "still grabbed");
     }
-    // Pushing against the edge (the pointer is held, so it can't leave)
-    // keeps the capture and the guest's pointer at the edge.
+    // Moving over the console moves the guest's pointer.
+    let inside = b.center() + gpui::point(px(40.), px(30.));
+    cx.simulate_mouse_move(inside, None, Modifiers::none());
+    cx.run_until_parked();
+    wait_for_input(&h, "win11-dev", |got| {
+        got.iter()
+            .any(|i| matches!(i, Input::Pointer { buttons: 0, x, y } if (*x, *y) != (512, 384)))
+    });
+    // Leaving the console lets go: the pointer is the app's again and the
+    // guest hears nothing of it.
     let toolbar = cx.debug_bounds("tool-power-on").unwrap();
     cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
     cx.run_until_parked();
     assert!(
-        console.read_with(cx, |c, _| c.grabbed()),
-        "held until Ctrl+Alt"
+        !console.read_with(cx, |c, _| c.grabbed()),
+        "leaving the console lets go"
     );
-    wait_for_input(&h, "win11-dev", |got| {
-        matches!(
-            got.last(),
-            Some(Input::Pointer {
-                buttons: 0,
-                y: 0,
-                ..
-            })
-        )
-    });
+    assert_eq!(
+        view.read_with(cx, |w, cx| w.console_hint(cx)),
+        Some("Click in the console or press Ctrl+G to send input to the VM".into())
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        !h.console_input("win11-dev")
+            .iter()
+            .any(|i| matches!(i, Input::Pointer { y: 0, .. })),
+        "nothing sent from outside the console"
+    );
 
+    // Ctrl+Alt lets go too.
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
     cx.simulate_modifiers_change(Modifiers {
         control: true,
         alt: true,
@@ -284,16 +297,8 @@ fn the_console_takes_nothing_until_a_click_captures_it(cx: &mut TestAppContext) 
     });
     cx.simulate_modifiers_change(Modifiers::none());
     assert!(!console.read_with(cx, |c, _| c.grabbed()));
-    assert_eq!(
-        captures.borrow().last(),
-        Some(&(false, false, false)),
-        "let go"
-    );
-    // What the guest saw held (Shift last) is let go of first; it arrives
-    // over the socket, so wait for it before counting.
-    wait_for_input(&h, "win11-dev", |got| {
-        got.last() == Some(&key(false, 0xffe1))
-    });
+    assert!(captures.borrow().is_empty(), "never held");
+    std::thread::sleep(Duration::from_millis(50));
     let before = h.console_input("win11-dev").len();
     cx.simulate_mouse_move(b.center(), None, Modifiers::none());
     cx.run_until_parked();
@@ -1268,12 +1273,12 @@ fn watch_pointer_capture(cx: &mut VisualTestContext) -> CaptureLog {
 }
 
 #[gpui::test]
-fn a_captured_tablet_guest_shows_its_own_cursor_and_hides_the_hosts(cx: &mut TestAppContext) {
-    // Will: mouse capture "works" but "i can still see the host mouse even
-    // though it doesnt move". A SPICE tablet guest with a hardware cursor
-    // (virtio-gpu) sends its shape; while captured the host pointer is
-    // hidden and the console draws the guest's cursor where the pointer
-    // is. Every way out shows the host pointer again.
+fn a_usb_tablet_never_traps_the_host_pointer(cx: &mut TestAppContext) {
+    // Will: "seems like fucking usb tablet is capturing my fucking mouse".
+    // A SPICE guest with a USB tablet takes absolute positions, so a click
+    // gives it the keyboard and pointer without holding the host pointer:
+    // it moves the guest's while over the console, leaves freely, and
+    // leaving lets go. The host pointer is never hidden for it.
     let h = fixtures::local_system()
         .with_domain(fixtures::ARCH_GPU_XML, PowerState::Running)
         .with_guest_cursor();
@@ -1288,42 +1293,43 @@ fn a_captured_tablet_guest_shows_its_own_cursor_and_hides_the_hosts(cx: &mut Tes
     wait_until(&view, cx, "the guest's cursor shape", |_, cx| {
         console.read(cx).shows_guest_cursor()
     });
+    let positions = |h: &FakeHypervisor| {
+        h.spice_input("arch-gpu")
+            .iter()
+            .filter(|i| matches!(i, vo_spice::fake::Input::Position { .. }))
+            .count()
+    };
     let b = cx.debug_bounds("console").unwrap();
-    cx.simulate_click(b.center(), Modifiers::none());
-    assert_eq!(
-        captures.borrow().as_slice(),
-        [(true, false, true)],
-        "confined (a tablet), host pointer hidden"
-    );
-
-    // Ctrl+Alt shows it again.
-    cx.simulate_modifiers_change(Modifiers {
-        control: true,
-        alt: true,
-        ..Default::default()
-    });
-    cx.simulate_modifiers_change(Modifiers::none());
-    assert_eq!(captures.borrow().last(), Some(&(false, false, true)));
-
-    // So does another window coming to the front.
-    cx.simulate_click(b.center(), Modifiers::none());
-    assert_eq!(captures.borrow().last(), Some(&(true, false, true)));
-    cx.deactivate_window();
-    cx.run_until_parked();
-    assert_eq!(captures.borrow().last(), Some(&(false, false, true)));
-
-    // And the console going away (its tab closed; powering off closes
-    // the console the same way, see `apply`).
-    cx.update(|window, _| window.activate_window());
-    cx.run_until_parked();
-    if !console.read_with(cx, |c, _| c.grabbed()) {
-        cx.simulate_click(b.center(), Modifiers::none());
-    }
-    assert_eq!(captures.borrow().last(), Some(&(true, false, true)));
-    view.update(cx, |w, cx| w.close_tab(0, cx));
-    drop(console);
-    // The next frame no longer draws it, so nothing holds it.
     cx.simulate_mouse_move(b.center(), None, Modifiers::none());
     cx.run_until_parked();
-    assert_eq!(captures.borrow().last(), Some(&(false, false, true)));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(positions(&h), 0, "pointing alone sends nothing");
+
+    cx.simulate_click(b.center(), Modifiers::none());
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    assert!(captures.borrow().is_empty(), "the host pointer is not held");
+    let start = Instant::now();
+    while positions(&h) == 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the click didn't arrive"
+        );
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let toolbar = cx.debug_bounds("tool-power-on").unwrap();
+    cx.simulate_mouse_move(toolbar.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        !console.read_with(cx, |c, _| c.grabbed()),
+        "leaving lets go"
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    let after = positions(&h);
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(positions(&h), after, "coming back needs a click again");
+    assert!(captures.borrow().is_empty());
 }
