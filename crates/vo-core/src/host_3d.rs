@@ -117,9 +117,15 @@ if [ "$(cat "$R/sys/module/apparmor/parameters/enabled" 2>/dev/null)" = Y ] && [
   elif grep -q 'local/abstractions/libvirt-qemu' "$a"; then
     echo "aa_file=/etc/apparmor.d/local/abstractions/libvirt-qemu"
   fi
+  ours=0
   for f in "$R"/etc/apparmor.d/abstractions/libvirt-qemu.d/virt-oxide-venus "$R"/etc/apparmor.d/local/abstractions/libvirt-qemu; do
-    grep -qs '^# virt-oxide venus 2$' "$f" && echo "aa_ours=1"
+    if grep -qs '^# virt-oxide venus 2$' "$f"; then ours=1; fi
   done
+  # libvirt's own profile has to run the wrapper too.
+  for d in usr.sbin.libvirtd usr.sbin.virtqemud; do
+    if grep -qs "local/$d" "$R/etc/apparmor.d/$d" && ! grep -qs '^# virt-oxide qemu wrapper 1$' "$R/etc/apparmor.d/local/$d"; then ours=0; fi
+  done
+  if [ "$ours" = 1 ]; then echo "aa_ours=1"; fi
 fi
 exit 0
 "#
@@ -718,7 +724,7 @@ pub fn steps(p: &Probe) -> Vec<Step> {
                 "AppArmor lets Venus start",
                 State::Needed,
                 format!(
-                    "libvirt's AppArmor profile for VMs doesn't let QEMU run the render server or load Vulkan drivers. Setup adds rules for that to {file}."
+                    "libvirt's AppArmor profiles don't let it start QEMU through virt-oxide's wrapper, or let QEMU run the render server or load Vulkan drivers. Setup adds rules for that to {file} and to libvirt's own profile."
                 ),
             )
             .fix(Some(Fix::Shell(apparmor_fix(file, p.render_server.as_deref())))),
@@ -782,7 +788,7 @@ pub fn apparmor_rules(render_server: Option<&str>) -> String {
 
 fn apparmor_fix(file: &str, render_server: Option<&str>) -> String {
     let rules = apparmor_rules(render_server);
-    if file.ends_with("/virt-oxide-venus") {
+    let vm = if file.ends_with("/virt-oxide-venus") {
         format!(
             "f=\"${{ROOT:-}}{file}\"\nmkdir -p \"$(dirname \"$f\")\"\ncat > \"$f\" <<'EOF'\n{rules}EOF"
         )
@@ -791,8 +797,40 @@ fn apparmor_fix(file: &str, render_server: Option<&str>) -> String {
         format!(
             "f=\"${{ROOT:-}}{file}\"\nmkdir -p \"$(dirname \"$f\")\"\ntouch \"$f\"\nsed '/^# virt-oxide venus [0-9]*$/,/^# end virt-oxide venus$/d' \"$f\" > \"$f.new\"\ncat \"$f.new\" > \"$f\"\nrm -f \"$f.new\"\ncat >> \"$f\" <<'EOF'\n{rules}EOF"
         )
-    }
+    };
+    format!("{vm}\n{APPARMOR_DAEMON_FIX}")
 }
+
+/// libvirt starts QEMU itself too (to ask what it can do), under its own
+/// AppArmor profile, which runs only the usual QEMU paths: the wrapper is
+/// added to it. If AppArmor won't take the rule, it is taken out again so
+/// libvirt's profile is left loadable.
+const APPARMOR_DAEMON_FIX: &str = r#"for d in usr.sbin.libvirtd usr.sbin.virtqemud; do
+  p="${ROOT:-}/etc/apparmor.d/$d"
+  if [ ! -r "$p" ] || ! grep -q "local/$d" "$p"; then continue; fi
+  f="${ROOT:-}/etc/apparmor.d/local/$d"
+  mkdir -p "${f%/*}"
+  touch "$f"
+  sed '/^# virt-oxide qemu wrapper [0-9]*$/,/^# end virt-oxide qemu wrapper$/d' "$f" > "$f.new"
+  cat "$f.new" > "$f"
+  rm -f "$f.new"
+  cat >> "$f" <<'EOF'
+# virt-oxide qemu wrapper 1
+# Venus VMs run QEMU through virt-oxide's wrapper; libvirt starts it.
+/usr/local/libexec/virt-oxide/** PUx,
+# end virt-oxide qemu wrapper
+EOF
+  if [ -z "${ROOT:-}" ] && command -v apparmor_parser >/dev/null 2>&1; then
+    if ! apparmor_parser -r "$p"; then
+      sed '/^# virt-oxide qemu wrapper [0-9]*$/,/^# end virt-oxide qemu wrapper$/d' "$f" > "$f.new"
+      cat "$f.new" > "$f"
+      rm -f "$f.new"
+      apparmor_parser -r "$p" || true
+      echo "AppArmor refused the wrapper in libvirt's profile ($d); it was taken out again." >&2
+      exit 1
+    fi
+  fi
+done"#;
 
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))

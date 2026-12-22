@@ -161,6 +161,12 @@ fn ubuntu(name: &str) -> (PathBuf, String) {
         "/etc/apparmor.d/abstractions/libvirt-qemu",
         "  #include <abstractions/base>\n  include if exists <abstractions/libvirt-qemu.d>\n  include if exists <local/abstractions/libvirt-qemu>\n",
     );
+    // libvirt's own profile, which starts QEMU (and the wrapper).
+    write(
+        &root,
+        "/etc/apparmor.d/usr.sbin.libvirtd",
+        "profile libvirtd /usr/sbin/libvirtd {\n  /usr/bin/* PUx,\n  include if exists <local/usr.sbin.libvirtd>\n}\n",
+    );
     let so = "/usr/lib/x86_64-linux-gnu/qemu/hw-display-virtio-gpu-gl.so";
     write(&root, so, "\x7fELF...venus...blob");
     let module = root.join(so.trim_start_matches('/'));
@@ -463,6 +469,19 @@ fn setup_adds_apparmor_rules_once() {
         rules.contains("/{usr/,}bin/{sh,dash,bash} rmix,"),
         "{rules}"
     );
+    // libvirt itself starts the wrapper too (it asks QEMU what it can do),
+    // under its own profile.
+    let daemon = || {
+        std::fs::read_to_string(root.join("etc/apparmor.d/local/usr.sbin.libvirtd"))
+            .unwrap_or_default()
+    };
+    assert!(
+        daemon().contains("/usr/local/libexec/virt-oxide/** PUx,"),
+        "{}",
+        daemon()
+    );
+    run_fix(&root, &script);
+    assert_eq!(daemon().matches("PUx").count(), 1, "{}", daemon());
     let after = run_probe(&root, &qemu);
     assert!(after.apparmor_ours);
     assert!(

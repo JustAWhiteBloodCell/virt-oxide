@@ -686,6 +686,28 @@ fn qemu_args(name: &str) -> Vec<String> {
         .unwrap_or_else(|| panic!("QEMU for {name} is running"))
 }
 
+/// What AppArmor and the wrapper's files say, for a failure's message.
+fn denials() -> String {
+    let run = |args: &[&str]| {
+        std::process::Command::new("sudo")
+            .arg("-n")
+            .args(args)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    let denied: Vec<String> = run(&["dmesg"])
+        .lines()
+        .filter(|l| l.contains("DENIED"))
+        .map(str::to_owned)
+        .collect();
+    format!(
+        "{}\n{}",
+        denied[denied.len().saturating_sub(20)..].join("\n"),
+        run(&["ls", "-lR", vo_model::QEMU_WRAPPER_DIR])
+    )
+}
+
 /// The value QEMU was given for `-sandbox`, each one.
 fn sandboxes(args: &[String]) -> Vec<String> {
     args.windows(2)
@@ -796,13 +818,17 @@ fn a_venus_vm_runs_with_libvirts_sandbox_except_spawn() {
             let end = at + xml[at..].find("/>").unwrap() + 2;
             d = Domain::parse(&format!("{}{}", &xml[..at], &xml[end..])).unwrap();
         }
-        c.define(&d.to_xml()).expect("libvirt takes the wrapper");
+        if let Err(e) = c.define(&d.to_xml()) {
+            panic!("libvirt takes the wrapper: {e}\n{}", denials());
+        }
         let kept = c.0.domain_xml(name).unwrap();
         assert!(
             kept.contains(&format!("{}{qemu}", vo_model::QEMU_WRAPPER_DIR)),
             "{kept}"
         );
-        c.0.start(name).expect("QEMU starts through the wrapper");
+        if let Err(e) = c.0.start(name) {
+            panic!("QEMU starts through the wrapper: {e}\n{}", denials());
+        }
         qemu_args(name)
     };
     let venus = start("vo-real-venus-sandbox", true);
