@@ -3,8 +3,9 @@
 # CONTRIBUTING.md.
 #
 #   packaging/release.sh cut "What people can do now."
-#       take the next version: bump, commit, push main. Will tags it later
-#       with the Tag versions button (.github/workflows/release.yml).
+#       take the next version: bump, commit, push main. Only once CI has
+#       passed on the commit (push it first). Will tags it later with the
+#       Tag versions button (.github/workflows/release.yml).
 #   packaging/release.sh untagged   # versions to tag, each with its commit
 #   packaging/release.sh newest     # the newest version that has a tag
 #   packaging/release.sh check v1   # the tag is this checkout's version
@@ -78,12 +79,32 @@ untagged() {
     done
 }
 
+# A version is numbered only once GitHub's CI (the real hosts and real
+# sessions included) has passed on the commit it numbers.
+ci_passed() {
+    sha=$1
+    repo=$(git remote get-url origin | sed -E 's#^.*github\.com[:/]##; s#\.git$##')
+    runs=$(${GH:-gh} api "repos/$repo/actions/runs?head_sha=$sha&per_page=100" \
+        --jq '.workflow_runs[] | select(.name == "CI") | "\(.status) \(.conclusion)"') ||
+        fail "Could not ask GitHub about CI on $sha."
+    case $runs in
+    *"completed success"*) return 0 ;;
+    "") fail "CI hasn't run on $sha. Push it (git push origin HEAD:main), wait for CI to pass, then run this again." ;;
+    *"completed "*) case $runs in
+        *in_progress* | *queued* | *waiting* | *pending* | *requested*) ;;
+        *) fail "CI failed on $sha: fix it, push, and run this again once CI passes." ;;
+        esac ;;
+    esac
+    fail "CI is still running on $sha: run this again once it passes."
+}
+
 cut_version() {
     what=$1
     [ -z "$(git status --porcelain)" ] || fail "Commit your changes first."
     git fetch -q --tags origin main
     git merge-base --is-ancestor FETCH_HEAD HEAD ||
         fail "origin/main has newer commits: git pull --rebase origin main, then run this again."
+    ci_passed "$(git rev-parse HEAD)"
     n=$(($(current) + 1))
     ! git rev-parse -q --verify "refs/tags/v$n" >/dev/null || fail "v$n is already tagged."
     before=$(git rev-parse HEAD)

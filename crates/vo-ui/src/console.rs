@@ -217,9 +217,19 @@ impl ConsoleView {
                 };
                 self.captured = crate::host_keys::capture_pointer(window, hold, cx)
                     .map(|c| (c, relative, hide));
+                log::info!(
+                    "console: host pointer {}",
+                    if self.captured.is_some() {
+                        "locked"
+                    } else {
+                        "could not be locked"
+                    }
+                );
                 if relative {
                     self.poll_motion(cx);
                 }
+            } else if held.is_some() {
+                log::info!("console: host pointer let go");
             }
         }
     }
@@ -361,6 +371,14 @@ impl ConsoleView {
         }
         if !self.grabbed {
             self.grabbed = true;
+            log::info!(
+                "console: grabbed, {} pointer",
+                if self.console.absolute_pointer() {
+                    "absolute"
+                } else {
+                    "relative"
+                }
+            );
             // Modifiers already held (Ctrl of Ctrl+G) aren't the guest's.
             self.mods = window.modifiers();
             self.sync_host_keys(window, cx);
@@ -380,6 +398,10 @@ impl ConsoleView {
     pub fn release(&mut self, cx: &mut Context<Self>) {
         if !self.grabbed {
             return;
+        }
+        log::info!("console: released");
+        if self.captured.is_some() {
+            log::info!("console: host pointer let go");
         }
         self.grabbed = false;
         self.host_keys = None;
@@ -538,6 +560,16 @@ impl ConsoleView {
         !self.console.absolute_pointer()
     }
 
+    /// The pointer left the window. As leaving the console inside the
+    /// window: an absolute pointer lets go only when Preferences say so
+    /// (`release_on_leave`); a relative one is held in the console and
+    /// can't leave.
+    fn pointer_left_window(&mut self, cx: &mut Context<Self>) {
+        if self.grabbed && self.release_on_leave.get() && !self.relative() && self.buttons == 0 {
+            self.release(cx);
+        }
+    }
+
     fn mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         // Pointing sends nothing: only a click (or Ctrl+G) captures.
         if !self.grabbed {
@@ -628,6 +660,9 @@ impl ConsoleView {
         // The guest can change resolution; pointer mapping follows.
         self.guest = Some((update.width, update.height));
         let size = (u32::from(update.width), u32::from(update.height));
+        if self.picture.is_none() {
+            log::info!("console: the guest's picture arrived, {size:?}");
+        }
         let picture = self.picture.get_or_insert_with(|| Picture {
             size,
             tiles: HashMap::new(),
@@ -796,6 +831,7 @@ impl Render for ConsoleView {
                     |_, _, _| {},
                     move |_, _, window, _| {
                         let m = me.clone();
+                        let left = me.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
                             if phase == gpui::DispatchPhase::Bubble {
                                 let _ = m.update(cx, |v, cx| v.mouse_move(ev, window, cx));
@@ -805,6 +841,13 @@ impl Render for ConsoleView {
                         window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                             if phase == gpui::DispatchPhase::Capture {
                                 let _ = m.update(cx, |v, cx| v.mouse_up(ev, window, cx));
+                            }
+                        });
+                        // Leaving the window from the console (it reaches
+                        // the window's edges) moves over nothing else.
+                        window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, _, cx| {
+                            if phase == gpui::DispatchPhase::Bubble {
+                                let _ = left.update(cx, |v, cx| v.pointer_left_window(cx));
                             }
                         });
                     },

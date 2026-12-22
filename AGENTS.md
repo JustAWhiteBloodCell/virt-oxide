@@ -58,17 +58,43 @@ Known traps, each covered by a test:
   read its label from there (`tests/preferences.rs`).
 - Controls drawn with `.invisible()` + `group_hover` have no bounds until
   the pointer is over their group; tests move the pointer there first.
+- Leaving the window sends no mouse move outside it, only a
+  `MouseExitEvent`. A grabbed tablet console listens for that too, for
+  Preferences' "leaving lets go"
+  (`leaving_the_window_from_the_console_lets_go_only_when_preferences_say_so`).
+- A USB tablet is only absolute once the guest drives it (QEMU's `info
+  mice`). Before that, and in guests without a driver, the pointer is
+  relative and the console locks it (`docs/console-input.md`).
 
 ## The real stack
 
 `crates/vo-core/tests/real_stack.rs` runs the app's own code against a real
-libvirtd and QEMU when `VO_REAL_LIBVIRT` is set (CI's `real-stack` job sets
-`qemu:///system`): libvirt must accept what we define, and consoles must
-show the guest. Anything the fakes can't prove belongs there. Locally:
+libvirtd and QEMU when `VO_REAL_LIBVIRT` is set: libvirt must accept what we
+define, and consoles must show the guest. Anything the fakes can't prove
+belongs there. Locally:
 
 ```
 VO_REAL_LIBVIRT=qemu:///system cargo test -p vo-core --test real_stack -- --test-threads=1
 ```
+
+`crates/vo-ui/tests/real_new_vm.rs` clicks New VM through in the real main
+window for several OSes on every pool in `VO_REAL_POOLS` (a folder, ZFS and
+LVM on CI), boots each VM to a picture, then checks what libvirt resolved
+against what was asked for: flash firmware that keeps its variables (not
+SEV, TDX or stateless), Secure Boot as asked, and each disk's type and
+format matching its volume. Mistakes that only show on a distro's own
+firmware files or storage are caught here, not by Will.
+
+CI's `real-host` jobs run both on Ubuntu 24.04 (libvirt 10), Ubuntu 26.04
+(libvirt 12) and, in a nested VM, Fedora (SELinux). `ci/real-host.sh setup`
+makes any of those a host the same way.
+
+`crates/virt-oxide/tests/session.rs` runs the real app in a real X11
+(`VO_REAL_SESSION=x11`: Xvfb, a window manager, xdotool) or Wayland
+(`wayland`: headless sway) session against real VMs (`ci/real-host.sh
+guest` gets the kernel they boot), and checks what the desktop did with the
+pointer. CI's `console-session` job runs it. The rules it checks are
+`docs/console-input.md`.
 
 ## Regression index
 
@@ -171,13 +197,17 @@ each new one.
 | Wanted releases on GitHub, with whole-number versions (v1, v2, v3) per feature | `this_version_can_be_tagged_and_has_release_notes`, `a_tag_that_is_not_this_version_is_refused`, `cutting_a_version_bumps_and_pushes_it`, `losing_the_race_to_a_version_leaves_nothing_behind`, `.github/workflows/release.yml` |
 | Tag versions button failed: "refusing to allow a GitHub App to create or update workflow ... without `workflows` permission" (GITHUB_TOKEN can't tag v1) | `the_tag_versions_button_pushes_tags_with_the_release_token`, `only_the_newest_tag_is_the_one_released` |
 | Wanted it published somewhere that updates by itself (Copr) | `copr_can_make_the_source_rpm`, CI `rpm` job (runs `.copr/Makefile` on Fedora) |
-| New UEFI VM got Ubuntu's AMD SEV firmware (a ROM), which AppArmor refused at power on | `uefi_asks_for_firmware_that_keeps_its_variables`, `the_firmware_preview_never_names_confidential_builds`, real stack `libvirt_gives_a_new_uefi_vm_ordinary_firmware` |
-| qcow2 offered on a ZFS zvol ("if it's a zvol you shouldn't let me choose qcow2") | `a_new_disk_on_zfs_or_lvm_is_a_raw_block_device`, `vo-model/tests/block_disks.rs`, `a_zfs_pool_offers_no_qcow2_and_gets_a_block_device`, `a_new_disk_on_zfs_is_raw_without_a_choice`, `a_disk_added_on_zfs_is_a_raw_block_device`, `pools_that_cant_make_disks_are_not_offered`, `a_clone_gets_its_own_copy_of_a_block_device` |
+| New UEFI VM got Ubuntu's AMD SEV firmware (a ROM), which AppArmor refused at power on | `uefi_asks_for_firmware_that_keeps_its_variables`, `the_firmware_preview_never_names_confidential_builds`, real stack `libvirt_gives_a_new_uefi_vm_ordinary_firmware`, real host `new_vms_made_in_the_wizard_boot_on_this_hosts_firmware_and_storage` (CI `real-host` on Ubuntu 24.04, 26.04 and Fedora) |
+| qcow2 offered on a ZFS zvol ("if it's a zvol you shouldn't let me choose qcow2") | `a_new_disk_on_zfs_or_lvm_is_a_raw_block_device`, `vo-model/tests/block_disks.rs`, `a_zfs_pool_offers_no_qcow2_and_gets_a_block_device`, `a_new_disk_on_zfs_is_raw_without_a_choice`, `a_disk_added_on_zfs_is_a_raw_block_device`, `pools_that_cant_make_disks_are_not_offered`, `a_clone_gets_its_own_copy_of_a_block_device`, real host `new_vms_made_in_the_wizard_boot_on_this_hosts_firmware_and_storage` (ZFS and LVM pools) |
 | Grabbed tablet console said "Ctrl+Alt to release input" though the pointer wasn't held | `the_status_bar_says_only_what_the_vm_really_has_of_a_tablet_console`, `a_held_mouse_is_named_in_the_status_bar_with_the_way_out` |
 | Wanted a tab right-click menu: close others / left / right, pop out | `right_clicking_a_tab_closes_the_other_tabs`, `right_clicking_a_tab_closes_the_tabs_to_its_left`, `right_clicking_a_tab_closes_the_tabs_to_its_right`, `right_clicking_a_tab_can_close_just_that_tab`, `the_tab_menu_greys_out_closing_tabs_that_are_not_there`, `home_has_no_tab_menu`, `right_clicking_a_tab_pops_it_out_and_brings_it_back`, `main_window_tab_menu` snapshot |
 | Wanted Preferences: light/dark (or the desktop's) and changeable hot keys, release keys included | `tests/preferences.rs` (`preferences_opens_from_the_edit_menu_and_ctrl_p`, `light_dark_or_the_desktops_look_is_chosen_and_remembered`, `a_shortcut_is_changed_by_pressing_the_new_keys`, `the_release_keys_are_picked_and_need_at_least_two`, `cancel_changes_nothing`), `the_release_keys_set_in_preferences_take_input_back`, `vo-core/tests/hotkeys.rs`, `preferences_workspace`, `preferences_hot_keys` and `preferences_input_light` snapshots, guide `preferences` |
 | Hard disk page couldn't change the format (qcow2/raw), the type (file/block device) or the image (wanted a picker) | `tests/settings_disk.rs` (`the_format_is_changed_to_what_libvirt_reads_in_the_image`, `a_format_that_isnt_whats_in_the_image_is_explained_and_not_saved`, `a_block_device_is_raw_and_says_why_qcow2_is_not_offered`, `a_file_is_not_opened_as_a_block_device`, `the_image_is_typed_or_browsed_for`), `settings_browses_the_hosts_disk_images_for_a_hard_disk`, `a_remote_hosts_disk_is_picked_from_the_hosts_paths`, `vo-model/tests/block_disks.rs`, `settings_disk_page`, `settings_disk_block_device` and `settings_disk_wrong_format` snapshots, real stack `libvirt_reads_an_images_format_from_its_contents_and_takes_the_switch` |
 | Keyboard left the VM as soon as the pointer left the console (wanted VMware's focus; leaving letting go is now an off-by-default preference) | `the_keyboard_stays_with_the_vm_when_the_pointer_leaves`, `leaving_the_console_lets_go_when_preferences_say_so`, `leaving_the_console_releases_the_keyboard_only_when_ticked`, `preferences_input_light` snapshot |
+| A VM libvirt refused to define said only that it couldn't power on | `a_vm_the_host_could_not_make_says_why_not_that_it_cant_power_on` |
+| Mouse stayed locked in the console with a USB tablet | `leaving_the_window_from_the_console_lets_go_only_when_preferences_say_so`, real sessions `the_console_holds_the_pointer_only_for_a_relative_mouse_and_lets_go_as_vmware_does` (X11 and Wayland, CI `console-session`), `docs/console-input.md` |
+| Versions were numbered before real hosts had checked them | `a_version_waits_for_ci_to_pass_on_its_commit` |
+| (Real-host CI) New VM opened before the host reported its firmware made Windows 11 a BIOS VM | `firmware_the_host_reports_after_the_wizard_opens_is_used`, real host `new_vms_made_in_the_wizard_boot_on_this_hosts_firmware_and_storage` |
 
 ## Checks
 
@@ -202,15 +232,18 @@ check the guide's lists still match.
 Push straight to `main`; no pull requests.
 
 Every meaningful feature change gets the next whole-number version (v1, v2,
-v3). After committing the feature with its tests passing, instead of a plain
-push:
+v3). After committing the feature with its tests passing, push it, wait for
+CI to pass on that commit, then number it:
 
 ```
 git pull --rebase origin main
+git push origin HEAD:main
+# CI passes on GitHub (real-host and console-session jobs included)
 packaging/release.sh cut "What people can do now, in a sentence."
 ```
 
-It bumps, commits and pushes `main`. Fixes, tests, docs and refactoring alone
+`cut` refuses to number a commit CI hasn't passed on. It bumps, commits and
+pushes `main`. Fixes, tests, docs and refactoring alone
 get no version: push those as usual. Don't create or push tags, and don't
 start the "Tag versions" workflow: Will does that, and publishes the draft
 release it makes. Details: "Versions and releases" in CONTRIBUTING.md.

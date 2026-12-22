@@ -156,7 +156,21 @@ impl Checkout {
         c.git(".", &["clone", "-q", "--bare", "ours", "hub"]);
         c.git("ours", &["remote", "add", "origin", "../hub"]);
         c.git(".", &["clone", "-q", "hub", "theirs"]);
+        // A stand-in for GitHub's CI: it answers with the file `ci`, and
+        // notes what it was asked in `asked`.
+        fs::write(
+            c.0.join("gh"),
+            "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/asked\"\ncat \"$(dirname \"$0\")/ci\"\n",
+        )
+        .unwrap();
+        c.run(".", "chmod", &["+x", "gh"]);
+        c.ci("completed success");
         c
+    }
+
+    /// What CI says about every commit from now on.
+    fn ci(&self, runs: &str) {
+        fs::write(self.0.join("ci"), runs).unwrap();
     }
 
     fn command(&self, at: &str, program: &str, args: &[&str]) -> std::process::Output {
@@ -164,6 +178,7 @@ impl Checkout {
             .args(args)
             .current_dir(self.0.join(at))
             .env("CARGO", env!("CARGO"))
+            .env("GH", self.0.join("gh"))
             .envs([
                 ("GIT_AUTHOR_NAME", "t"),
                 ("GIT_AUTHOR_EMAIL", "t@example.com"),
@@ -273,6 +288,38 @@ fn losing_the_race_to_a_version_leaves_nothing_behind() {
     let before = c.git("ours", &["rev-parse", "HEAD"]);
     assert!(!c.cut("ours", "Refused.").status.success());
     assert_eq!(c.git("ours", &["rev-parse", "HEAD"]), before);
+}
+
+#[test]
+fn a_version_waits_for_ci_to_pass_on_its_commit() {
+    let c = Checkout::new("ci");
+    c.git("ours", &["commit", "-q", "--allow-empty", "-m", "Feature"]);
+    let head = c.git("ours", &["rev-parse", "HEAD"]);
+    let refused = |runs: &str, why: &str| {
+        c.ci(runs);
+        let out = c.cut("ours", "Feature.");
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(!out.status.success(), "{runs}: numbered anyway");
+        assert!(err.contains(why), "{runs}: {err}");
+        assert!(err.contains(&head[..12]), "names the commit: {err}");
+        assert_eq!(c.git("ours", &["rev-parse", "HEAD"]), head);
+        assert_eq!(c.git("ours", &["status", "--porcelain"]), "");
+        assert!(!c.git("hub", &["log", "--format=%s", "main"]).contains("v2"));
+    };
+    refused("", "hasn't run");
+    refused("in_progress \n", "still running");
+    refused("completed failure\n", "failed");
+    refused("completed cancelled\ncompleted failure\n", "failed");
+    let asked = c.read("asked");
+    assert!(asked.contains(head.trim()), "asks about HEAD: {asked}");
+    // A re-run that passed counts.
+    c.ci("completed failure\ncompleted success\n");
+    let out = c.cut("ours", "Feature.");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// What the Tag versions button tags.
