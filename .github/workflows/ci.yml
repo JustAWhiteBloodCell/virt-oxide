@@ -140,6 +140,71 @@ jobs:
         run: |
           ci/fedora-vm.sh run "sudo ausearch -m avc -ts boot 2>/dev/null | tail -n 50; sudo journalctl -b --no-pager | grep -iE 'libvirt|qemu' | tail -n 200" || true
 
+  console-session:
+    # The real app in real desktop sessions, against real VMs: X11 (Xvfb
+    # with openbox, driven by xdotool) and Wayland (headless sway, driven by
+    # a virtual pointer and keyboard). The console must hold the host
+    # pointer only for a relative mouse, and let a USB tablet go, as VMware
+    # does (docs/console-input.md, crates/virt-oxide/tests/session.rs).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - name: Build packages and the sessions
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvirt-dev libasound2-dev pkg-config clang \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev mesa-vulkan-drivers libfontconfig-dev \
+            xvfb openbox xdotool sway
+      - name: Make this runner a virtualization host, with a guest to boot
+        run: |
+          sudo ci/real-host.sh setup
+          sudo ci/real-host.sh guest
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p virt-oxide --tests --bins
+      - name: X11 session
+        env:
+          VO_REAL_LIBVIRT: qemu:///system
+          VO_REAL_SESSION: x11
+          DISPLAY: ":99"
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 &
+          sleep 2
+          openbox &
+          sleep 1
+          cargo test -p virt-oxide --test session -- --nocapture
+      - name: Wayland session
+        env:
+          VO_REAL_LIBVIRT: qemu:///system
+          VO_REAL_SESSION: wayland
+          WLR_BACKENDS: headless
+          WLR_LIBINPUT_NO_DEVICES: "1"
+          WLR_RENDERER: pixman
+        run: |
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          chmod 700 "$XDG_RUNTIME_DIR"
+          echo 'output HEADLESS-1 resolution 1920x1080' > sway.conf
+          sway -c sway.conf > sway.log 2>&1 &
+          for _ in $(seq 50); do
+            WAYLAND_DISPLAY=$(ls "$XDG_RUNTIME_DIR" | grep -m1 '^wayland-[0-9]*$') && break
+            sleep 0.2
+          done
+          export WAYLAND_DISPLAY
+          echo "sway on $WAYLAND_DISPLAY"
+          cargo test -p virt-oxide --test session -- --nocapture
+      - name: What sway, libvirt and QEMU said
+        if: failure()
+        run: |
+          cat sway.log || true
+          sudo journalctl -b --no-pager | grep -iE 'libvirt|qemu' | tail -n 100 || true
+          sudo tail -n 50 /var/log/libvirt/qemu/*.log || true
+
   rpm:
     # Builds the Fedora package the way Copr would: vendored crates, no
     # network during rpmbuild. The RPM is kept as a build artifact. Fedora

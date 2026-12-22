@@ -50,17 +50,42 @@ Known traps, each covered by a test:
   modifier release (`tests/console.rs`).
 - Controls drawn with `.invisible()` + `group_hover` have no bounds until
   the pointer is over their group; tests move the pointer there first.
+- Leaving the window sends no mouse move outside it, only a
+  `MouseExitEvent`. A grabbed tablet console listens for that too
+  (`leaving_the_window_from_the_console_lets_a_tablet_go`).
+- A USB tablet is only absolute once the guest drives it (QEMU's `info
+  mice`). Before that, and in guests without a driver, the pointer is
+  relative and the console locks it (`docs/console-input.md`).
 
 ## The real stack
 
 `crates/vo-core/tests/real_stack.rs` runs the app's own code against a real
-libvirtd and QEMU when `VO_REAL_LIBVIRT` is set (CI's `real-stack` job sets
-`qemu:///system`): libvirt must accept what we define, and consoles must
-show the guest. Anything the fakes can't prove belongs there. Locally:
+libvirtd and QEMU when `VO_REAL_LIBVIRT` is set: libvirt must accept what we
+define, and consoles must show the guest. Anything the fakes can't prove
+belongs there. Locally:
 
 ```
 VO_REAL_LIBVIRT=qemu:///system cargo test -p vo-core --test real_stack -- --test-threads=1
 ```
+
+`crates/vo-ui/tests/real_new_vm.rs` clicks New VM through in the real main
+window for several OSes on every pool in `VO_REAL_POOLS` (a folder, ZFS and
+LVM on CI), boots each VM to a picture, then checks what libvirt resolved
+against what was asked for: flash firmware that keeps its variables (not
+SEV, TDX or stateless), Secure Boot as asked, and each disk's type and
+format matching its volume. Mistakes that only show on a distro's own
+firmware files or storage are caught here, not by Will.
+
+CI's `real-host` jobs run both on Ubuntu 24.04 (libvirt 10), Ubuntu 26.04
+(libvirt 12) and, in a nested VM, Fedora (SELinux). `ci/real-host.sh setup`
+makes any of those a host the same way.
+
+`crates/virt-oxide/tests/session.rs` runs the real app in a real X11
+(`VO_REAL_SESSION=x11`: Xvfb, a window manager, xdotool) or Wayland
+(`wayland`: headless sway) session against real VMs (`ci/real-host.sh
+guest` gets the kernel they boot), and checks what the desktop did with the
+pointer. CI's `console-session` job runs it. The rules it checks are
+`docs/console-input.md`.
 
 ## Regression index
 
@@ -162,6 +187,11 @@ each new one.
 | Wanted to save a VM somewhere, from the VM menu | `vo-core/tests/saved_vm.rs` (`a_saved_vm_opens_elsewhere_exactly_as_it_was`, `a_saved_vm_opened_beside_the_original_is_a_copy_with_its_own_identity`, `saving_again_never_writes_over_an_earlier_save`), `a_vm_is_saved_to_a_folder_and_opened_again`, `vo-ui/tests/save_to_folder.rs`, real stack `a_vm_saved_to_a_folder_opens_again_and_starts` |
 | Wanted releases on GitHub, with whole-number versions (v1, v2, v3) per feature | `this_version_can_be_tagged_and_has_release_notes`, `a_tag_that_is_not_this_version_is_refused`, `cutting_a_version_bumps_and_pushes_it`, `losing_the_race_to_a_version_leaves_nothing_behind`, `.github/workflows/release.yml` |
 | Wanted it published somewhere that updates by itself (Copr) | `copr_can_make_the_source_rpm`, CI `rpm` job (runs `.copr/Makefile` on Fedora) |
+| New VM on Ubuntu 26.04 (libvirt 12) got AMD SEV firmware | `uefi_asks_for_flash_firmware_that_keeps_its_variables`, `new_uefi_vms_ask_for_firmware_that_keeps_its_variables`, real host `new_vms_made_in_the_wizard_boot_on_this_hosts_firmware_and_storage` (CI `real-host` on 24.04, 26.04 and Fedora) |
+| ZFS volume offered qcow2 and attached as a file | `a_volume_under_dev_is_attached_as_a_raw_block_device`, `a_disk_in_a_zfs_or_lvm_pool_is_a_raw_block_device`, `a_zfs_pool_offers_only_raw_and_the_disk_is_its_block_device`, `a_new_disk_on_a_zfs_pool_is_a_raw_block_device`, `a_zfs_pool_makes_raw_volumes_only`, real host `new_vms_made_in_the_wizard_boot_on_this_hosts_firmware_and_storage` (ZFS and LVM pools) |
+| A VM libvirt refused to define said only that it couldn't power on | `a_vm_the_host_could_not_make_says_why_not_that_it_cant_power_on` |
+| Mouse stayed locked in the console with a USB tablet | `leaving_the_window_from_the_console_lets_a_tablet_go`, real sessions `the_console_holds_the_pointer_only_for_a_relative_mouse_and_lets_go_as_vmware_does` (X11 and Wayland, CI `console-session`), `docs/console-input.md` |
+| Versions were numbered before real hosts had checked them | `a_version_waits_for_ci_to_pass_on_its_commit` |
 
 ## Checks
 
@@ -186,15 +216,18 @@ check the guide's lists still match.
 Push straight to `main`; no pull requests.
 
 Every meaningful feature change gets the next whole-number version (v1, v2,
-v3). After committing the feature with its tests passing, instead of a plain
-push:
+v3). After committing the feature with its tests passing, push it, wait for
+CI to pass on that commit, then number it:
 
 ```
 git pull --rebase origin main
+git push origin HEAD:main
+# CI passes on GitHub (real-host and console-session jobs included)
 packaging/release.sh cut "What people can do now, in a sentence."
 ```
 
-It bumps, commits and pushes `main`. Fixes, tests, docs and refactoring alone
+`cut` refuses to number a commit CI hasn't passed on. It bumps, commits and
+pushes `main`. Fixes, tests, docs and refactoring alone
 get no version: push those as usual. Don't create or push tags, and don't
 start the "Tag versions" workflow: Will does that, and publishes the draft
 release it makes. Details: "Versions and releases" in CONTRIBUTING.md.
