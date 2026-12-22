@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v6
+
+- Edit > Preferences (Ctrl+P) sets light, dark or your desktop's look, and lets you change every shortcut, including the Ctrl+Alt that releases the console.
+
 ## v5
 
 - Right-click a VM tab to pop it out, or close it, the other tabs, or the tabs to its left or right.

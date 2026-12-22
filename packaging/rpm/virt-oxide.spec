@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        5
+Version:        6
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Tue Dec 22 2026 virt-oxide contributors - 6-1
+- Edit > Preferences (Ctrl+P) sets light, dark or your desktop's look, and lets you change every shortcut, including the Ctrl+Alt that releases the console.
+
 * Tue Dec 22 2026 virt-oxide contributors - 5-1
 - Right-click a VM tab to pop it out, or close it, the other tabs, or the tabs to its left or right.
 
