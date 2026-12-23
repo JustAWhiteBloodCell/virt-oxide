@@ -248,8 +248,8 @@ fn every_steering_file_is_listed_and_scoped() {
     }
 }
 
-/// The pre-push review only runs where the hook is on. CI reviews on its own,
-/// and a source package has no git checkout.
+/// The pre-push review only runs where the hook is on. CI checks the sign-offs
+/// itself, and a source package has no git checkout.
 #[test]
 fn the_pre_push_review_is_turned_on_in_this_checkout() {
     let root = root();
@@ -266,4 +266,224 @@ fn the_pre_push_review_is_turned_on_in_this_checkout() {
         path, ".githooks",
         "Turn on the pre-push review in this clone: git config core.hooksPath .githooks"
     );
+}
+
+/// `.githooks/pre-push` and `scripts/review`, run for real against scratch
+/// repos: a bare origin and a clone with the hook on, reviewed by a stub
+/// that always passes.
+#[cfg(unix)]
+mod pre_push {
+    use super::root;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::{Command, Output};
+
+    struct Scratch {
+        top: PathBuf,
+        work: PathBuf,
+    }
+
+    fn have(cmd: &str, arg: &str) -> bool {
+        Command::new(cmd)
+            .arg(arg)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    impl Scratch {
+        /// None where `sh` or `git` is missing.
+        fn new(name: &str) -> Option<Self> {
+            if !have("git", "--version")
+                || !Command::new("sh")
+                    .args(["-c", "true"])
+                    .status()
+                    .is_ok_and(|s| s.success())
+            {
+                eprintln!("skipped: needs sh and git");
+                return None;
+            }
+            let top =
+                std::env::temp_dir().join(format!("vo-pre-push-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&top);
+            fs::create_dir_all(&top).unwrap();
+            let work = top.join("work");
+            let s = Scratch { top, work };
+            s.run_in(
+                &s.top,
+                &["git", "init", "-q", "--bare", "-b", "main", "origin.git"],
+            );
+            s.run_in(&s.top, &["git", "init", "-q", "-b", "main", "work"]);
+            let src = root();
+            for f in ["scripts/review", ".githooks/pre-push"] {
+                let to = s.work.join(f);
+                fs::create_dir_all(to.parent().unwrap()).unwrap();
+                fs::copy(src.join(f), &to).unwrap();
+            }
+            // What scripts/review reads. Its `cargo fmt` check is for the
+            // real tree, so a stub cargo stands in for it here.
+            fs::create_dir_all(s.work.join("docs/steering")).unwrap();
+            fs::write(s.work.join("docs/steering/review.md"), "Stub.\n").unwrap();
+            let bin = s.top.join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            fs::write(bin.join("cargo"), "#!/bin/sh\nexit 0\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+            s.git(&["remote", "add", "origin", "../origin.git"]);
+            s.git(&["config", "core.hooksPath", ".githooks"]);
+            s.git(&["add", "-A"]);
+            s.git(&["commit", "-q", "-m", "Start"]);
+            s.git(&["push", "-q", "--no-verify", "origin", "main"]);
+            Some(s)
+        }
+
+        fn command(&self, dir: &PathBuf, argv: &[&str]) -> Command {
+            let mut c = Command::new(argv[0]);
+            c.args(&argv[1..])
+                .current_dir(dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("PATH", self.path())
+                .env("VO_REVIEWER", "cat >/dev/null; echo 'VERDICT: PASS'");
+            c
+        }
+
+        /// PATH with the stub cargo first.
+        fn path(&self) -> std::ffi::OsString {
+            let mut dirs = vec![self.top.join("bin")];
+            dirs.extend(std::env::split_paths(
+                &std::env::var_os("PATH").unwrap_or_default(),
+            ));
+            std::env::join_paths(dirs).unwrap()
+        }
+
+        fn run_in(&self, dir: &PathBuf, argv: &[&str]) -> Output {
+            let out = self.command(dir, argv).output().unwrap();
+            assert!(
+                out.status.success(),
+                "{argv:?} failed:\n{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out
+        }
+
+        fn git(&self, args: &[&str]) -> Output {
+            let mut argv = vec!["git"];
+            argv.extend_from_slice(args);
+            self.run_in(&self.work, &argv)
+        }
+
+        /// A commit that adds `line` to a file.
+        fn commit(&self, line: &str) {
+            let path = self.work.join("notes.txt");
+            let mut notes = fs::read_to_string(&path).unwrap_or_default();
+            notes.push_str(line);
+            notes.push('\n');
+            fs::write(&path, notes).unwrap();
+            self.git(&["add", "notes.txt"]);
+            self.git(&["commit", "-q", "-m", line]);
+        }
+
+        fn sign(&self) {
+            self.run_in(&self.work, &["sh", "scripts/review"]);
+        }
+
+        /// Pushes through the hook: whether it went, and what was said.
+        fn push(&self, args: &[&str]) -> (bool, String) {
+            let mut argv = vec!["git", "push"];
+            argv.extend_from_slice(args);
+            let out = self.command(&self.work, &argv).output().unwrap();
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            (out.status.success(), said)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.top);
+        }
+    }
+
+    #[test]
+    fn a_rebased_signed_branch_force_pushed_over_its_old_tip_is_let_through() {
+        let Some(s) = Scratch::new("rebased") else {
+            return;
+        };
+        s.git(&["checkout", "-q", "-b", "thread"]);
+        s.commit("old work");
+        s.git(&["push", "-q", "--no-verify", "origin", "thread"]);
+        // Main moves on with a commit of its own, which nobody signs here.
+        s.git(&["checkout", "-q", "main"]);
+        s.commit("main's own");
+        s.git(&["push", "-q", "--no-verify", "origin", "main"]);
+        s.git(&["checkout", "-q", "-B", "thread", "origin/main"]);
+        s.commit("new work");
+        s.sign();
+        let (ok, said) = s.push(&["-f", "origin", "thread"]);
+        assert!(ok, "the rebased branch was refused:\n{said}");
+    }
+
+    #[test]
+    fn a_fast_forward_with_an_unsigned_commit_is_refused() {
+        let Some(s) = Scratch::new("fast-forward") else {
+            return;
+        };
+        s.git(&["checkout", "-q", "-b", "thread"]);
+        s.commit("signed work");
+        s.sign();
+        let (ok, said) = s.push(&["origin", "thread"]);
+        assert!(ok, "a signed branch was refused:\n{said}");
+        s.commit("unsigned work");
+        let (ok, said) = s.push(&["origin", "thread"]);
+        assert!(!ok, "an unsigned commit was pushed:\n{said}");
+        assert!(said.contains("unsigned:"), "{said}");
+    }
+
+    #[test]
+    fn a_new_branch_is_refused_until_its_commits_are_signed() {
+        let Some(s) = Scratch::new("new-branch") else {
+            return;
+        };
+        s.git(&["checkout", "-q", "-b", "fresh"]);
+        s.commit("unsigned work");
+        let (ok, said) = s.push(&["origin", "fresh"]);
+        assert!(!ok, "an unsigned new branch was pushed:\n{said}");
+        assert!(said.contains("unsigned:"), "{said}");
+        s.sign();
+        let (ok, said) = s.push(&["origin", "fresh"]);
+        assert!(ok, "the signed branch was refused:\n{said}");
+    }
+
+    #[test]
+    fn a_commit_changed_after_it_was_signed_is_refused_as_stale() {
+        let Some(s) = Scratch::new("stale") else {
+            return;
+        };
+        s.git(&["checkout", "-q", "-b", "thread"]);
+        s.commit("reviewed work");
+        s.sign();
+        fs::write(s.work.join("notes.txt"), "changed after the review\n").unwrap();
+        s.git(&["commit", "-q", "-a", "--amend", "--no-edit"]);
+        let (ok, said) = s.push(&["origin", "thread"]);
+        assert!(!ok, "a commit changed after its review was pushed:\n{said}");
+        assert!(said.contains("stale signature:"), "{said}");
+    }
+
+    #[test]
+    fn a_tag_is_pushed_without_a_review() {
+        let Some(s) = Scratch::new("tag") else { return };
+        s.commit("unsigned work");
+        s.git(&["tag", "v1"]);
+        let (ok, said) = s.push(&["origin", "v1"]);
+        assert!(ok, "the tag was refused:\n{said}");
+    }
 }
