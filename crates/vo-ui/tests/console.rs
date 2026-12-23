@@ -749,6 +749,44 @@ fn toolbar_switches_between_console_and_summary(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("console").is_some());
 }
 
+/// Double-clicking the live screen on Summary opens the console; a single
+/// click doesn't.
+#[gpui::test]
+fn double_clicking_the_summary_screen_opens_the_console(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+    let (view, cx) = window(fixtures::local_system(), cx);
+    open_console(&view, cx);
+    view.update(cx, |w, cx| w.show_summary(cx));
+    cx.run_until_parked();
+    let at = cx
+        .debug_bounds("summary-screen")
+        .expect("the screen on Summary")
+        .center();
+    let click = |cx: &mut VisualTestContext, click_count: usize| {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+        cx.run_until_parked();
+    };
+    click(cx, 1);
+    assert!(
+        cx.debug_bounds("console").is_none(),
+        "one click stays on Summary"
+    );
+    click(cx, 2);
+    assert!(cx.debug_bounds("console").is_some());
+}
+
 #[gpui::test]
 fn ctrl_alt_del_reaches_the_guest_from_the_toolbar_and_ctrl_alt_insert(cx: &mut TestAppContext) {
     let h = fixtures::local_system();

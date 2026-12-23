@@ -161,7 +161,8 @@ Fedora's defaults, have only SPICE.
   screen or take input back. The status bar says what the
   VM has right now: the keyboard, or mouse and keyboard, and Super and Alt+Tab
   while Edit > Send System Keys to the VM is on.
-- The toolbar's Summary/Console button switches views.
+- The toolbar's Summary/Console button switches views. Double-clicking the
+  live screenshot on the Summary page opens the console too.
 - Ctrl+Alt+Insert sends Ctrl+Alt+Del to the guest. VM > Send Key has the
   other combinations, such as Ctrl+Alt+F1 to F12.
 - Ctrl+Alt+Enter toggles full screen.

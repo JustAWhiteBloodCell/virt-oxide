@@ -5261,7 +5261,10 @@ impl MainWindow {
                     .gap(px(16.))
                     .child({
                         let shot = self.screens.get(&(vm.host, vm.name.clone())).cloned();
+                        let live = matches!(state, PowerState::Running | PowerState::Paused);
                         div()
+                            .id("summary-screen")
+                            .debug_selector(|| "summary-screen".into())
                             .h(px(220.))
                             .rounded(px(10.))
                             .bg(t.bg_sunken)
@@ -5280,6 +5283,16 @@ impl MainWindow {
                                 ),
                                 None if headless => d.child("No display"),
                                 None => d.child("No screenshot yet"),
+                            })
+                            // Double-clicking the screen opens its console.
+                            .when(live, |d| {
+                                d.cursor_pointer().on_click(cx.listener(
+                                    |this, ev: &ClickEvent, _, cx| {
+                                        if ev.click_count() > 1 {
+                                            this.show_console(cx);
+                                        }
+                                    },
+                                ))
                             })
                     })
                     .children(no_vnc)
