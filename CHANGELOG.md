@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v11
+
+- Right-click a host to connect, disconnect or reconnect it, and a host whose connection drops keeps its VM tabs, is tried again by itself and can be told to stop.
+
 ## v10
 
 - Typing with the pointer over a VM's console now gives it the keyboard and mouse, as VMware's grab on key press does, and the key you typed reaches the VM.

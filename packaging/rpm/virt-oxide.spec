@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        10
+Version:        11
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Wed Dec 23 2026 virt-oxide contributors - 11-1
+- Right-click a host to connect, disconnect or reconnect it, and a host whose connection drops keeps its VM tabs, is tried again by itself and can be told to stop.
+
 * Tue Dec 22 2026 virt-oxide contributors - 10-1
 - Typing with the pointer over a VM's console now gives it the keyboard and mouse, as VMware's grab on key press does, and the key you typed reaches the VM.
 
