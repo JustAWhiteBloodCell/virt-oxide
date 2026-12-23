@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v13
+
+- Double-clicking a running VM's screenshot on its Summary page opens its console.
+
 ## v12
 
 - The Processors page has an Advanced section for processors, cores per processor and threads per core, and changing the processor count on a VM with a CPU topology keeps the two matching, so libvirt no longer refuses the save.
