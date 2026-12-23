@@ -3661,13 +3661,6 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Clears the status bar's notice, as its Dismiss button does.
-    pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
-        self.notice = None;
-        self.notice_open = false;
-        cx.notify();
-    }
-
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
