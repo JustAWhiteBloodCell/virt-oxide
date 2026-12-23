@@ -5439,15 +5439,19 @@ impl MainWindow {
     /// while they are the guest's.
     pub fn console_hint(&self, cx: &gpui::App) -> Option<String> {
         let console = self.active_console()?;
-        let c = console.read(cx);
+        Some(self.input_hint(console.read(cx), cx))
+    }
+
+    /// [`Self::console_hint`] for any console, a popped-out one too.
+    pub fn input_hint(&self, c: &ConsoleView, cx: &gpui::App) -> String {
         let keys = crate::hotkeys::current(cx);
         if !c.grabbed() {
-            return Some(match keys.label(vo_core::hotkeys::Hotkey::GrabInput) {
+            return match keys.label(vo_core::hotkeys::Hotkey::GrabInput) {
                 Some(grab) => {
                     format!("Click in the console, type, or press {grab} to send input to the VM")
                 }
                 None => "Click in the console or type to send input to the VM".into(),
-            });
+            };
         }
         let release = keys.release.label();
         let system = if c.holds_system_keys() {
@@ -5455,7 +5459,7 @@ impl MainWindow {
         } else {
             ""
         };
-        Some(if c.holds_pointer() {
+        if c.holds_pointer() {
             format!("Mouse and keyboard go to the VM{system}. Press {release} to take them back")
         } else if self.release_on_leave() {
             format!(
@@ -5465,7 +5469,7 @@ impl MainWindow {
             format!(
                 "Keyboard goes to the VM{system}. Press {release} or click outside the VM to take it back"
             )
-        })
+        }
     }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {

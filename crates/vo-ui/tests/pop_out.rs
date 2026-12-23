@@ -144,6 +144,49 @@ fn the_pop_out_sends_ctrl_alt_del_to_its_guest(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_pop_out_says_how_to_send_input_and_take_it_back(cx: &mut TestAppContext) {
+    // Will: "the popout window also needs to have a little thing saying
+    // the ctrl+alt or whatever hotkey ting". The pop-out shows the main
+    // window's status-bar hint for its console.
+    let (view, cx) = window(fixtures::local_system(), cx);
+    open_console(&view, cx);
+    let mut pop = pop_out(&view, cx);
+    let hint = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |w, cx| {
+            let c = w.console_of(0, "win11-dev").expect("console");
+            w.input_hint(c.read(cx), cx)
+        })
+    };
+    let shown = pop
+        .debug_bounds("pop-console-hint")
+        .expect("the hint under the pop-out's console");
+    assert!(shown.size.width > px(0.));
+    assert_eq!(
+        hint(cx),
+        "Click in the console, type, or press Ctrl+G to send input to the VM"
+    );
+
+    let b = pop.debug_bounds("console").unwrap();
+    pop.simulate_click(b.center(), gpui::Modifiers::none());
+    pop.run_until_parked();
+    let said = hint(cx);
+    assert!(said.starts_with("Keyboard goes to the VM"), "{said}");
+    assert!(said.contains("Press Ctrl+Alt"), "{said}");
+    assert!(pop.debug_bounds("pop-console-hint").is_some());
+
+    pop.simulate_modifiers_change(gpui::Modifiers {
+        control: true,
+        alt: true,
+        ..Default::default()
+    });
+    pop.simulate_modifiers_change(gpui::Modifiers::none());
+    assert_eq!(
+        hint(cx),
+        "Click in the console, type, or press Ctrl+G to send input to the VM"
+    );
+}
+
+#[gpui::test]
 fn bring_back_returns_the_console_to_its_tab(cx: &mut TestAppContext) {
     let (view, cx) = window(fixtures::local_system(), cx);
     open_console(&view, cx);
@@ -215,6 +258,8 @@ fn a_powered_off_vm_pops_out_with_a_power_on_button(cx: &mut TestAppContext) {
         .expect("popped out");
     let mut pop = VisualTestContext::from_window(handle.into(), cx);
     assert!(pop.debug_bounds("pop-powered-off").is_some());
+    // No console, so no hint about its input.
+    assert!(pop.debug_bounds("pop-console-hint").is_none());
     click(&mut pop, "pop-power-on");
     // Powering on from the pop-out opens the console there.
     wait_until(&mut pop, "console in the pop-out", |pop| {

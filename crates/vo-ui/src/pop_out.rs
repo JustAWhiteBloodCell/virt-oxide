@@ -10,7 +10,7 @@ use vo_model::PowerState;
 
 use crate::icons::{self, Icon};
 use crate::main_window::{MainWindow, Power, tool_button};
-use crate::theme::{UI_FONT, text_sm};
+use crate::theme::{UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, primary_button};
 use crate::{GrabConsole, SendCtrlAltDel, ToggleFullScreen};
 
@@ -104,6 +104,9 @@ impl Render for PopOutWindow {
         let m = main.read(cx);
         let state = m.state_of(self.host, &self.name);
         let console = m.console_of(self.host, &self.name);
+        // The main window's status-bar hint: how input goes to the VM and
+        // how to get it back.
+        let hint = console.as_ref().map(|c| m.input_hint(c.read(cx), cx));
         let connecting = m.console_connecting(self.host, &self.name);
         let can_pause = m.can_pause(self.host);
         let labels = m.toolbar_labels();
@@ -301,6 +304,27 @@ impl Render for PopOutWindow {
             .text_size(text_sm())
             .when(!full, |d| d.child(toolbar))
             .child(div().flex_1().min_h_0().flex().child(body))
+            .when_some(hint.filter(|_| !full), |d, h| {
+                d.child(
+                    div()
+                        .h(px(28.))
+                        .px(px(14.))
+                        .flex()
+                        .items_center()
+                        .bg(t.chrome)
+                        .border_t_1()
+                        .border_color(t.border)
+                        .text_size(text_xs())
+                        .text_color(t.text_muted)
+                        .child(
+                            div()
+                                .debug_selector(|| "pop-console-hint".into())
+                                .min_w_0()
+                                .truncate()
+                                .child(h),
+                        ),
+                )
+            })
             .into_any_element()
     }
 }
