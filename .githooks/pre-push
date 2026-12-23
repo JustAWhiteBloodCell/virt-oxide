@@ -10,10 +10,12 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 	refs/tags/*) continue ;;
 	esac
 	[ "$local_sha" = "$zero" ] && continue # deleting a branch
-	if [ "$remote_sha" = "$zero" ]; then
-		base=$(git merge-base origin/main "$local_sha")
-	else
+	# A new branch, or one rewritten (rebased, force-pushed), is checked from
+	# where it leaves main, so main's own commits aren't taken for its own.
+	if [ "$remote_sha" != "$zero" ] && git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
 		base=$remote_sha
+	else
+		base=$(git merge-base origin/main "$local_sha")
 	fi
 	if [ "$(git rev-parse HEAD)" != "$local_sha" ]; then
 		echo "pre-push: push the branch you have checked out ($local_ref isn't HEAD)"
