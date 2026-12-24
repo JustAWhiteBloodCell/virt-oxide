@@ -78,8 +78,7 @@ const LIBRARY_WIDTH: f32 = 260.;
 const LIBRARY_MIN: f32 = 180.;
 const LIBRARY_MAX: f32 = 520.;
 
-/// Where Help > Report a Problem goes.
-const PROJECT_URL: &str = "https://github.com/JustAWhiteBloodCell/virt-oxide";
+use crate::about::{AboutDialog, AboutEvent, PROJECT_URL};
 
 /// A label as an element id: "Power On" is "power-on".
 /// Settings key for the tabs open at the last close.
@@ -236,6 +235,8 @@ pub struct MainWindow {
     )>,
     /// Just the console, filling the screen (VMware's Full Screen).
     full_screen: bool,
+    /// Help > About virt-oxide.
+    about: Option<(Entity<AboutDialog>, Subscription)>,
     delete_vm: Option<(VmKey, Entity<DeleteVmDialog>, Subscription)>,
     rename_vm: Option<(VmKey, Entity<RenameVmDialog>, Subscription)>,
     /// VM > Type Text…, for the VM it types into.
@@ -368,6 +369,7 @@ impl MainWindow {
             host3d: None,
             path_fix: None,
             full_screen: false,
+            about: None,
             delete_vm: None,
             rename_vm: None,
             type_text: None,
@@ -1114,14 +1116,7 @@ impl MainWindow {
                 }
                 Command::HideToTray => self.hide_to_tray(window),
                 Command::Quit => cx.quit(),
-                Command::About => {
-                    self.notice = Some(format!(
-                        "virt-oxide {} · a libvirt manager · GPL-3.0-or-later · {}",
-                        env!("CARGO_PKG_VERSION_MAJOR"),
-                        PROJECT_URL
-                    ));
-                    cx.notify();
-                }
+                Command::About => self.open_about(cx),
                 Command::ReportProblem => cx.open_url(&format!("{PROJECT_URL}/issues/new")),
             },
         }
@@ -1180,6 +1175,21 @@ impl MainWindow {
         });
         self.delete_vm = Some((key, dialog, sub));
         cx.notify();
+    }
+
+    /// Help > About virt-oxide.
+    pub fn open_about(&mut self, cx: &mut Context<Self>) {
+        let dialog = cx.new(|_| AboutDialog::new());
+        let sub = cx.subscribe(&dialog, |this, _, _: &AboutEvent, cx| {
+            this.about = None;
+            cx.notify();
+        });
+        self.about = Some((dialog, sub));
+        cx.notify();
+    }
+
+    pub fn about_dialog(&self) -> Option<Entity<AboutDialog>> {
+        self.about.as_ref().map(|(d, _)| d.clone())
     }
 
     pub fn delete_dialog(&self) -> Option<Entity<DeleteVmDialog>> {
@@ -5790,6 +5800,8 @@ impl MainWindow {
             (d.clone().into_any_element(), 760., 480.)
         } else if let Some((d, _)) = &self.preferences {
             (d.clone().into_any_element(), 820., 620.)
+        } else if let Some((d, _)) = &self.about {
+            (d.clone().into_any_element(), 480., 350.)
         } else {
             return None;
         };
