@@ -75,9 +75,9 @@ pub struct ConsoleView {
     _typed: gpui::Subscription,
     grabbed: bool,
     buttons: u8,
-    /// Keys the guest saw go down, by GPUI key name, so key-up sends the same
-    /// keysym and nothing stays stuck when the grab ends.
-    held: HashMap<String, u32>,
+    /// Keys the guest saw go down, by physical key, so key-up sends the
+    /// same keysym and nothing stays stuck when the grab ends.
+    held: HashMap<PhysicalKey, u32>,
     /// Modifier state as last sent to the guest.
     mods: Modifiers,
     focus: FocusHandle,
@@ -593,7 +593,14 @@ impl ConsoleView {
             return;
         };
         // Auto-repeat arrives as more key-downs; the guest wants those too.
-        self.held.insert(k.key.clone(), sym);
+        // A repeat can come with another keysym (Shift pressed while `1`
+        // is held repeats as `!`): the old one goes up first, or the guest
+        // would never see it released.
+        if let Some(old) = self.held.insert(PhysicalKey::of(&k.key), sym)
+            && old != sym
+        {
+            self.console.key(false, old);
+        }
         self.console.key(true, sym);
     }
 
@@ -602,7 +609,7 @@ impl ConsoleView {
             return;
         }
         cx.stop_propagation();
-        if let Some(sym) = self.held.remove(&ev.keystroke.key) {
+        if let Some(sym) = self.held.remove(&PhysicalKey::of(&ev.keystroke.key)) {
             self.console.key(false, sym);
         }
     }
@@ -805,6 +812,27 @@ impl ConsoleView {
 impl Drop for ConsoleView {
     fn drop(&mut self) {
         self.console.close();
+    }
+}
+
+/// Which key on the keyboard a GPUI key name stands for. GPUI names a
+/// key by what it types with the modifiers held at that moment: `!` goes
+/// down with Shift and comes up as `1` once Shift is let go first, which
+/// people do all the time typing fast. Keyed by name, that release found
+/// nothing and the guest kept the key down (Will: "keys get stuck").
+/// Keys with a PC scancode go by it; others by name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum PhysicalKey {
+    Scancode(u32),
+    Name(String),
+}
+
+impl PhysicalKey {
+    fn of(key: &str) -> Self {
+        match keysym::for_key(key, false).and_then(keysym::scancode) {
+            Some(code) => PhysicalKey::Scancode(code),
+            None => PhysicalKey::Name(key.to_owned()),
+        }
     }
 }
 

@@ -1273,6 +1273,100 @@ fn shifted_symbols_keep_shift_held_in_the_guest(cx: &mut TestAppContext) {
     );
 }
 
+/// Typing fast, Shift often comes up before the key it shifted. GPUI on
+/// Linux names the key by what it types at that moment, so `!` goes down
+/// and `1` comes up; `[` goes up after `{`. The guest still gets every key
+/// released (Will: "sometimes keys get stuck in engaged mode").
+#[gpui::test]
+fn a_key_released_after_shift_is_released_in_the_guest(cx: &mut TestAppContext) {
+    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, ModifiersChangedEvent};
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    cx.simulate_keystrokes("ctrl-g");
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let named = |name: &str| Keystroke {
+        modifiers: Modifiers::none(),
+        key: name.into(),
+        key_char: Some(name.into()),
+    };
+    for (down, up) in [("!", "1"), ("{", "[")] {
+        cx.simulate_event(ModifiersChangedEvent {
+            modifiers: shift,
+            capslock: Default::default(),
+        });
+        cx.simulate_event(KeyDownEvent {
+            keystroke: named(down),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(ModifiersChangedEvent {
+            modifiers: Modifiers::none(),
+            capslock: Default::default(),
+        });
+        cx.simulate_event(KeyUpEvent {
+            keystroke: named(up),
+        });
+    }
+    // `1` held, Shift pressed: the repeats come as `!`, the release as `1`.
+    cx.simulate_event(KeyDownEvent {
+        keystroke: named("1"),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(ModifiersChangedEvent {
+        modifiers: shift,
+        capslock: Default::default(),
+    });
+    cx.simulate_event(KeyDownEvent {
+        keystroke: named("!"),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent {
+        keystroke: named("1"),
+    });
+    cx.simulate_event(ModifiersChangedEvent {
+        modifiers: Modifiers::none(),
+        capslock: Default::default(),
+    });
+    cx.run_until_parked();
+    let want = [
+        (true, 0xffe1),
+        (true, 0x21),
+        (false, 0xffe1),
+        (false, 0x21),
+        (true, 0xffe1),
+        (true, 0x7b),
+        (false, 0xffe1),
+        (false, 0x7b),
+        (true, 0x31),
+        (true, 0xffe1),
+        (false, 0x31),
+        (true, 0x21),
+        (false, 0x21),
+        (false, 0xffe1),
+    ];
+    let keys = |got: &[Input]| -> Vec<(bool, u32)> {
+        got.iter()
+            .filter_map(|i| match i {
+                Input::Key { down, keysym } => Some((*down, *keysym)),
+                _ => None,
+            })
+            .filter(|(_, k)| *k != 0x67 && *k != 0xffe3) // the Ctrl+G grab
+            .collect()
+    };
+    wait_for_input(&h, "win11-dev", |got| keys(got).len() >= want.len());
+    assert_eq!(
+        keys(&h.console_input("win11-dev")),
+        want,
+        "every key that went down came up"
+    );
+}
+
 /// Keeps the clock moving (typing is paced) until the guest has `want`.
 fn wait_for_typing(cx: &mut VisualTestContext, h: &FakeHypervisor, want: &[(bool, u32)]) {
     let start = Instant::now();
