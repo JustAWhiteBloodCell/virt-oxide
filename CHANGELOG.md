@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v15
+
+- Bring Back to Tab in a pop-out reopens the main window when it was closed to the tray, and quitting no longer crashes on Wayland.
+
 ## v14
 
 - VM Settings › Display and GPU picks the display protocol (VNC or SPICE, as the host offers) and the video card; a VM with no video card opens on its serial console.
