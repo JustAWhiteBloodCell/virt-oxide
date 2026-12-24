@@ -787,6 +787,37 @@ fn double_clicking_the_summary_screen_opens_the_console(cx: &mut TestAppContext)
     assert!(cx.debug_bounds("console").is_some());
 }
 
+/// Console or Summary is one choice for every VM: switching tabs keeps it.
+#[gpui::test]
+fn switching_vms_keeps_the_console_or_summary_view(cx: &mut TestAppContext) {
+    let (view, cx) = window(fixtures::local_system(), cx);
+    open_console(&view, cx);
+    let summary = cx.debug_bounds("tool-summary").expect("Summary button");
+    cx.simulate_click(summary.center(), Modifiers::none());
+    // fedora-41 is paused, so it has a console too.
+    view.update(cx, |w, cx| w.request_open(0, "fedora-41", cx));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("summary-primary").is_some(),
+        "the next VM opens on Summary too"
+    );
+    assert!(cx.debug_bounds("console").is_none());
+    assert!(cx.debug_bounds("console-connecting").is_none());
+
+    let console = cx.debug_bounds("tool-console").expect("Console button");
+    cx.simulate_click(console.center(), Modifiers::none());
+    wait_until(&view, cx, "fedora-41's console", |w, _| {
+        w.active_console().is_some()
+    });
+    view.update(cx, |w, cx| w.request_open(0, "win11-dev", cx));
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |w, _| w.active_console().is_some()),
+        "back to win11-dev on its console, not the Summary it last showed"
+    );
+    assert!(cx.debug_bounds("console").is_some());
+}
+
 #[gpui::test]
 fn ctrl_alt_del_reaches_the_guest_from_the_toolbar_and_ctrl_alt_insert(cx: &mut TestAppContext) {
     let h = fixtures::local_system();

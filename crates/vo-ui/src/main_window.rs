@@ -108,8 +108,6 @@ struct VmTab {
     host: usize,
     name: String,
     config: TabConfig,
-    /// Show the Summary page even though a console is open.
-    summary: bool,
     /// Show the serial console instead of the graphical one.
     serial: bool,
 }
@@ -329,6 +327,9 @@ pub struct MainWindow {
     tabs: Vec<VmTab>,
     /// `None` means Home.
     active: Option<usize>,
+    /// Running VMs show their Summary page rather than their console. One
+    /// choice for every tab: switching VMs keeps the view.
+    summary_view: bool,
     /// Last error from a host, shown in the status bar until the next action.
     notice: Option<String>,
     /// The notice's whole text is showing.
@@ -405,6 +406,7 @@ impl MainWindow {
             reverting: HashSet::new(),
             hosts,
             tabs: Vec::new(),
+            summary_view: false,
             active: None,
             notice: None,
             notice_open: false,
@@ -1030,7 +1032,7 @@ impl MainWindow {
             autostart: self.active_autostart(),
             tray: self.tray,
             serial: self.serial_available(),
-            serial_shown: self.active.is_some_and(|i| self.tabs[i].serial),
+            serial_shown: !self.summary_view && self.active.is_some_and(|i| self.tabs[i].serial),
             popped_out: self.active.is_some_and(|i| {
                 self.popped
                     .contains_key(&(self.tabs[i].host, self.tabs[i].name.clone()))
@@ -2673,10 +2675,11 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Shows the active tab's console, reopening it if it had closed.
+    /// Shows consoles instead of Summary pages, in this tab and the next;
+    /// reopens the active tab's console if it had closed.
     pub fn show_console(&mut self, cx: &mut Context<Self>) {
         let Some(i) = self.active else { return };
-        self.tabs[i].summary = false;
+        self.summary_view = false;
         self.tabs[i].serial = false;
         let key = (self.tabs[i].host, self.tabs[i].name.clone());
         if let Some(handle) = self.popped.get(&key).copied() {
@@ -2702,7 +2705,7 @@ impl MainWindow {
         }
         let key = (self.tabs[i].host, self.tabs[i].name.clone());
         self.tabs[i].serial = true;
-        self.tabs[i].summary = false;
+        self.summary_view = false;
         if !self.serials.contains_key(&key) {
             self.send(key.0, HostCommand::OpenSerial(key.1));
         }
@@ -2744,7 +2747,7 @@ impl MainWindow {
     /// The serial console the open tab shows, if it shows one.
     pub fn active_serial(&self) -> Option<Entity<crate::serial::SerialView>> {
         let tab = &self.tabs[self.active?];
-        if !tab.serial {
+        if self.summary_view || !tab.serial {
             return None;
         }
         self.serials
@@ -2950,10 +2953,10 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Shows the active tab's Summary page instead of its console.
+    /// Shows Summary pages instead of consoles, in this tab and the next.
     pub fn show_summary(&mut self, cx: &mut Context<Self>) {
         if let Some(i) = self.active {
-            self.tabs[i].summary = true;
+            self.summary_view = true;
             self.tabs[i].serial = false;
             cx.notify();
         }
@@ -2974,7 +2977,10 @@ impl MainWindow {
     /// The console of the active tab, if it has one and shows it.
     pub fn active_console(&self) -> Option<Entity<ConsoleView>> {
         let tab = &self.tabs[self.active?];
-        if tab.summary || tab.serial || self.popped.contains_key(&(tab.host, tab.name.clone())) {
+        if self.summary_view
+            || tab.serial
+            || self.popped.contains_key(&(tab.host, tab.name.clone()))
+        {
             return None;
         }
         self.consoles
@@ -3711,7 +3717,6 @@ impl MainWindow {
             host,
             name: name.to_owned(),
             config,
-            summary: false,
             serial: false,
         });
         self.active = Some(self.tabs.len() - 1);
@@ -5714,13 +5719,15 @@ impl Render for MainWindow {
         let full = self.full_screen;
         let connecting = self.active.is_some_and(|i| {
             let tab = &self.tabs[i];
-            !tab.summary && self.console_pending.contains(&(tab.host, tab.name.clone()))
+            !self.summary_view && self.console_pending.contains(&(tab.host, tab.name.clone()))
         });
         let popped = self.active.filter(|&i| {
             self.popped
                 .contains_key(&(self.tabs[i].host, self.tabs[i].name.clone()))
         });
-        let serial_tab = self.active.filter(|&i| self.tabs[i].serial);
+        let serial_tab = self
+            .active
+            .filter(|&i| !self.summary_view && self.tabs[i].serial);
         let lost = self
             .active
             .filter(|&i| self.hosts[self.tabs[i].host].status != HostStatus::Connected);

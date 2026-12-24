@@ -121,3 +121,4 @@ here no longer exists (T3).
 | Saving a VM with a CPU topology failed: "CPU topology doesn't match maximum vcpu count"; wanted cores/threads under Advanced, idiot-proofed | `vo-model/tests/cpu.rs` (`changing_only_the_vcpu_count_keeps_the_topology_matching_it`), `tests/settings_processors.rs` (`changing_only_the_count_keeps_the_topology_matching_it`, `advanced_sets_processors_cores_and_threads_and_the_count_follows`), `settings_processors_advanced` snapshot, real stack `libvirt_accepts_a_new_processor_count_on_a_vm_with_a_topology` |
 | Pop-out window didn't say how to release input (Ctrl+Alt) | `the_pop_out_says_how_to_send_input_and_take_it_back`, `pop_out_window` snapshot |
 | Double-clicking the live screenshot on a VM's Summary didn't open its console | `double_clicking_the_summary_screen_opens_the_console` |
+| Console or Summary was chosen per VM; wanted one choice that stays when switching VMs | `switching_vms_keeps_the_console_or_summary_view` |
