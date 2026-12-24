@@ -107,7 +107,8 @@ To give a VM a window of its own, press the pop-out button in the toolbar (or
 View > Open in New Window). The pop-out has the console with power,
 Ctrl+Alt+Del and full screen buttons. Its tab stays in the main window and
 points to it. Closing the pop-out, or Bring Back to Tab, returns the VM to its
-tab.
+tab. Bring Back to Tab opens the main window again if it was closed to the
+tray.
 
 Right-click a VM tab for Open in New Window (or Bring Back to Tab), Close Tab,
 Close Other Tabs, and Close Tabs to the Left or Right. Home always stays.

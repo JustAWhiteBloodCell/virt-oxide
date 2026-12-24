@@ -14,6 +14,7 @@
 //!   again grabs nothing; typing there grabs (VMware's grab on key press).
 //! - A guest with only a PS/2 mouse (relative pointer): a click locks the
 //!   host pointer in the console until Ctrl+Alt, which lets it go.
+//! - On Wayland, quitting after that exits cleanly.
 //!
 //! Runs when `VO_REAL_SESSION` is `x11` (an X server on `DISPLAY`, with a
 //! window manager, driven with `xdotool`) or `wayland` (a wlroots
@@ -218,6 +219,28 @@ impl App {
             .iter()
             .filter(|l| l.contains(needle))
             .count()
+    }
+
+    /// Waits for the app to quit, and checks it exited by itself with
+    /// success, not killed by a signal.
+    fn exits_cleanly(mut self, secs: u64) {
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(secs),
+                "the app didn't quit; it logged:\n{}",
+                self.log()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert!(
+            status.success(),
+            "the app quit with {status}; it logged:\n{}",
+            self.log()
+        );
     }
 
     fn wait_for(&self, needle: &str, secs: u64) {
@@ -504,6 +527,7 @@ wayland_client::delegate_noop!(WlState: ignore wayland_client::protocol::wl_seat
 const KEY_LEFTCTRL: u32 = 29;
 const KEY_LEFTALT: u32 = 56;
 const KEY_A: u32 = 30;
+const KEY_Q: u32 = 16;
 
 impl Keyboard {
     fn new() -> Self {
@@ -647,6 +671,16 @@ fn wayland(uri: &str) {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
+        // Quitting after the console held the pointer and the keyboard
+        // exits cleanly (Will's app crashed on its way out).
+        pointer.move_to(OUTPUT.0 / 8, OUTPUT.1 / 2);
+        settle();
+        const CTRL: u32 = 1 << 2;
+        keyboard.send(KEY_LEFTCTRL, true, CTRL);
+        keyboard.send(KEY_Q, true, CTRL);
+        keyboard.send(KEY_Q, false, CTRL);
+        keyboard.send(KEY_LEFTCTRL, false, 0);
+        app.exits_cleanly(10);
     }
 }
 

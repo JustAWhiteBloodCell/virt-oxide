@@ -219,7 +219,12 @@ fn main() {
             .find(|w| w[0] == "--open")
             .map(|w| w[1].clone())
     };
-    gpui_platform::application().run(move |cx: &mut App| {
+    // The app quits when asked (File > Quit, the tray, or closing the
+    // main window without a tray), not when its last window closes: with a
+    // tray it runs on with none, and bringing a pop-out back reopens the
+    // main window after the pop-out has gone.
+    let app = gpui_platform::application().with_quit_mode(gpui::QuitMode::Explicit);
+    app.run(move |cx: &mut App| {
         cx.text_system()
             .add_fonts(vo_ui::assets::fonts())
             .expect("bundled fonts load");
@@ -321,6 +326,9 @@ fn main() {
                 .detach();
             }
         };
+        let open = Rc::new(open);
+        let show = open.clone();
+        view.update(cx, |w, _| w.set_show_window(show));
         open(cx);
         if let Some((handle, requests)) = tray {
             let view = view.clone();

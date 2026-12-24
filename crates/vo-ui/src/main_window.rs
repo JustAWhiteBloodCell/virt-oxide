@@ -184,6 +184,9 @@ enum AccessPending {
     },
 }
 
+/// Opens the main window again, or brings it to the front.
+pub type ShowWindow = Rc<dyn Fn(&mut gpui::App)>;
+
 pub struct MainWindow {
     theme: Theme,
     /// A VM to open once its host lists it (`virt-oxide --open NAME`).
@@ -296,6 +299,9 @@ pub struct MainWindow {
     collapsed: HashSet<String>,
     /// The tray icon is up, so the window can hide and come back.
     tray: bool,
+    /// Opens the main window again, or brings it to the front; set by
+    /// the app, which owns that window.
+    show_window: Option<ShowWindow>,
     /// Tabs open when virt-oxide last closed, by host URI and VM name,
     /// reopened as their hosts list the VMs.
     restore_tabs: Vec<(String, String)>,
@@ -393,6 +399,7 @@ impl MainWindow {
             generation: hosts.iter().map(|_| 0).collect(),
             collapsed: HashSet::new(),
             tray: false,
+            show_window: None,
             restore_tabs: Vec::new(),
             screens: HashMap::new(),
             consoles: HashMap::new(),
@@ -1719,6 +1726,12 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// How to open the main window again (it may be closed to the tray
+    /// while a pop-out shows one of its consoles).
+    pub fn set_show_window(&mut self, show: ShowWindow) {
+        self.show_window = Some(show);
+    }
+
     pub fn tray(&self) -> bool {
         self.tray
     }
@@ -2961,10 +2974,15 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Brings popped-out `name` back to its tab and closes its window.
+    /// Brings popped-out `name` back to its tab, opening the main window
+    /// if it's closed, and closes its window.
     pub fn dock(&mut self, host: usize, name: &str, cx: &mut Context<Self>) {
         let key = (host, name.to_owned());
         self.close_pop_out(&key, cx);
+        // The tab is in the main window, which may be closed to the tray.
+        if let Some(show) = self.show_window.clone() {
+            cx.defer(move |cx| show(cx));
+        }
         if let Some(i) = self
             .tabs
             .iter()

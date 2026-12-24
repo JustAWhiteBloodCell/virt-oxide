@@ -438,9 +438,13 @@ mod platform {
 
         fn session(display: *mut c_void) -> Option<Session> {
             // Safety: `display` is GPUI's live wl_display, which outlasts
-            // the windows; a foreign backend never closes it.
+            // the windows (not the app); a foreign backend never closes it.
             let backend = unsafe { Backend::from_foreign_display(display.cast()) };
             let conn = Connection::from_backend(backend);
+            // Never torn down: tearing it down destroys our proxies on
+            // GPUI's display, which GPUI has already disconnected by the
+            // time thread-locals drop at exit (a crash on quitting).
+            std::mem::forget(conn.clone());
             let mut queue = conn.new_event_queue();
             let qh = queue.handle();
             conn.display().get_registry(&qh, ());

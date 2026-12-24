@@ -388,3 +388,46 @@ fn right_clicking_a_tab_pops_it_out_and_brings_it_back(cx: &mut TestAppContext) 
         "win11-dev"
     );
 }
+
+#[gpui::test]
+fn bringing_a_console_back_after_closing_the_main_window_reopens_it(cx: &mut TestAppContext) {
+    // Will: only the pop-out was open (the main window closed to the
+    // tray), and its "bring back to tab" button made the app quit and
+    // crash. The console goes back to its tab in the main window, which
+    // opens again, as the tray opens it.
+    let (view, cx) = window(fixtures::local_system(), cx);
+    view.update(cx, |w, cx| w.set_tray(true, cx));
+    let shown = std::rc::Rc::new(std::cell::Cell::new(0));
+    let opens = shown.clone();
+    let main = view.clone();
+    view.update(cx, |w, _| {
+        w.set_show_window(std::rc::Rc::new(move |cx: &mut gpui::App| {
+            opens.set(opens.get() + 1);
+            let main = main.clone();
+            cx.open_window(gpui::WindowOptions::default(), |_, _| main)
+                .detach();
+        }))
+    });
+    open_console(&view, cx);
+    let mut pop = pop_out(&view, cx);
+    cx.update(|window, cx| view.update(cx, |w, _| w.hide_to_tray(window)));
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1, "only the pop-out is open");
+
+    click(&mut pop, "pop-dock");
+    cx.run_until_parked();
+    assert_eq!(shown.get(), 1, "the main window opens again");
+    let windows = cx.windows();
+    assert_eq!(windows.len(), 1, "the pop-out closed");
+    assert!(
+        view.read_with(cx, |w, _| w.popped_out(0, "win11-dev"))
+            .is_none()
+    );
+    let mut main = VisualTestContext::from_window(windows[0], cx);
+    main.run_until_parked();
+    assert_eq!(
+        view.read_with(&main, |w, _| w.active_tab_title().to_owned()),
+        "win11-dev"
+    );
+    assert!(main.debug_bounds("console").is_some(), "its console shows");
+}
