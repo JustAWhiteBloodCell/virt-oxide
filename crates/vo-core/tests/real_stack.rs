@@ -1059,3 +1059,80 @@ fn libvirt_reads_an_images_format_from_its_contents_and_takes_the_switch() {
     let _ = hv.delete_volume(&name, "mislabelled.qcow2");
     let _ = hv.delete_volume(&name, "real.qcow2");
 }
+
+/// Renaming in VM Settings against real libvirt: a UEFI VM with a snapshot
+/// is renamed and saved in one go, and keeps its snapshot and its UUID.
+#[test]
+fn settings_rename_a_uefi_vm_with_a_snapshot() {
+    let mut hv = real_or_skip!();
+    let caps = caps(&hv);
+    let pool = format!("vo-test-rename-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&pool);
+    let _pool = PoolCleanup(pool.clone());
+    hv.ensure_dir_pool(&pool, dir.to_str().unwrap())
+        .expect("pool");
+    let db = fixtures();
+    let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps, &[]);
+    vm.name = "vo-real-rename-a".into();
+    vm.firmware = Firmware::Uefi { secure_boot: false };
+    vm.tpm = false;
+    vm.disk_gib = 0;
+    let mut d = Domain::parse(&vm.to_xml()).unwrap();
+    let disk = hv
+        .create_volume(&pool, "vo-real-rename.qcow2", 64 << 20, "qcow2")
+        .expect("disk");
+    d.add_disk(&vo_model::NewDisk::file(&disk, DiskBus::Virtio));
+    let mut c = Cleanup(&mut hv, vec!["vo-real-rename-b".into()]);
+    c.define(&d.to_xml()).expect("defined");
+    c.0.create_snapshot("vo-real-rename-a", "before", "")
+        .expect("snapshot");
+    let uuid = Domain::parse(&c.0.domain_xml("vo-real-rename-a").unwrap())
+        .unwrap()
+        .uuid()
+        .map(str::to_owned);
+
+    let uri = std::env::var("VO_REAL_LIBVIRT").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let worker = vo_core::host::HostWorker::spawn(
+        move || LibvirtHypervisor::open(&uri).map(|h| Box::new(h) as Box<dyn Hypervisor>),
+        None,
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    let mut saved = Domain::parse(&c.0.domain_xml("vo-real-rename-a").unwrap()).unwrap();
+    saved.set_name("vo-real-rename-b");
+    saved.set_vcpus(2);
+    worker.send(vo_core::host::HostCommand::Define {
+        xml: saved.to_xml(),
+        snapshot_first: None,
+        volumes: vec![],
+        renamed_from: Some("vo-real-rename-a".into()),
+    });
+    let xml = loop {
+        match rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(vo_core::host::HostEvent::Xml { name, xml }) if name == "vo-real-rename-b" => {
+                break xml;
+            }
+            Ok(vo_core::host::HostEvent::Failed { error, .. }) => panic!("refused: {error}"),
+            Ok(_) => continue,
+            Err(e) => panic!("no saved definition: {e}"),
+        }
+    };
+    drop(worker);
+    let back = Domain::parse(&xml).unwrap();
+    assert_eq!(back.vcpus(), 2);
+    assert_eq!(back.uuid().map(str::to_owned), uuid, "the same VM");
+    assert!(
+        c.0.domain_xml("vo-real-rename-a").is_err(),
+        "the old name is gone"
+    );
+    assert_eq!(
+        c.0.snapshot_names("vo-real-rename-b").unwrap(),
+        ["before"],
+        "the snapshot came along"
+    );
+    let _ = c.0.delete_snapshot("vo-real-rename-b", "before", false);
+    drop(c);
+    let _ = hv.delete_volume(&pool, "vo-real-rename.qcow2");
+}

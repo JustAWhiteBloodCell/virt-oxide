@@ -499,3 +499,71 @@ fn the_usb_button_plugs_host_devices_into_the_open_vm(cx: &mut TestAppContext) {
         }]
     );
 }
+
+#[gpui::test]
+fn renaming_in_settings_renames_then_saves_and_the_tab_follows(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx, &sent);
+    view.update(cx, |w, cx| w.open_settings(cx));
+    cx.run_until_parked();
+    let d = view
+        .read_with(cx, |w, _| w.settings_dialog())
+        .expect("Settings open");
+    d.update(cx, |d, cx| {
+        d.show(vo_ui::settings::SettingsPage::General, cx);
+        d.set_vm_name("debian-13-build", cx);
+    });
+    cx.run_until_parked();
+    click(cx, "settings-ok");
+    assert!(sent.0.borrow().is_empty(), "a taken name isn't sent");
+    d.update(cx, |d, cx| d.set_vm_name("arch-workstation", cx));
+    cx.run_until_parked();
+    click(cx, "settings-ok");
+    let cmds = sent.0.borrow().clone();
+    let [
+        HostCommand::Define {
+            xml, renamed_from, ..
+        },
+    ] = cmds.as_slice()
+    else {
+        panic!("expected one Define, got {cmds:?}")
+    };
+    assert_eq!(renamed_from.as_deref(), Some("arch-gpu"));
+    assert!(xml.contains("<name>arch-workstation</name>"));
+    // The host sends back what it saved: the tab takes the new name and
+    // the definition at once.
+    let xml = xml.clone();
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Xml {
+                name: "arch-workstation".into(),
+                xml,
+            },
+            cx,
+        )
+    });
+    assert_eq!(
+        view.read_with(cx, |w, _| w.active_tab_title().to_owned()),
+        "arch-workstation"
+    );
+}
+
+#[gpui::test]
+fn a_running_vms_settings_dont_rename_it(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| w.open_vm("win11-dev", fixtures::WIN11_XML, cx));
+    cx.run_until_parked();
+    sent.0.borrow_mut().clear();
+    view.update(cx, |w, cx| w.open_settings(cx));
+    cx.run_until_parked();
+    let d = view
+        .read_with(cx, |w, _| w.settings_dialog())
+        .expect("Settings open");
+    d.update(cx, |d, cx| {
+        d.show(vo_ui::settings::SettingsPage::General, cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("vm-name-field").is_none());
+    assert!(cx.debug_bounds("vm-name-running").is_some());
+}

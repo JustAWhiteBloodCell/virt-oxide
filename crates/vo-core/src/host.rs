@@ -105,6 +105,9 @@ pub enum HostCommand {
         snapshot_first: Option<String>,
         /// New disk images the definition refers to, created first.
         volumes: Vec<NewVolume>,
+        /// The VM's name before, when the definition renames it: the VM is
+        /// renamed first, then defined.
+        renamed_from: Option<String>,
     },
     /// List the host's networks and storage pools for VM Settings.
     FetchResources,
@@ -180,6 +183,7 @@ impl HostCommand {
             xml,
             snapshot_first: None,
             volumes: Vec::new(),
+            renamed_from: None,
         }
     }
 }
@@ -312,6 +316,11 @@ impl HostCommand {
                     .file_stem()
                     .map_or_else(|| path.clone(), |s| s.to_string_lossy().into_owned()),
             ),
+            // A failed rename leaves the VM by its old name.
+            Self::Define {
+                renamed_from: Some(old),
+                ..
+            } => Some(old.clone()),
             _ => self.domain(),
         }
     }
@@ -973,8 +982,20 @@ where
                 xml,
                 snapshot_first,
                 volumes,
+                renamed_from,
             } => {
                 let name = cmd.domain().unwrap_or_default();
+                let renamed = match renamed_from {
+                    Some(old) => {
+                        keep(self.history.as_ref(), hv.domain_xml(old).ok(), "Original");
+                        hv.rename(old, &name).map(|()| {
+                            if let Some(g) = self.gpu.remove(old) {
+                                self.gpu.insert(name.clone(), g);
+                            }
+                        })
+                    }
+                    None => Ok(()),
+                };
                 let before = hv.domain_xml(&name).ok();
                 let reason = if before.is_some() {
                     "Settings saved"
@@ -982,7 +1003,8 @@ where
                     "Created"
                 };
                 keep(self.history.as_ref(), before, "Original");
-                snapshot_before(hv.as_mut(), &name, snapshot_first.as_deref())
+                renamed
+                    .and_then(|()| snapshot_before(hv.as_mut(), &name, snapshot_first.as_deref()))
                     .and_then(|()| {
                         volumes.iter().try_for_each(|v| {
                             if let Some(dir) = &v.pool_dir {

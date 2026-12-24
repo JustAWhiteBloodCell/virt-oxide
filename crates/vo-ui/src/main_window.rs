@@ -1360,9 +1360,14 @@ impl MainWindow {
             .iter()
             .map(|v| v.name.clone())
             .collect();
+        self.follow_renames_to(host, &listed);
+    }
+
+    /// Renames sent whose new name is among `names`, now known to exist.
+    fn follow_renames_to(&mut self, host: usize, names: &[String]) {
         let mut done = Vec::new();
         for (i, (h, old, new)) in self.renaming.iter().enumerate() {
-            if *h != host || !listed.contains(new) {
+            if *h != host || !names.contains(new) {
                 continue;
             }
             for tab in self
@@ -1817,10 +1822,22 @@ impl MainWindow {
             .clone()
             .unwrap_or_else(FirmwareCaps::unknown);
         let domain = (**domain).clone();
+        let old_name = domain.name().to_owned();
         let resources = self.resources[host].clone().unwrap_or_default();
+        let running = matches!(
+            self.vm_state(host, &old_name),
+            Some(PowerState::Running | PowerState::Paused)
+        );
+        let names = self.hosts[host]
+            .vms
+            .iter()
+            .map(|v| v.name.clone())
+            .collect();
         let dialog = cx.new(|cx| {
             SettingsDialog::new(domain, caps, cx)
                 .with_resources(resources)
+                .with_vm_names(names)
+                .running(running)
                 .modal()
         });
         let sub = cx.subscribe(&dialog, move |this, _, ev: &SettingsEvent, cx| {
@@ -1846,14 +1863,25 @@ impl MainWindow {
                 xml,
                 snapshot_first,
                 volumes,
+                rename,
             } = ev
             {
+                if let Some(new) = rename {
+                    // The tab and a power on waiting for OK follow the new name.
+                    this.renaming.push((host, old_name.clone(), new.clone()));
+                    if let Some((_, n)) = &mut this.start_after_settings
+                        && *n == old_name
+                    {
+                        *n = new.clone();
+                    }
+                }
                 this.send(
                     host,
                     HostCommand::Define {
                         xml: xml.clone(),
                         snapshot_first: snapshot_first.clone(),
                         volumes: volumes.clone(),
+                        renamed_from: rename.as_ref().map(|_| old_name.clone()),
                     },
                 );
             }
@@ -2283,6 +2311,7 @@ impl MainWindow {
             xml: xml.clone(),
             snapshot_first: None,
             volumes,
+            renamed_from: None,
         };
         match unpack {
             None => {
@@ -2490,6 +2519,7 @@ impl MainWindow {
                             xml,
                             snapshot_first: None,
                             volumes: copies,
+                            renamed_from: None,
                         },
                     );
                 }
@@ -3404,6 +3434,8 @@ impl MainWindow {
                 if let Some(dir) = self.unpacked.remove(&(host, name.clone())) {
                     let _ = std::fs::remove_dir_all(dir);
                 }
+                // Settings renamed the VM: its tab takes the definition saved.
+                self.follow_renames_to(host, std::slice::from_ref(&name));
                 if let Some(tab) = self
                     .tabs
                     .iter_mut()

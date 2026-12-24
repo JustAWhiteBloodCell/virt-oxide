@@ -480,6 +480,7 @@ fn define_takes_the_requested_snapshot_first_with_a_unique_name() {
             xml: ARCH_BIOS.into(),
             snapshot_first: Some("before-uefi-switch".into()),
             volumes: vec![],
+            renamed_from: None,
         });
         assert!(matches!(next(&rx), HostEvent::Xml { .. }));
     }
@@ -609,6 +610,7 @@ fn define_creates_new_volumes_first() {
         xml: ARCH_BIOS.into(),
         snapshot_first: None,
         volumes: vec![vol("default")],
+        renamed_from: None,
     });
     assert!(matches!(next(&rx), HostEvent::Xml { .. }));
     assert_eq!(
@@ -622,6 +624,7 @@ fn define_creates_new_volumes_first() {
         xml: changed,
         snapshot_first: None,
         volumes: vec![vol("nope")],
+        renamed_from: None,
     });
     let HostEvent::Failed { error, .. } = next(&rx) else {
         panic!("expected failure")
@@ -639,6 +642,7 @@ fn define_creates_new_volumes_first() {
             source: Some("/vms/Arch/Arch.vmdk".into()),
             ..vol("default")
         }],
+        renamed_from: None,
     });
     assert!(matches!(next(&rx), HostEvent::Xml { .. }));
     assert_eq!(
@@ -1539,6 +1543,7 @@ fn a_new_disk_starts_or_makes_its_pool_first() {
         xml: ARCH_BIOS.into(),
         snapshot_first: None,
         volumes: vec![vol("default", "/var/lib/libvirt/images")],
+        renamed_from: None,
     });
     assert!(matches!(next(&rx), HostEvent::Xml { .. }));
     let pools = probe.lock().unwrap().storage_pools().unwrap();
@@ -1548,6 +1553,7 @@ fn a_new_disk_starts_or_makes_its_pool_first() {
         xml: ARCH_BIOS.into(),
         snapshot_first: None,
         volumes: vec![vol("vms", "/srv/vms")],
+        renamed_from: None,
     });
     assert!(matches!(next(&rx), HostEvent::Xml { .. }));
     let pools = probe.lock().unwrap().storage_pools().unwrap();
@@ -1749,4 +1755,60 @@ fn a_lost_host_reconnects_by_itself_when_it_comes_back() {
         }
     }
     assert!(matches!(next(&rx), HostEvent::Domains(_)));
+}
+
+#[test]
+fn settings_rename_then_save_the_vm() {
+    let (w, rx) = spawn(fake());
+    next(&rx);
+    next(&rx);
+    let mut d = vo_model::Domain::parse(ARCH_BIOS).unwrap();
+    d.set_name("arch-workstation");
+    d.set_vcpus(4);
+    w.send(HostCommand::Define {
+        xml: d.to_xml(),
+        snapshot_first: None,
+        volumes: vec![],
+        renamed_from: Some("arch-gpu".into()),
+    });
+    let HostEvent::Xml { name, xml } = next(&rx) else {
+        panic!("expected the stored XML")
+    };
+    assert_eq!(name, "arch-workstation");
+    assert_eq!(vo_model::Domain::parse(&xml).unwrap().vcpus(), 4);
+    assert_eq!(
+        next(&rx),
+        HostEvent::Domains(vec![
+            vm("arch-workstation", PowerState::ShutOff, true),
+            vm("win11-dev", PowerState::Running, false),
+        ])
+    );
+}
+
+#[test]
+fn a_rename_refused_saves_nothing_and_names_the_vm_by_its_old_name() {
+    let (w, rx) = spawn(fake());
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::FetchXml("win11-dev".into()));
+    let HostEvent::Xml { xml, .. } = next(&rx) else {
+        panic!("expected xml")
+    };
+    let mut d = vo_model::Domain::parse(&xml).unwrap();
+    d.set_name("win11");
+    w.send(HostCommand::Define {
+        xml: d.to_xml(),
+        snapshot_first: None,
+        volumes: vec![],
+        renamed_from: Some("win11-dev".into()),
+    });
+    let HostEvent::Failed { name, .. } = next(&rx) else {
+        panic!("expected a failure")
+    };
+    assert_eq!(name, "win11-dev");
+    w.send(HostCommand::FetchXml("win11".into()));
+    assert!(
+        matches!(next(&rx), HostEvent::Failed { .. }),
+        "no VM called win11"
+    );
 }
