@@ -600,9 +600,16 @@ impl Hypervisor for LibvirtHypervisor {
                 .map(Graphics::Vnc)
                 .map_err(tunnel_err);
         }
-        let displays = vo_model::Domain::parse(&live)
-            .map(|d| d.displays())
-            .unwrap_or_default();
+        let parsed = vo_model::Domain::parse(&live).ok();
+        // A display with no video card behind it connects but never shows
+        // a picture.
+        if parsed
+            .as_ref()
+            .is_some_and(|d| d.video_model().as_deref() == Some("none"))
+        {
+            return Err(HypervisorError::NoVideo(name.to_owned()));
+        }
+        let displays = parsed.map(|d| d.displays()).unwrap_or_default();
         let pick = |kind: &str| displays.iter().position(|k| k == kind);
         let (kind, index) = match (pick("vnc"), pick("spice")) {
             (Some(i), _) => ("vnc", i),

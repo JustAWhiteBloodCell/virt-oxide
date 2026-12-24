@@ -293,7 +293,7 @@ fn guide_new_vm() {
 fn guide_settings() {
     guide_image(
         "settings",
-        (1040., 760.),
+        (1040., 1000.),
         |_, cx| {
             let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
                 .with_resources(fixtures::local_resources());
@@ -304,6 +304,8 @@ fn guide_settings() {
         &[
             mark("hardware-memory"),
             mark("hardware-firmware"),
+            mark("settings-protocol-vnc"),
+            mark("settings-video-virtio"),
             mark("settings-accel-virgl"),
             mark("settings-pci-0000:03:00.0"),
             mark("settings-help").on(Side::Corner),

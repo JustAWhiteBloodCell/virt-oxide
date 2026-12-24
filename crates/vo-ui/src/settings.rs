@@ -2416,6 +2416,161 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    /// The console display's protocol as edited (`vnc` or `spice`).
+    pub fn display_protocol(&self) -> Option<String> {
+        self.edited.display_protocol()
+    }
+
+    /// Makes the console display `kind` (`vnc` or `spice`), where the
+    /// host's QEMU has it.
+    pub fn set_display_protocol(&mut self, kind: &str, cx: &mut Context<Self>) {
+        let offered = match kind {
+            "vnc" => self.caps.vnc,
+            "spice" => self.caps.spice,
+            _ => false,
+        };
+        if !offered {
+            return;
+        }
+        self.edited.set_display_protocol(kind);
+        if kind == "vnc" {
+            self.spice_gl = false;
+        }
+        cx.notify();
+    }
+
+    /// The video card model as edited: virtio while 3D is on, since 3D
+    /// is virtio's alone.
+    pub fn video_model(&self) -> Option<String> {
+        if self.d3.accel != Accel::Basic {
+            return Some("virtio".into());
+        }
+        self.edited.video_model()
+    }
+
+    /// Video card models to offer: the host's, in a fixed order, and the
+    /// VM's own even if the host doesn't list it.
+    fn video_models(&self) -> Vec<String> {
+        const ORDER: [&str; 8] = [
+            "virtio", "qxl", "vga", "bochs", "ramfb", "cirrus", "vmvga", "none",
+        ];
+        let host = &self.caps.video_models;
+        let mut out: Vec<String> = ORDER
+            .iter()
+            .filter(|m| {
+                if host.is_empty() {
+                    !matches!(**m, "cirrus" | "vmvga")
+                } else {
+                    host.iter().any(|h| h == *m)
+                }
+            })
+            .map(|m| (*m).to_owned())
+            .collect();
+        if let Some(own) = self.video_model()
+            && !own.is_empty()
+            && !out.contains(&own)
+        {
+            out.push(own);
+        }
+        out
+    }
+
+    /// Sets the video card model. Any model but virtio turns 3D off.
+    pub fn set_video_model(&mut self, model: &str, cx: &mut Context<Self>) {
+        if model != "virtio" && self.d3.accel != Accel::Basic {
+            self.d3.accel = Accel::Basic;
+            self.d3.render_node = None;
+            self.spice_gl = false;
+        }
+        self.edited.set_video_model(model);
+        cx.notify();
+    }
+
+    /// The display protocol and video card choices.
+    fn display_device_box(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let protocol = self.edited.display_protocol().unwrap_or_default();
+        let video = self.video_model().unwrap_or_default();
+        let bhyve = self.caps.driver == vo_core::connection::Driver::Bhyve;
+        let missing: Vec<&str> = [("VNC", self.caps.vnc), ("SPICE", self.caps.spice)]
+            .into_iter()
+            .filter(|(_, has)| !has)
+            .map(|(n, _)| n)
+            .collect();
+        let video_note = (video == "none").then(|| {
+            if self.edited.serial_port().is_some() {
+                "No video card: the VM has no screen, and its console is the serial console."
+            } else {
+                "No video card: the VM has no screen, and with no serial port it has no console at all."
+            }
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(self.gated_chips(
+                "settings-protocol",
+                "Display protocol",
+                vec![
+                    ("vnc".to_owned(), "VNC".to_owned(), self.caps.vnc),
+                    ("spice".to_owned(), "SPICE".to_owned(), self.caps.spice),
+                ],
+                &protocol,
+                |this, k, cx| this.set_display_protocol(&k, cx),
+                cx,
+            ))
+            .when(!missing.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(text_xs())
+                        .text_color(t.text_muted)
+                        .child(format!(
+                            "This host has no {} display.",
+                            missing.join(" or ")
+                        )),
+                )
+            })
+            .child(
+                self.gated_chips(
+                    "settings-video",
+                    "Video card",
+                    self.video_models()
+                        .into_iter()
+                        .map(|m| {
+                            let name = video_model_name(&m);
+                            (m, name, !bhyve)
+                        })
+                        .collect(),
+                    &video,
+                    |this, m, cx| {
+                        if this.caps.driver != vo_core::connection::Driver::Bhyve {
+                            this.set_video_model(&m, cx)
+                        }
+                    },
+                    cx,
+                ),
+            )
+            .when(bhyve, |d| {
+                d.child(
+                    div()
+                        .text_size(text_xs())
+                        .text_color(t.text_muted)
+                        .child("bhyve has one video card, its UEFI framebuffer."),
+                )
+            })
+            .when_some(video_note, |d, note| {
+                d.child(
+                    div()
+                        .id("settings-no-video-note")
+                        .debug_selector(|| "settings-no-video-note".into())
+                        .text_size(text_xs())
+                        .text_color(t.warn_text)
+                        .child(note),
+                )
+            })
+            .into_any_element()
+    }
+
     /// SPICE OpenGL as edited.
     pub fn spice_gl(&self) -> bool {
         self.spice_gl
@@ -3442,6 +3597,7 @@ impl SettingsDialog {
 
     fn display_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        let device_box = self.display_device_box(cx);
         let d3 = self.d3.clone();
         let passed = self.edited.pci_hostdevs();
         let host = self.host_gpus();
@@ -3647,6 +3803,7 @@ impl SettingsDialog {
             .flex_col()
             .gap(px(16.))
             .child(page_title("Display and GPU"))
+            .child(device_box)
             .child(
                 div()
                     .flex()
@@ -3810,6 +3967,21 @@ impl SettingsDialog {
                     .into_any_element(),
             ),
         }
+    }
+}
+
+/// How a video card model is named on the Display page.
+fn video_model_name(model: &str) -> String {
+    match model {
+        "virtio" => "Virtio".into(),
+        "qxl" => "QXL".into(),
+        "vga" => "VGA".into(),
+        "bochs" => "Bochs".into(),
+        "ramfb" => "ramfb".into(),
+        "cirrus" => "Cirrus".into(),
+        "vmvga" => "VMware SVGA".into(),
+        "none" => "None".into(),
+        other => other.to_owned(),
     }
 }
 

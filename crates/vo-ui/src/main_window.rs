@@ -316,6 +316,8 @@ pub struct MainWindow {
     /// Running VMs whose console closed or failed: not reopened by itself
     /// until the VM stops, or the user asks.
     console_off: HashSet<VmKey>,
+    /// Serial consoles asked for and not yet open.
+    serial_pending: HashSet<VmKey>,
     /// Running VMs whose display isn't VNC, with what it is (`spice`, or
     /// empty for none). The Summary explains and offers to add VNC.
     no_vnc: HashMap<VmKey, String>,
@@ -400,6 +402,7 @@ impl MainWindow {
             opening: HashSet::new(),
             console_pending: HashSet::new(),
             console_off: HashSet::new(),
+            serial_pending: HashSet::new(),
             no_vnc: HashMap::new(),
             gl_switched: HashSet::new(),
             reverting: HashSet::new(),
@@ -2642,6 +2645,7 @@ impl MainWindow {
                 tab.serial = false;
             }
         }
+        let mut screenless = Vec::new();
         for tab in &self.tabs {
             let key = (tab.host, tab.name.clone());
             let running = matches!(
@@ -2649,6 +2653,7 @@ impl MainWindow {
                 Some(PowerState::Running | PowerState::Paused)
             );
             if !running {
+                self.serial_pending.remove(&key);
                 self.console_off.remove(&key);
                 self.no_vnc.remove(&key);
                 self.gl_switched.remove(&key);
@@ -2656,6 +2661,14 @@ impl MainWindow {
                 self.screens.remove(&key);
                 self.usage.remove(&key);
                 self.serials.remove(&key);
+                continue;
+            }
+            // No video card, no screen: the serial console is its console.
+            if let TabConfig::Loaded(d) = &tab.config
+                && d.video_model().as_deref() == Some("none")
+            {
+                let serial = d.serial_port().is_some() && !tab.summary;
+                screenless.push((key, serial));
                 continue;
             }
             if self.links[tab.host].is_some()
@@ -2670,7 +2683,33 @@ impl MainWindow {
             self.console_pending.insert((host, name.clone()));
             self.send(host, HostCommand::OpenConsole(name));
         }
+        for (key, serial) in screenless {
+            // One opened before the configuration came in shows nothing.
+            self.consoles.remove(&key);
+            if !serial || self.links[key.0].is_none() {
+                continue;
+            }
+            if let Some(tab) = self
+                .tabs
+                .iter_mut()
+                .find(|t| (t.host, &t.name) == (key.0, &key.1))
+            {
+                tab.serial = true;
+            }
+            if !self.serials.contains_key(&key) && self.serial_pending.insert(key.clone()) {
+                self.send(key.0, HostCommand::OpenSerial(key.1));
+            }
+        }
         cx.notify();
+    }
+
+    /// Whether `name`'s configuration has `none` for its video card.
+    fn has_no_video(&self, host: usize, name: &str) -> bool {
+        self.tabs.iter().any(|t| {
+            t.host == host
+                && t.name == name
+                && matches!(&t.config, TabConfig::Loaded(d) if d.video_model().as_deref() == Some("none"))
+        })
     }
 
     /// Shows the active tab's console, reopening it if it had closed.
@@ -2760,6 +2799,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         let key = (host, name);
+        self.serial_pending.remove(&key);
         let open_tab = self.tabs.iter().any(|t| t.host == host && t.name == key.1);
         let Some(stream) = socket.take() else { return };
         if !open_tab || self.serials.contains_key(&key) {
@@ -2993,8 +3033,10 @@ impl MainWindow {
         self.console_pending.remove(&key);
         let open_tab = self.tabs.iter().any(|t| t.host == host && t.name == key.1);
         let Some(stream) = socket.take() else { return };
-        if !open_tab || self.consoles.contains_key(&key) {
-            return; // The tab closed meanwhile; dropping the socket hangs up.
+        if !open_tab || self.consoles.contains_key(&key) || self.has_no_video(host, &key.1) {
+            // The tab closed meanwhile, or the VM turned out to have no
+            // screen; dropping the socket hangs up.
+            return;
         }
         let keys = self.system_keys.clone();
         let leave = self.release_on_leave.clone();
@@ -3293,6 +3335,13 @@ impl MainWindow {
             }
             HostEvent::Console { name, socket } => self.console_opened(host, name, socket, cx),
             HostEvent::Serial { name, socket } => self.serial_opened(host, name, socket, cx),
+            HostEvent::NoVideo { name } => {
+                // The serial console stands in, once the configuration
+                // shows there is no video card.
+                let key = (host, name);
+                self.console_pending.remove(&key);
+                self.console_off.insert(key);
+            }
             HostEvent::NoVncDisplay { name, kind } => {
                 let key = (host, name);
                 self.console_pending.remove(&key);
@@ -3416,6 +3465,10 @@ impl MainWindow {
                         )),
                     };
                 }
+                // A VM with no video card opens on its serial console.
+                if self.has_no_video(host, &name) {
+                    self.sync_consoles(cx);
+                }
                 let key = (host, name.clone());
                 // Clipboard sharing switched in Settings applies at once.
                 if let Some((console, _)) = self.consoles.get(&key) {
@@ -3458,6 +3511,7 @@ impl MainWindow {
                 }
                 // The error says why; don't leave the tab on "Opening…".
                 if action == HostCommand::OpenSerial(String::new()).verb() {
+                    self.serial_pending.remove(&(host, name.clone()));
                     for tab in self.tabs.iter_mut() {
                         if tab.host == host && tab.name == name {
                             tab.serial = false;
@@ -4972,6 +5026,65 @@ impl MainWindow {
         )
     }
 
+    /// Tab `i`'s VM has no video card: what its console is, and a way to
+    /// give it a screen.
+    fn no_video_note(&self, i: usize, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let t = &self.theme;
+        let TabConfig::Loaded(d) = &self.tabs[i].config else {
+            return None;
+        };
+        if d.video_model().as_deref() != Some("none") {
+            return None;
+        }
+        let text = if d.serial_port().is_some() {
+            "This VM has no video card, so it has no screen: its console is the serial console."
+        } else {
+            "This VM has no video card and no serial port, so it has no console to show."
+        };
+        Some(
+            div()
+                .id("summary-no-video")
+                .debug_selector(|| "summary-no-video".into())
+                .p(px(14.))
+                .rounded(px(10.))
+                .bg(t.warn_bg)
+                .border_1()
+                .border_color(t.warn_border)
+                .text_color(t.warn_text)
+                .line_height(px(19.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(text)
+                .child(
+                    div()
+                        .id("summary-add-video")
+                        .debug_selector(|| "summary-add-video".into())
+                        .cursor_pointer()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.link)
+                        .hover(|d| d.underline())
+                        .child("Add a video card (from the next power on)")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.add_video_card(i, cx)
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Gives tab `i`'s VM a virtio video card.
+    fn add_video_card(&mut self, i: usize, cx: &mut Context<Self>) {
+        let tab = &self.tabs[i];
+        let TabConfig::Loaded(domain) = &tab.config else {
+            return;
+        };
+        let mut d = (**domain).clone();
+        d.set_video_model("virtio");
+        self.send(tab.host, HostCommand::define(d.to_xml()));
+        cx.notify();
+    }
+
     /// Why the console can't show tab `i`'s VM, and what to do about it.
     fn no_vnc_note(&self, i: usize, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let t = &self.theme;
@@ -5178,6 +5291,7 @@ impl MainWindow {
         let has_pci = matches!(&vm.config, TabConfig::Loaded(d) if !d.pci_hostdevs().is_empty());
         let autostart = host.vms.iter().any(|v| v.name == vm.name && v.autostart);
         let no_vnc = self.no_vnc_note(i, cx);
+        let no_video = self.no_video_note(i, cx);
         let headless =
             matches!(&vm.config, TabConfig::Loaded(d) if d.displays().is_empty() && !d.has_video());
         div()
@@ -5296,6 +5410,7 @@ impl MainWindow {
                             })
                     })
                     .children(no_vnc)
+                    .children(no_video)
                     .children(self.usage_panel(vm.host, &vm.name))
                     .when(has_pci, |d| {
                         d.child(

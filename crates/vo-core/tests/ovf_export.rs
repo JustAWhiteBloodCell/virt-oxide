@@ -24,6 +24,8 @@ fn caps() -> FirmwareCaps {
         efi_vars_template: None,
         kvm: true,
         spice: true,
+        vnc: true,
+        video_models: Vec::new(),
         driver: vo_core::connection::Driver::Qemu,
     }
 }

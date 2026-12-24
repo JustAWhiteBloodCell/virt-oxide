@@ -6,7 +6,9 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 
-use vo_libvirt::tunnel::{SshTarget, TunnelError, open_tunnel_with, tunnel_args, vnc_address};
+use vo_libvirt::tunnel::{
+    SshTarget, TunnelError, display_address, open_tunnel_with, tunnel_args, vnc_address,
+};
 
 #[test]
 fn ssh_targets_come_from_libvirt_uris() {
@@ -89,6 +91,16 @@ fn the_vnc_address_comes_from_the_live_xml() {
     ));
     let none = "<domain><devices/></domain>";
     assert_eq!(vnc_address(none), Err(TunnelError::NoGraphics));
+}
+
+#[test]
+fn a_local_only_display_says_why_ssh_cant_reach_it() {
+    // The router VM: SPICE with listen type none never gets a port.
+    let live = r#"<domain><devices><graphics type='spice'>
+        <listen type='none'/><image compression='off'/></graphics></devices></domain>"#;
+    let err = display_address(live, "spice").unwrap_err();
+    assert_eq!(err, TunnelError::LocalOnly);
+    assert!(err.to_string().contains("local connections only"));
 }
 
 /// A stand-in for ssh that relays stdio to a local socket, so the tunnel

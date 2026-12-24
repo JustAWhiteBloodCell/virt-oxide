@@ -1089,6 +1089,156 @@ impl Domain {
         })
     }
 
+    /// The protocol of the display the console uses: the first VNC or
+    /// SPICE display (`vnc` or `spice`), or `None` without one.
+    pub fn display_protocol(&self) -> Option<String> {
+        self.displays()
+            .into_iter()
+            .find(|k| k == "vnc" || k == "spice")
+    }
+
+    /// Makes the console's display `kind` (`vnc` or `spice`), keeping
+    /// where it listens. Other VNC and SPICE displays go, so the console
+    /// uses this one. Going to VNC drops what only SPICE can carry (its
+    /// agent channel, USB redirection, SPICE audio, SPICE OpenGL), since
+    /// QEMU won't start with those and no SPICE display. A VM with no
+    /// display gets one on 127.0.0.1. Takes effect at the next power on.
+    pub fn set_display_protocol(&mut self, kind: &str) {
+        if !matches!(kind, "vnc" | "spice") || self.display_protocol().as_deref() == Some(kind) {
+            return;
+        }
+        if kind == "vnc" && self.spice_gl() {
+            self.render_gl_off_screen();
+        }
+        let is_console =
+            |e: &Element| e.name == "graphics" && matches!(attr(e, "type"), Some("vnc" | "spice"));
+        let devices = child_or_insert(&mut self.root, "devices");
+        let mut seen = false;
+        devices.children.retain(|n| match n.as_element() {
+            Some(e) if is_console(e) => !std::mem::replace(&mut seen, true),
+            _ => true,
+        });
+        let existing = devices
+            .children
+            .iter_mut()
+            .filter_map(XMLNode::as_mut_element)
+            .find(|e| is_console(e));
+        match existing {
+            Some(g) => {
+                g.attributes.insert("type".into(), kind.into());
+                // Settings of the other protocol mean nothing to this one.
+                for k in [
+                    "tlsPort",
+                    "defaultMode",
+                    "sharePolicy",
+                    "keymap",
+                    "websocket",
+                ] {
+                    g.attributes.shift_remove(k);
+                }
+                g.children.retain(|n| {
+                    n.as_element()
+                        .is_none_or(|c| matches!(c.name.as_str(), "listen" | "gl"))
+                });
+                if kind == "vnc" {
+                    remove_children(g, "gl");
+                }
+            }
+            None => {
+                let mut g = Element::new("graphics");
+                g.attributes.insert("type".into(), kind.into());
+                g.attributes.insert("port".into(), "-1".into());
+                g.attributes.insert("autoport".into(), "yes".into());
+                let mut listen = Element::new("listen");
+                listen.attributes.insert("type".into(), "address".into());
+                listen
+                    .attributes
+                    .insert("address".into(), "127.0.0.1".into());
+                g.children.push(XMLNode::Element(listen));
+                insert_device(&mut self.root, "graphics", g);
+            }
+        }
+        if kind == "vnc" {
+            let devices = child_or_insert(&mut self.root, "devices");
+            devices.children.retain(|n| {
+                n.as_element().is_none_or(|e| {
+                    !(matches!(e.name.as_str(), "channel" | "redirdev")
+                        && attr(e, "type") == Some("spicevmc"))
+                })
+            });
+            for a in devices
+                .children
+                .iter_mut()
+                .filter_map(XMLNode::as_mut_element)
+                .filter(|e| e.name == "audio" && attr(e, "type") == Some("spice"))
+            {
+                a.attributes.insert("type".into(), "none".into());
+                a.children.clear();
+            }
+        }
+    }
+
+    /// The model of the VM's first video card (`virtio`, `qxl`, `vga`,
+    /// `none`, …), or `None` when it has no `<video>` element.
+    pub fn video_model(&self) -> Option<String> {
+        let devices = self.root.get_child("devices")?;
+        let v = children(devices, "video").next()?;
+        Some(
+            v.get_child("model")
+                .and_then(|m| attr(m, "type"))
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    }
+
+    /// Sets the first video card's model; `none` leaves the VM with no
+    /// screen. Sizes and 3D that belong to the old model go.
+    pub fn set_video_model(&mut self, model: &str) {
+        if self.video_model().as_deref() == Some(model) {
+            return;
+        }
+        let devices = child_or_insert(&mut self.root, "devices");
+        if !devices
+            .children
+            .iter()
+            .any(|n| n.as_element().is_some_and(|e| e.name == "video"))
+        {
+            insert_device(&mut self.root, "video", Element::new("video"));
+        }
+        let devices = child_or_insert(&mut self.root, "devices");
+        if model == "none" {
+            // libvirt allows no other card next to none.
+            let mut seen = false;
+            devices.children.retain(|n| match n.as_element() {
+                Some(e) if e.name == "video" => !std::mem::replace(&mut seen, true),
+                _ => true,
+            });
+        }
+        let video = devices
+            .children
+            .iter_mut()
+            .filter_map(XMLNode::as_mut_element)
+            .find(|e| e.name == "video")
+            .expect("ensured above");
+        // The PCI slot libvirt gave the old card may not suit the new one
+        // (none has no slot at all, bochs and qxl sit differently).
+        remove_children(video, "address");
+        remove_children(video, "alias");
+        let mut m = Element::new("model");
+        m.attributes.insert("type".into(), model.into());
+        if model != "none"
+            && let Some(heads) = video.get_child("model").and_then(|old| attr(old, "heads"))
+        {
+            m.attributes.insert("heads".into(), heads.into());
+        }
+        remove_children(video, "model");
+        video.children.insert(0, XMLNode::Element(m));
+        if model != "virtio" {
+            // 3D is virtio's alone.
+            self.clear_3d();
+        }
+    }
+
     /// Where the first VNC display sits in [`Domain::displays`].
     pub fn vnc_display_index(&self) -> Option<usize> {
         self.displays().iter().position(|k| k == "vnc")

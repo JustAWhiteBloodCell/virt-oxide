@@ -7,3 +7,5 @@ match one of them adds its entry here in the same push
 
 | Date | Product | Behaviour | Source |
 | --- | --- | --- | --- |
+| 2026-12-23 | VMware Workstation | No choice of display protocol: the console uses VMware's own. The nearest setting, Options > VNC Connections, adds a VNC server for other viewers, so it isn't copied | [Configure a virtual machine as a VNC server](https://docs.vmware.com/en/VMware-Workstation-Pro/17/com.vmware.ws.using.doc/GUID-C387CBCE-71B4-48AA-82C2-D14E29F54048.html) |
+| 2026-12-23 | virt-manager | VM details: the Display page's Type switches SPICE and VNC (effective after a full power off), and the Video page picks the model (QXL, VGA, Virtio, …) | [Debugging VM graphical display issues](https://github.com/virt-manager/virt-manager/wiki/Debugging-VM-graphical-display-issues) |

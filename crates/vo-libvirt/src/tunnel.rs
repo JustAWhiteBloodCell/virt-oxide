@@ -20,6 +20,10 @@ pub enum TunnelError {
     UnixSocket(String),
     #[error("the VM's display has no port yet")]
     NoPort,
+    #[error(
+        "the VM's display takes local connections only (listen type none), so it can't be reached over ssh"
+    )]
+    LocalOnly,
     #[error("unreadable domain XML: {0}")]
     Xml(String),
     #[error("could not start ssh: {0}")]
@@ -111,6 +115,11 @@ pub fn display_address(live_xml: &str, wanted: &str) -> Result<(String, u16), Tu
     {
         let path = l.attributes.get("socket").cloned().unwrap_or_default();
         return Err(TunnelError::UnixSocket(path));
+    }
+    if let Some(l) = g.get_child("listen")
+        && l.attributes.get("type").map(String::as_str) == Some("none")
+    {
+        return Err(TunnelError::LocalOnly);
     }
     let port: i32 = g
         .attributes

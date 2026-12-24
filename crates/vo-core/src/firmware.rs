@@ -23,6 +23,11 @@ pub struct FirmwareCaps {
     /// The host's QEMU has SPICE (Ubuntu ships it as a separate module);
     /// without it new VMs get VNC.
     pub spice: bool,
+    /// The host's QEMU has VNC.
+    pub vnc: bool,
+    /// Video card models the host's QEMU offers (`virtio`, `qxl`, `vga`,
+    /// `none`, …); empty when libvirt doesn't say.
+    pub video_models: Vec<String>,
     /// The libvirt driver the capabilities came from.
     pub driver: Driver,
 }
@@ -38,6 +43,8 @@ impl FirmwareCaps {
             efi_vars_template: None,
             kvm: true,
             spice: true,
+            vnc: true,
+            video_models: Vec::new(),
             driver: Driver::Qemu,
         }
     }
@@ -128,6 +135,14 @@ impl FirmwareCaps {
                 let types = graphics_types(&root);
                 types.is_empty() || types.iter().any(|t| t == "spice")
             },
+            vnc: {
+                let types = graphics_types(&root);
+                types.is_empty() || types.iter().any(|t| t == "vnc")
+            },
+            video_models: enum_values(
+                root.get_child("devices").and_then(|d| d.get_child("video")),
+                "modelType",
+            ),
             driver,
         })
     }

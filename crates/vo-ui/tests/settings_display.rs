@@ -402,3 +402,109 @@ fn settings_display_spice_gl() {
     });
     assert_snapshot!("settings_display_spice_gl", image);
 }
+
+const ROUTER_XML: &str = include_str!("../../vo-model/tests/fixtures/router-no-video.xml");
+
+fn dialog_with(
+    cx: &mut TestAppContext,
+    domain: Domain,
+    caps: vo_core::firmware::FirmwareCaps,
+) -> (Entity<SettingsDialog>, &mut VisualTestContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(domain, caps, cx).with_resources(fixtures::local_resources())
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+#[gpui::test]
+fn picking_vnc_makes_the_console_display_vnc(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-display");
+    assert_eq!(
+        view.read_with(cx, |d, _| d.display_protocol()).as_deref(),
+        Some("spice")
+    );
+    click(cx, "settings-protocol-vnc");
+    assert_eq!(saved(&view, cx).displays(), vec!["vnc".to_owned()]);
+    click(cx, "settings-protocol-spice");
+    assert_eq!(view.read_with(cx, |d, _| d.pending_xml()), None);
+}
+
+#[gpui::test]
+fn a_protocol_the_hosts_qemu_lacks_cannot_be_picked(cx: &mut TestAppContext) {
+    let mut caps = fixtures::modern_caps();
+    caps.spice = false;
+    let (view, cx) = dialog_with(cx, fixtures::arch_gpu(), caps);
+    click(cx, "hardware-display");
+    click(cx, "settings-protocol-vnc");
+    click(cx, "settings-protocol-spice");
+    assert_eq!(saved(&view, cx).displays(), vec!["vnc".to_owned()]);
+}
+
+#[gpui::test]
+fn the_video_card_offers_what_the_host_lists(cx: &mut TestAppContext) {
+    let mut caps = fixtures::modern_caps();
+    caps.video_models = ["vga", "virtio", "none"].map(String::from).to_vec();
+    let (view, cx) = dialog_with(cx, fixtures::arch_gpu(), caps);
+    click(cx, "hardware-display");
+    assert!(cx.debug_bounds("settings-video-vga").is_some());
+    assert!(cx.debug_bounds("settings-video-qxl").is_none());
+    click(cx, "settings-video-vga");
+    assert_eq!(saved(&view, cx).video_model().as_deref(), Some("vga"));
+}
+
+#[gpui::test]
+fn no_video_card_says_the_serial_console_is_its_console(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-display");
+    assert!(cx.debug_bounds("settings-no-video-note").is_none());
+    click(cx, "settings-video-none");
+    assert!(cx.debug_bounds("settings-no-video-note").is_some());
+    assert!(!saved(&view, cx).has_video());
+}
+
+#[gpui::test]
+fn giving_the_router_a_video_card_gives_it_a_screen(cx: &mut TestAppContext) {
+    let router = Domain::parse(ROUTER_XML).unwrap();
+    let (view, cx) = dialog_with(cx, router, fixtures::modern_caps());
+    click(cx, "hardware-display");
+    assert!(cx.debug_bounds("settings-no-video-note").is_some());
+    click(cx, "settings-video-virtio");
+    let d = saved(&view, cx);
+    assert!(d.has_video());
+    assert_eq!(d.display_protocol().as_deref(), Some("spice"));
+}
+
+#[gpui::test]
+fn a_card_other_than_virtio_turns_3d_off(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    click(cx, "hardware-display");
+    click(cx, "settings-accel-virgl");
+    assert_eq!(
+        view.read_with(cx, |d, _| d.video_model()).as_deref(),
+        Some("virtio")
+    );
+    click(cx, "settings-video-qxl");
+    let d = saved(&view, cx);
+    assert_eq!(d.display3d().accel, Accel::Basic);
+    assert_eq!(d.video_model().as_deref(), Some("qxl"));
+}
+
+#[test]
+fn settings_display_no_video() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(760.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(
+            Domain::parse(ROUTER_XML).unwrap(),
+            fixtures::modern_caps(),
+            cx,
+        )
+        .with_resources(fixtures::local_resources());
+        d.show(SettingsPage::Display, cx);
+        d
+    });
+    assert_snapshot!("settings_display_no_video", image);
+}

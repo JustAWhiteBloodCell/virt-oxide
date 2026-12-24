@@ -279,16 +279,18 @@ layered on it can only be exported from the computer that has it.
 VM Settings (Ctrl+D) edits a VM against the host's real capabilities and saves
 through the host's worker.
 
-![VM Settings on the Display and GPU page, numbered 1 to 7](images/settings.png)
+![VM Settings on the Display and GPU page, numbered 1 to 9](images/settings.png)
 
 1. **The hardware list**: click a device for its page. Each row shows its
    current setting.
 2. **Firmware**: BIOS or UEFI.
-3. **Virtual display**: Basic 2D, virgl or Venus.
-4. **PCI passthrough**: tick a card to pass it through.
-5. **Help** explains the page that's open.
-6. **XML** edits the VM's libvirt XML directly.
-7. **OK** saves.
+3. **Display protocol**: VNC or SPICE.
+4. **Video card**: the VM's graphics adapter, or None.
+5. **Virtual display**: Basic 2D, virgl or Venus.
+6. **PCI passthrough**: tick a card to pass it through.
+7. **Help** explains the page that's open.
+8. **XML** edits the VM's libvirt XML directly.
+9. **OK** saves.
 
 Pages:
 
@@ -330,6 +332,20 @@ Pages:
 - **Display and GPU**, below.
 
 ### Display and GPU
+
+**Display protocol** picks how the console reaches the VM's screen: **VNC**
+or **SPICE** (SPICE adds clipboard sharing, sound and SPICE OpenGL). Only
+what the host's QEMU was built with can be picked; the page says when one is
+missing. The display keeps where it listens, and the change takes effect at
+the next power on. Moving to VNC removes what only SPICE carries (the SPICE
+agent channel, USB redirection, SPICE audio), as QEMU won't start a VM that
+has them without a SPICE display.
+
+**Video card** is the VM's graphics adapter: Virtio, QXL, VGA, Bochs, ramfb
+or None, as the host's QEMU offers them. 3D needs Virtio, so another card
+turns 3D off. With **None** the VM has no screen: its console is the serial
+console, which opens by itself in its place (and the Summary says so, with
+**Add a video card**).
 
 Pick **Basic 2D**, **virgl** (OpenGL) or **Venus** (Vulkan; needs QEMU 9.2+,
 host Vulkan drivers and Mesa 24.2+ in the guest). virt-oxide picks the host

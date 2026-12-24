@@ -428,6 +428,11 @@ pub enum HostEvent {
         name: String,
         kind: String,
     },
+    /// The console can't open: the running VM's video card is `none`,
+    /// so there is no screen.
+    NoVideo {
+        name: String,
+    },
     /// An export is under way: what it's doing now.
     Exporting {
         name: String,
@@ -854,6 +859,10 @@ where
                 }
                 Err(HypervisorError::NoVncDisplay { name, kind }) => {
                     (self.emit)(HostEvent::NoVncDisplay { name, kind });
+                    Ok(())
+                }
+                Err(HypervisorError::NoVideo(name)) => {
+                    (self.emit)(HostEvent::NoVideo { name });
                     Ok(())
                 }
                 Err(e) => Err(e),

@@ -217,3 +217,56 @@ fn serial_console_screen() {
     });
     vo_snap::assert_snapshot!("serial_console", image);
 }
+
+const ROUTER_XML: &str = include_str!("../../vo-model/tests/fixtures/router-no-video.xml");
+
+#[gpui::test]
+fn a_vm_with_no_video_card_opens_on_its_serial_console(cx: &mut TestAppContext) {
+    // Will's router: SPICE, but video model none, so no screen to show.
+    let h = fixtures::local_system().with_domain(ROUTER_XML, vo_model::PowerState::Running);
+    let (view, cx) = window_on(h, cx);
+    wait_until(cx, "domains", |cx| {
+        view.read_with(cx, |w, _| !w.hosts()[0].vms.is_empty())
+    });
+    view.update(cx, |w, cx| w.request_open(0, "router", cx));
+    wait_until(cx, "login prompt", |cx| {
+        screen(&view, cx).contains("router login:")
+    });
+    assert!(cx.debug_bounds("serial-console").is_some());
+    assert!(view.read_with(cx, |w, _| w.active_console()).is_none());
+    assert!(cx.debug_bounds("console-connecting").is_none());
+    // Not an error: the serial console is simply its console.
+    assert_eq!(
+        view.read_with(cx, |w, _| w.notice().map(str::to_owned)),
+        None
+    );
+    // Summary says why.
+    view.update(cx, |w, cx| w.show_summary(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("summary-no-video").is_some());
+    // Console goes back to the serial console, not a black screen.
+    view.update(cx, |w, cx| w.show_console(cx));
+    wait_until(cx, "serial console again", |cx| {
+        cx.debug_bounds("serial-console").is_some()
+    });
+    assert!(view.read_with(cx, |w, _| w.active_console()).is_none());
+}
+
+#[gpui::test]
+fn a_vm_with_no_video_card_or_serial_port_says_it_has_no_console(cx: &mut TestAppContext) {
+    let start = ROUTER_XML.find("<serial").unwrap();
+    let end = ROUTER_XML.find("</console>").unwrap() + "</console>".len();
+    let xml = format!("{}{}", &ROUTER_XML[..start], &ROUTER_XML[end..]);
+    let h = fixtures::local_system().with_domain(&xml, vo_model::PowerState::Running);
+    let (view, cx) = window_on(h, cx);
+    wait_until(cx, "domains", |cx| {
+        view.read_with(cx, |w, _| !w.hosts()[0].vms.is_empty())
+    });
+    view.update(cx, |w, cx| w.request_open(0, "router", cx));
+    wait_until(cx, "the note", |cx| {
+        cx.debug_bounds("summary-no-video").is_some()
+    });
+    assert!(cx.debug_bounds("serial-connecting").is_none());
+    assert!(cx.debug_bounds("console-connecting").is_none());
+    assert!(view.read_with(cx, |w, _| w.active_console()).is_none());
+}

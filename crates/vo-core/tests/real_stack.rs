@@ -349,6 +349,61 @@ fn domain_type(hv: &LibvirtHypervisor) -> &'static str {
     if caps(hv).kvm { "kvm" } else { "qemu" }
 }
 
+/// Settings' Display protocol and Video card rows give XML libvirt takes
+/// and QEMU starts: a SPICE VM with its agent channel, USB redirection and
+/// SPICE audio switched to VNC (those go), and the router's video none
+/// given a card, whose console then shows a picture.
+#[test]
+fn libvirt_starts_a_vm_switched_from_spice_to_vnc_with_a_new_video_card() {
+    let mut hv = real_or_skip!();
+    let ty = domain_type(&hv);
+    let spice = caps(&hv).spice;
+    let mut c = Cleanup(&mut hv, Vec::new());
+    if spice {
+        let xml = format!(
+            "<domain type='{ty}'><name>vo-real-proto</name><memory unit='MiB'>128</memory>\
+             <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+             <controller type='usb' model='qemu-xhci'/>\
+             <channel type='spicevmc'><target type='virtio' name='com.redhat.spice.0'/></channel>\
+             <redirdev bus='usb' type='spicevmc'/>\
+             <graphics type='spice' autoport='yes'><listen type='address' address='127.0.0.1'/>\
+             <image compression='off'/></graphics>\
+             <sound model='ich9'/><audio id='1' type='spice'/>\
+             <video><model type='qxl'/></video></devices></domain>"
+        );
+        c.define(&xml).expect("the starting point is valid");
+        let mut d = Domain::parse(&c.0.domain_xml("vo-real-proto").unwrap()).unwrap();
+        d.set_display_protocol("vnc");
+        d.set_video_model("vga");
+        c.define(&d.to_xml())
+            .unwrap_or_else(|e| panic!("libvirt refused VNC: {e}\n{}", d.to_xml()));
+        c.0.start("vo-real-proto")
+            .unwrap_or_else(|e| panic!("QEMU refused VNC: {e}"));
+        let back = Domain::parse(&c.0.domain_xml("vo-real-proto").unwrap()).unwrap();
+        assert_eq!(back.display_protocol().as_deref(), Some("vnc"));
+        let _ = c.0.destroy("vo-real-proto");
+    }
+    // The router: SPICE (or VNC where QEMU has no SPICE) with video none.
+    let kind = if spice { "spice" } else { "vnc" };
+    let xml = format!(
+        "<domain type='{ty}'><name>vo-real-novideo</name><memory unit='MiB'>128</memory>\
+         <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+         <graphics type='{kind}'><listen type='none'/></graphics>\
+         <video><model type='none'/></video></devices></domain>"
+    );
+    c.define(&xml).expect("the router's shape is valid");
+    c.0.start("vo-real-novideo")
+        .expect("starts with no video card");
+    assert!(matches!(
+        c.0.open_graphics("vo-real-novideo"),
+        Err(vo_libvirt::HypervisorError::NoVideo(_))
+    ));
+    let _ = c.0.destroy("vo-real-novideo");
+    let mut d = Domain::parse(&c.0.domain_xml("vo-real-novideo").unwrap()).unwrap();
+    d.set_video_model("virtio");
+    let (_console, _rx) = first_frame(&mut c, &d.to_xml());
+}
+
 /// A VNC console shows the firmware, and QEMU offers extended key events,
 /// so keys go as scancodes and the guest's keymap can't turn `|` into `\`.
 #[test]

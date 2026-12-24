@@ -34,6 +34,9 @@ pub enum HypervisorError {
     /// of display (`egl-headless`, `dbus`…), or none (`kind` is empty).
     #[error("{name} has no display the console can show (it has {})", if kind.is_empty() { "none" } else { kind })]
     NoVncDisplay { name: String, kind: String },
+    /// The VM's video card is `none`: its display has no screen to show.
+    #[error("{0} has no video card, so there is no screen to show")]
+    NoVideo(String),
 }
 
 pub type Result<T> = std::result::Result<T, HypervisorError>;
@@ -1531,6 +1534,12 @@ impl Hypervisor for FakeHypervisor {
         }
         // Fixtures without any <graphics> still get the fake desktop.
         let parsed = Domain::parse(&self.domain_xml(name)?).ok();
+        if parsed
+            .as_ref()
+            .is_some_and(|d| d.video_model().as_deref() == Some("none"))
+        {
+            return Err(HypervisorError::NoVideo(name.to_owned()));
+        }
         let displays = parsed.as_ref().map(|d| d.displays()).unwrap_or_default();
         if !displays.is_empty() && !displays.iter().any(|k| k == "vnc") {
             if !displays.iter().any(|k| k == "spice") {

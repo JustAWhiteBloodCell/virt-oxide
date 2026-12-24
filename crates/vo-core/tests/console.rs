@@ -36,7 +36,10 @@ fn open(h: &FakeHypervisor, name: &str) -> HostEvent {
         let ev = rx.recv_timeout(WAIT).expect("worker answers");
         if matches!(
             ev,
-            HostEvent::Console { .. } | HostEvent::Failed { .. } | HostEvent::NoVncDisplay { .. }
+            HostEvent::Console { .. }
+                | HostEvent::Failed { .. }
+                | HostEvent::NoVncDisplay { .. }
+                | HostEvent::NoVideo { .. }
         ) {
             return ev;
         }
@@ -236,6 +239,22 @@ fn a_vm_whose_display_we_cant_show_says_so() {
         HostEvent::NoVncDisplay {
             name: "gl".into(),
             kind: "egl-headless".into(),
+        }
+    );
+}
+
+#[test]
+fn a_vm_with_no_video_card_has_no_screen_to_open() {
+    // The router: SPICE, video model none. SPICE would connect and show
+    // nothing; the worker says why instead.
+    let h = fake().with_domain(
+        include_str!("../../vo-model/tests/fixtures/router-no-video.xml"),
+        PowerState::Running,
+    );
+    assert_eq!(
+        open(&h, "router"),
+        HostEvent::NoVideo {
+            name: "router".into()
         }
     );
 }
