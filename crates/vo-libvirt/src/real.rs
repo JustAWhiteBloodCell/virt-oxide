@@ -23,6 +23,8 @@ pub struct LibvirtHypervisor {
     conn: Connect,
     /// Domain event callbacks to deregister before the connection closes.
     callbacks: Vec<i32>,
+    /// Node device event callbacks, likewise.
+    device_callbacks: Vec<i32>,
 }
 
 impl Drop for LibvirtHypervisor {
@@ -31,6 +33,9 @@ impl Drop for LibvirtHypervisor {
         unsafe {
             for id in self.callbacks.drain(..) {
                 virt::sys::virConnectDomainEventDeregisterAny(self.conn.as_ptr(), id);
+            }
+            for id in self.device_callbacks.drain(..) {
+                virt::sys::virConnectNodeDeviceEventDeregisterAny(self.conn.as_ptr(), id);
             }
             virt::sys::virConnectUnregisterCloseCallback(self.conn.as_ptr(), Some(on_close));
         }
@@ -68,6 +73,18 @@ unsafe extern "C" fn on_lifecycle(
     // Never unwind into C.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(notify));
     0
+}
+
+unsafe extern "C" fn on_device(
+    _conn: virt::sys::virConnectPtr,
+    _dev: virt::sys::virNodeDevicePtr,
+    _event: std::os::raw::c_int,
+    _detail: std::os::raw::c_int,
+    opaque: *mut std::os::raw::c_void,
+) {
+    // SAFETY: as in on_lifecycle.
+    let notify = unsafe { &*(opaque as *const Notify) };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(notify));
 }
 
 unsafe extern "C" fn on_close(
@@ -147,6 +164,7 @@ impl LibvirtHypervisor {
             uri: uri.to_owned(),
             conn,
             callbacks: Vec::new(),
+            device_callbacks: Vec::new(),
         })
     }
 
@@ -1099,6 +1117,43 @@ impl Hypervisor for LibvirtHypervisor {
                 free_notify(opaque);
             }
         }
+        true
+    }
+
+    fn watch_devices(&mut self, notify: Notify) -> bool {
+        type Lifecycle = unsafe extern "C" fn(
+            virt::sys::virConnectPtr,
+            virt::sys::virNodeDevicePtr,
+            std::os::raw::c_int,
+            std::os::raw::c_int,
+            *mut std::os::raw::c_void,
+        );
+        type Generic = unsafe extern "C" fn(
+            virt::sys::virConnectPtr,
+            virt::sys::virNodeDevicePtr,
+            *mut std::os::raw::c_void,
+        );
+        let opaque = Box::into_raw(Box::new(notify)) as *mut std::os::raw::c_void;
+        // SAFETY: libvirt calls a node device LIFECYCLE callback with the
+        // lifecycle signature; the generic type is only how the API passes
+        // it. opaque is freed by free_notify.
+        let id = unsafe {
+            let cb = std::mem::transmute::<Lifecycle, Generic>(on_device);
+            virt::sys::virConnectNodeDeviceEventRegisterAny(
+                self.conn.as_ptr(),
+                std::ptr::null_mut(),
+                virt::sys::VIR_NODE_DEVICE_EVENT_ID_LIFECYCLE as i32,
+                Some(cb),
+                opaque,
+                Some(free_notify),
+            )
+        };
+        if id < 0 {
+            // SAFETY: not registered, so still ours.
+            unsafe { free_notify(opaque) };
+            return false;
+        }
+        self.device_callbacks.push(id);
         true
     }
 }

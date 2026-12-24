@@ -730,6 +730,12 @@ impl Hypervisor for Proxy {
     fn watch(&mut self, notify: vo_libvirt::Notify) -> bool {
         self.0.lock().unwrap().watch(notify)
     }
+    fn host_usb_devices(&self) -> vo_libvirt::Result<Vec<vo_libvirt::UsbDevice>> {
+        self.0.lock().unwrap().host_usb_devices()
+    }
+    fn watch_devices(&mut self, notify: vo_libvirt::Notify) -> bool {
+        self.0.lock().unwrap().watch_devices(notify)
+    }
 }
 
 #[test]
@@ -1443,6 +1449,69 @@ fn a_usb_device_plugs_into_a_running_vm_and_its_definition() {
             .usb_hostdevs()
             .is_empty()
     );
+}
+
+fn yubikey() -> vo_libvirt::UsbDevice {
+    vo_libvirt::UsbDevice {
+        vendor_id: 0x1050,
+        product_id: 0x0407,
+        vendor: "Yubico.com".into(),
+        product: "Yubikey 4/5 OTP+U2F+CCID".into(),
+        bus: 3,
+        device: 7,
+    }
+}
+
+/// A worker on a shared fake, past its first listing and resources.
+fn spawn_listed(
+    h: FakeHypervisor,
+    poll: Option<Duration>,
+) -> (
+    HostWorker,
+    mpsc::Receiver<HostEvent>,
+    std::sync::Arc<std::sync::Mutex<FakeHypervisor>>,
+) {
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(h));
+    let probe = shared.clone();
+    let (tx, rx) = mpsc::channel();
+    let w = HostWorker::spawn(
+        move || Ok(Box::new(Proxy(shared.clone())) as Box<dyn Hypervisor>),
+        poll,
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::FetchResources);
+    let HostEvent::Resources(r) = next(&rx) else {
+        panic!("expected resources")
+    };
+    assert!(r.usb.is_empty());
+    (w, rx, probe)
+}
+
+#[test]
+fn a_usb_device_plugged_in_or_out_is_listed_once_without_asking() {
+    let (_w, rx, probe) = spawn_listed(fake(), None);
+    probe.lock().unwrap().plug_usb_device(yubikey());
+    assert_eq!(next(&rx), HostEvent::UsbDevices(vec![yubikey()]));
+    // The device's events and its interface's make one new list.
+    assert!(rx.recv_timeout(Duration::from_secs(1)).is_err());
+    probe.lock().unwrap().unplug_usb_device(0x1050, 0x0407);
+    assert_eq!(next(&rx), HostEvent::UsbDevices(Vec::new()));
+    assert!(rx.recv_timeout(Duration::from_secs(1)).is_err());
+}
+
+#[test]
+fn a_host_without_events_reads_the_usb_list_again_at_each_poll() {
+    let (_w, rx, probe) = spawn_listed(fake().without_events(), Some(Duration::from_millis(50)));
+    probe.lock().unwrap().plug_usb_device(yubikey());
+    assert_eq!(next(&rx), HostEvent::UsbDevices(vec![yubikey()]));
+    // Polls that find the same devices send nothing.
+    assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
+    probe.lock().unwrap().unplug_usb_device(0x1050, 0x0407);
+    assert_eq!(next(&rx), HostEvent::UsbDevices(Vec::new()));
 }
 
 #[test]

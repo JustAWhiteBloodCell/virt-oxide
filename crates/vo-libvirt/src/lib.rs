@@ -831,6 +831,12 @@ pub trait Hypervisor: Send {
     fn watch(&mut self, _notify: Notify) -> bool {
         false
     }
+    /// Calls `notify` whenever a device is plugged into the host or
+    /// removed from it. Returns false if this host can't, in which case
+    /// the caller keeps polling.
+    fn watch_devices(&mut self, _notify: Notify) -> bool {
+        false
+    }
 }
 
 /// One fake SPICE display's record of what its console sent.
@@ -864,6 +870,9 @@ pub struct FakeHypervisor {
     /// (pool, name, source) of each imported volume.
     imports: Vec<(String, String, String)>,
     watchers: Arc<Mutex<Vec<Notify>>>,
+    device_watchers: Arc<Mutex<Vec<Notify>>>,
+    /// The host sends no events, so it's polled.
+    no_events: bool,
     /// Text SPICE guests copy once their consoles open, as spice-vdagent
     /// would offer it.
     guest_clipboard: Option<String>,
@@ -921,6 +930,13 @@ impl FakeHypervisor {
     /// Builder for fixtures: a USB device plugged into the host.
     pub fn with_usb_device(mut self, dev: UsbDevice) -> Self {
         self.usb.push(dev);
+        self
+    }
+
+    /// Builder for fixtures: the host sends no events, neither for its VMs
+    /// nor when devices are plugged in or removed.
+    pub fn without_events(mut self) -> Self {
+        self.no_events = true;
         self
     }
 
@@ -1056,6 +1072,29 @@ impl FakeHypervisor {
             w();
         }
         Ok(())
+    }
+
+    /// Plugs a USB device into the host and tells device watchers, as
+    /// libvirt does: once for the device and once for its interface.
+    pub fn plug_usb_device(&mut self, dev: UsbDevice) {
+        self.usb.push(dev);
+        self.tell_device_watchers(2);
+    }
+
+    /// Unplugs the host's USB devices with this vendor and product, and
+    /// tells device watchers as [`Self::plug_usb_device`] does.
+    pub fn unplug_usb_device(&mut self, vendor: u16, product: u16) {
+        self.usb
+            .retain(|d| (d.vendor_id, d.product_id) != (vendor, product));
+        self.tell_device_watchers(2);
+    }
+
+    fn tell_device_watchers(&self, times: usize) {
+        for _ in 0..times {
+            for w in self.device_watchers.lock().expect("watchers").iter() {
+                w();
+            }
+        }
     }
 
     /// Volumes in every pool, as (pool, name).
@@ -1825,7 +1864,18 @@ impl Hypervisor for FakeHypervisor {
     }
 
     fn watch(&mut self, notify: Notify) -> bool {
+        if self.no_events {
+            return false;
+        }
         self.watchers.lock().expect("watchers").push(notify);
+        true
+    }
+
+    fn watch_devices(&mut self, notify: Notify) -> bool {
+        if self.no_events {
+            return false;
+        }
+        self.device_watchers.lock().expect("watchers").push(notify);
         true
     }
 }

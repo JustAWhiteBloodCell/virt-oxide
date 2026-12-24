@@ -499,3 +499,69 @@ fn the_usb_button_plugs_host_devices_into_the_open_vm(cx: &mut TestAppContext) {
         }]
     );
 }
+
+/// The host's resources with only its Logitech receiver plugged in.
+fn resources_with_one_usb_device() -> vo_core::host::HostResources {
+    let mut r = fixtures::local_resources();
+    r.usb.retain(|d| d.vendor_id == 0x046d);
+    r
+}
+
+#[gpui::test]
+fn the_usb_menu_follows_devices_plugged_in_and_out_while_it_is_open(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx);
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Resources(resources_with_one_usb_device()), cx);
+        w.open_vm("win11-dev", fixtures::WIN11_XML, cx);
+    });
+    cx.run_until_parked();
+    click(cx, "tool-usb");
+    assert!(cx.debug_bounds("usb-item-1050-0407").is_none());
+    // The YubiKey is plugged in.
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::UsbDevices(fixtures::host_usb()), cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("usb-item-1050-0407").is_some());
+    // And pulled out again.
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::UsbDevices(resources_with_one_usb_device().usb),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("usb-item-1050-0407").is_none());
+    assert!(cx.debug_bounds("usb-item-046d-c52b").is_some());
+}
+
+#[gpui::test]
+fn an_open_settings_usb_page_shows_a_device_plugged_in_meanwhile(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx);
+    let mut d = vo_model::Domain::parse(fixtures::ARCH_GPU_XML).unwrap();
+    d.add_usb_hostdev(0x046d, 0xc52b);
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Resources(resources_with_one_usb_device()), cx);
+        w.open_vm("arch-gpu", &d.to_xml(), cx);
+        w.open_settings(cx);
+    });
+    cx.run_until_parked();
+    click(cx, "hardware-usb");
+    assert!(cx.debug_bounds("settings-usb-1050-0407").is_none());
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::UsbDevices(fixtures::host_usb()), cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-usb-1050-0407").is_some());
+    // Everything unplugged: the passed-through receiver stays, as not
+    // plugged in now, and the YubiKey goes.
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::UsbDevices(Vec::new()), cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-usb-1050-0407").is_none());
+    assert!(cx.debug_bounds("settings-usb-046d-c52b").is_some());
+    let dialog = view.read_with(cx, |w, _| w.settings_dialog()).unwrap();
+    assert!(dialog.read_with(cx, |d, _| d.pending_xml()).is_none());
+}

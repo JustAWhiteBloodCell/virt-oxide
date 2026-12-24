@@ -226,6 +226,13 @@ impl SettingsDialog {
         self
     }
 
+    /// The host's USB devices, when one is plugged in or removed while
+    /// the dialog is open.
+    pub fn set_usb_devices(&mut self, usb: Vec<vo_libvirt::UsbDevice>, cx: &mut Context<Self>) {
+        self.resources.usb = usb;
+        cx.notify();
+    }
+
     /// The host's pools and their volumes, for the format libvirt reads
     /// in each image.
     pub fn with_storage(mut self, storage: StorageView) -> Self {

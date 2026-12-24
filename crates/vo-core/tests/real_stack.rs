@@ -308,6 +308,48 @@ fn the_host_says_how_much_memory_it_has_and_typed_memory_is_taken() {
     assert_eq!(saved.memory_kib(), 1536 * 1024);
 }
 
+/// libvirt tells us when a device appears on the host. CI has no USB
+/// device to plug in, so a dummy network link stands in: it reaches us
+/// through the same node device event a USB device does. (A network's
+/// bridge doesn't: libvirt lists no node device for it.) Adding the link
+/// needs root, so this skips where `sudo -n` can't.
+#[test]
+fn the_host_says_when_a_device_appears() {
+    let mut hv = real_or_skip!();
+    let sudo = |args: &[&str]| {
+        std::process::Command::new("sudo")
+            .arg("-n")
+            .args(args)
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if !sudo(&["true"]) {
+        eprintln!("no passwordless sudo: skipped (adding a link needs root)");
+        return;
+    }
+    let (tx, rx) = mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    assert!(
+        hv.watch_devices(Box::new(move || {
+            let _ = tx.lock().map(|t| t.send(()));
+        })),
+        "libvirt sends node device events"
+    );
+    let link = "vorealdev0";
+    let _ = sudo(&["ip", "link", "del", link]);
+    while rx.try_recv().is_ok() {}
+    let added = sudo(&["ip", "link", "add", link, "type", "dummy"]);
+    let created = added && rx.recv_timeout(Duration::from_secs(20)).is_ok();
+    while rx.try_recv().is_ok() {}
+    let removed = sudo(&["ip", "link", "del", link]);
+    let deleted = removed && rx.recv_timeout(Duration::from_secs(20)).is_ok();
+    assert!(added, "the dummy link is added");
+    assert!(created, "no event for the new link");
+    assert!(removed, "the dummy link is removed");
+    assert!(deleted, "no event for the link going");
+}
+
 /// Starts `xml` and opens its console the way a tab does, and waits for
 /// the firmware's first picture.
 fn first_frame(c: &mut Cleanup<'_>, xml: &str) -> (Console, mpsc::Receiver<ConsoleEvent>) {

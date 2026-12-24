@@ -3288,6 +3288,17 @@ impl MainWindow {
                 }
                 self.resources[host] = Some(r);
             }
+            HostEvent::UsbDevices(usb) => {
+                if let Some(r) = self.resources[host].as_mut() {
+                    r.usb = usb.clone();
+                }
+                if let Some((h, d, _)) = &self.settings
+                    && *h == host
+                {
+                    d.update(cx, |d, cx| d.set_usb_devices(usb, cx));
+                }
+                cx.notify();
+            }
             HostEvent::Screenshot { name, image } => match image {
                 Some(t) => {
                     self.screens

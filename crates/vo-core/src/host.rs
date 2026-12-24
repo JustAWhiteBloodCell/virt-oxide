@@ -24,6 +24,11 @@ use crate::xml_history::{HostXmlHistory, XmlHistory};
 /// How often a host that sends events is still polled, just in case.
 const WATCHED_POLL: Duration = Duration::from_secs(15);
 
+/// How long after a device event the USB list is read again. Plugging in
+/// one device sends several events (the device, then each interface), so
+/// the list is read once they've all arrived.
+const DEVICES_SETTLE: Duration = Duration::from_millis(300);
+
 /// How long an unreachable host waits before its first try again. Each
 /// failed try doubles it, up to [`RETRY_MAX`].
 const RETRY_FIRST: Duration = Duration::from_secs(1);
@@ -396,6 +401,9 @@ pub enum HostEvent {
     },
     /// Networks and storage pools; empty lists if the host could not say.
     Resources(HostResources),
+    /// The host's USB devices, sent when one is plugged in or removed
+    /// after [`HostEvent::Resources`] listed them.
+    UsbDevices(Vec<vo_libvirt::UsbDevice>),
     /// A VM's snapshots, oldest first, and the one "You are here" hangs
     /// off.
     Snapshots {
@@ -525,6 +533,8 @@ enum Msg {
     /// The poll interval passed: re-list, or try an unreachable host
     /// again once its wait is over.
     Tick,
+    /// A device was plugged into the host or removed from it.
+    Devices,
     Stop,
 }
 
@@ -584,6 +594,13 @@ struct Worker<C, E> {
     /// Whether the host reports changes itself; polling then only backs
     /// it up.
     watching: bool,
+    /// Whether the host reports devices being plugged in and removed;
+    /// without that, each poll reads the USB list again.
+    watching_devices: bool,
+    /// The USB devices last sent, once resources have been.
+    usb: std::cell::RefCell<Option<Vec<vo_libvirt::UsbDevice>>>,
+    /// When to read the USB list after a device event.
+    usb_due: Option<Instant>,
     hv: Option<Box<dyn Hypervisor>>,
     last: Option<Vec<VmNode>>,
     /// Whether each domain has PCI passthrough, so listing only fetches XML
@@ -613,6 +630,9 @@ where
             emit,
             tx,
             watching: false,
+            watching_devices: false,
+            usb: Default::default(),
+            usb_due: None,
             hv: None,
             last: None,
             gpu: HashMap::new(),
@@ -636,9 +656,23 @@ where
                     p
                 }
             });
-            let msg = match poll {
+            let wait = match (poll, self.usb_due) {
+                (p, Some(at)) => {
+                    let left = at.saturating_duration_since(Instant::now());
+                    Some(p.map_or(left, |p| p.min(left)))
+                }
+                (p, None) => p,
+            };
+            let msg = match wait {
                 Some(p) => match rx.recv_timeout(p) {
                     Ok(m) => m,
+                    Err(RecvTimeoutError::Timeout)
+                        if self.usb_due.is_some_and(|at| Instant::now() >= at) =>
+                    {
+                        self.usb_due = None;
+                        self.usb_changed();
+                        continue;
+                    }
                     Err(RecvTimeoutError::Timeout) => Msg::Tick,
                     Err(RecvTimeoutError::Disconnected) => return,
                 },
@@ -649,7 +683,17 @@ where
             };
             match msg {
                 Msg::Cmd(cmd) => self.handle(cmd),
-                Msg::Tick if self.hv.is_some() => self.refresh(),
+                Msg::Tick if self.hv.is_some() => {
+                    self.refresh();
+                    if !self.watching_devices {
+                        self.usb_changed();
+                    }
+                }
+                Msg::Devices => {
+                    if self.hv.is_some() && self.usb_due.is_none() {
+                        self.usb_due = Some(Instant::now() + DEVICES_SETTLE);
+                    }
+                }
                 Msg::Tick => {
                     if self.retry_at.is_none_or(|at| Instant::now() >= at) {
                         self.connect();
@@ -667,6 +711,12 @@ where
                 self.watching = hv.watch(Box::new(move || {
                     let _ = tx.lock().map(|t| t.send(Msg::Cmd(HostCommand::Refresh)));
                 }));
+                let tx = std::sync::Mutex::new(self.tx.clone());
+                self.watching_devices = hv.watch_devices(Box::new(move || {
+                    let _ = tx.lock().map(|t| t.send(Msg::Devices));
+                }));
+                *self.usb.borrow_mut() = None;
+                self.usb_due = None;
                 self.history = self.history_store.as_ref().map(|h| h.host(hv.uri()));
                 self.hv = Some(hv);
                 *self.device_help.borrow_mut() = None;
@@ -687,6 +737,8 @@ where
         self.hv = None;
         // Its events went with the connection: poll to find it again.
         self.watching = false;
+        self.watching_devices = false;
+        self.usb_due = None;
         self.retry_at = Some(Instant::now() + self.retry_wait);
         self.retry_wait = (self.retry_wait * 2).min(RETRY_MAX);
         (self.emit)(HostEvent::Disconnected(e.to_string()));
@@ -1139,11 +1191,13 @@ where
         let help = self.device_help();
         let qemu_3d = self.qemu_3d(&help);
         let Some(hv) = self.hv.as_deref() else { return };
+        let usb = hv.host_usb_devices().unwrap_or_default();
+        *self.usb.borrow_mut() = Some(usb.clone());
         (self.emit)(HostEvent::Resources(HostResources {
             networks: hv.networks().unwrap_or_default(),
             pools: hv.storage_pools().unwrap_or_default(),
             pci: hv.host_pci_devices().unwrap_or_default(),
-            usb: hv.host_usb_devices().unwrap_or_default(),
+            usb,
             hypervisor_version: hv.hypervisor_version().ok(),
             nic_models: crate::nic::parse_device_help(&help),
             qemu_devices: crate::nic::parse_device_names(&help),
@@ -1152,6 +1206,22 @@ where
             memory_kib: hv.host_memory_kib().ok(),
             remote: !is_local(hv.uri()),
         }));
+    }
+
+    /// Reads the USB list again and sends it if it changed since the last
+    /// one sent.
+    fn usb_changed(&self) {
+        let Some(hv) = self.hv.as_deref() else { return };
+        if self.usb.borrow().is_none() {
+            return;
+        }
+        let Ok(list) = hv.host_usb_devices() else {
+            return;
+        };
+        if self.usb.borrow().as_ref() != Some(&list) {
+            *self.usb.borrow_mut() = Some(list.clone());
+            (self.emit)(HostEvent::UsbDevices(list));
+        }
     }
 
     /// Emits pools, volumes, and which VMs use each image.
