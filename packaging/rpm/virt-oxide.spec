@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        13
+Version:        14
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Thu Dec 24 2026 virt-oxide contributors - 14-1
+- VM Settings › Display and GPU picks the display protocol (VNC or SPICE, as the host offers) and the video card; a VM with no video card opens on its serial console.
+
 * Wed Dec 23 2026 virt-oxide contributors - 13-1
 - Double-clicking a running VM's screenshot on its Summary page opens its console.
 

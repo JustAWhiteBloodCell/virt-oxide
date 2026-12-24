@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v14
+
+- VM Settings › Display and GPU picks the display protocol (VNC or SPICE, as the host offers) and the video card; a VM with no video card opens on its serial console.
+
 ## v13
 
 - Double-clicking a running VM's screenshot on its Summary page opens its console.
