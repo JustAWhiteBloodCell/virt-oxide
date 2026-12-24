@@ -1,6 +1,7 @@
 //! GPUI views for virt-oxide. Logic lives in `vo-core`; views only lay out
 //! what the view models say. Every view has screenshot tests under `tests/`.
 
+pub mod about;
 pub mod assets;
 pub mod connect;
 pub mod connections;

@@ -105,13 +105,30 @@ fn edit_opens_the_palette_and_help_says_what_this_is(cx: &mut TestAppContext) {
     view.update(cx, |w, cx| w.close_palette(cx));
     click(cx, "menu-help");
     click(cx, "menu-item-about-virt-oxide");
-    let notice = view.read_with(cx, |w, _| w.notice().map(str::to_owned));
-    assert!(
-        notice.as_deref().is_some_and(
-            |n| n.starts_with(&format!("virt-oxide {} ", env!("CARGO_PKG_VERSION_MAJOR")))
-        ),
-        "{notice:?}"
+    assert!(view.read_with(cx, |w, _| w.about_dialog()).is_some());
+}
+
+#[gpui::test]
+fn about_links_open_the_project_and_the_fsf_donation_page(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx);
+    click(cx, "menu-help");
+    click(cx, "menu-item-about-virt-oxide");
+    click(cx, "about-project-link");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://github.com/JustAWhiteBloodCell/virt-oxide")
     );
+    click(cx, "about-donate-link");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://my.fsf.org/donate")
+    );
+    assert!(
+        view.read_with(cx, |w, _| w.about_dialog()).is_some(),
+        "following a link leaves About open"
+    );
+    click(cx, "about-close");
+    assert!(view.read_with(cx, |w, _| w.about_dialog()).is_none());
 }
 
 #[gpui::test]
@@ -134,6 +151,16 @@ fn main_window_vm_menu() {
         w
     });
     vo_snap::assert_snapshot!("main_window_vm_menu", image);
+}
+
+#[test]
+fn about_dialog() {
+    let mut s = vo_snap::SnapContext::new(vo_ui::assets::fonts(), vo_ui::theme::UI_FONT);
+    let image = s.render_view(gpui::size(gpui::px(480.), gpui::px(350.)), |_, cx| {
+        vo_ui::init_components(cx);
+        vo_ui::about::AboutDialog::with_version("13")
+    });
+    vo_snap::assert_snapshot!("about_dialog", image);
 }
 
 #[test]
