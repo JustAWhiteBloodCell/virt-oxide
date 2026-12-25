@@ -12,6 +12,7 @@ use gpui::{
 use gpui_component::scroll::ScrollableElement as _;
 use vo_core::hotkeys::{Group, Hotkey, Hotkeys, KEYS_PREF, RELEASE_PREF};
 use vo_core::prefs::Prefs;
+use vo_core::tray::{CloseAction, TrayIcon};
 
 use crate::theme::{Theme, ThemeChoice, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, caps_heading, checkbox, primary_button, radio};
@@ -28,6 +29,8 @@ pub struct PrefValues {
     /// A grabbed tablet console hides the host pointer over it.
     pub hide_pointer: bool,
     pub hotkeys: Hotkeys,
+    pub tray_icon: TrayIcon,
+    pub close_action: CloseAction,
 }
 
 impl Default for PrefValues {
@@ -39,6 +42,8 @@ impl Default for PrefValues {
             release_on_leave: false,
             hide_pointer: false,
             hotkeys: Hotkeys::default(),
+            tray_icon: TrayIcon::default(),
+            close_action: CloseAction::default(),
         }
     }
 }
@@ -111,6 +116,8 @@ pub struct Preferences {
     /// What the last change did that isn't plain to see ("Power on no
     /// longer has a shortcut").
     note: Option<String>,
+    /// The desktop shows tray icons; without, the tray choices can't apply.
+    tray: bool,
     focus: FocusHandle,
 }
 
@@ -130,8 +137,14 @@ impl Preferences {
             values,
             recording: None,
             note: None,
+            tray: true,
             focus: cx.focus_handle(),
         }
+    }
+
+    /// Says whether the desktop shows tray icons.
+    pub fn set_tray(&mut self, shown: bool) {
+        self.tray = shown;
     }
 
     pub fn values(&self) -> &PrefValues {
@@ -266,6 +279,45 @@ impl Preferences {
                 }))
         });
         let labels = self.values.toolbar_labels;
+        let tray = self.tray;
+        let icons = TrayIcon::all().into_iter().map(|c| {
+            let id = format!("prefs-tray-icon-{}", c.name().replace('_', "-"));
+            let sel = id.clone();
+            tray_row(&t, id, sel, tray)
+                .child(radio(&t, tray && self.values.tray_icon == c))
+                .child(match c {
+                    TrayIcon::Always => "Always show the tray icon",
+                    TrayIcon::WhileHidden => "Show it only while the window is closed",
+                })
+                .when(tray, |d| {
+                    d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.values.tray_icon = c;
+                        cx.notify();
+                    }))
+                })
+        });
+        // Without a tray, closing the window quits whatever is chosen.
+        let close = if tray {
+            self.values.close_action
+        } else {
+            CloseAction::Quit
+        };
+        let closes = CloseAction::all().into_iter().map(|c| {
+            let id = format!("prefs-close-{}", c.name());
+            let sel = id.clone();
+            tray_row(&t, id, sel, tray)
+                .child(radio(&t, close == c))
+                .child(match c {
+                    CloseAction::Hide => "Keep running in the tray",
+                    CloseAction::Quit => "Quit virt-oxide",
+                })
+                .when(tray, |d| {
+                    d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.values.close_action = c;
+                        cx.notify();
+                    }))
+                })
+        });
         div()
             .flex()
             .flex_col()
@@ -286,6 +338,12 @@ impl Preferences {
                             cx.notify();
                         })),
                 ),
+            )
+            .child(section(&t, "TRAY ICON").children(icons))
+            .child(
+                section(&t, "CLOSING THE WINDOW")
+                    .children(closes)
+                    .when(!tray, |d| d.child(hint(&t, "Your desktop doesn't show tray icons."))),
             )
     }
 
@@ -525,6 +583,17 @@ fn choice_row(_t: &Theme, id: String, selector: String) -> gpui::Stateful<gpui::
         .gap(px(10.))
         .h(px(28.))
         .cursor_pointer()
+}
+
+/// A choice row for the tray settings, greyed out and inert without a
+/// tray.
+fn tray_row(t: &Theme, id: String, selector: String, tray: bool) -> gpui::Stateful<gpui::Div> {
+    let row = choice_row(t, id, selector);
+    if tray {
+        row
+    } else {
+        row.opacity(0.5).cursor_default()
+    }
 }
 
 impl Render for Preferences {

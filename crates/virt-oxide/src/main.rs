@@ -26,6 +26,8 @@ use vo_ui::main_window::{ConnectFn, Connector, MainWindow};
 
 use vo_ui::APP_ID;
 
+use vo_core::instance::{InstanceError, Launch, Request};
+
 enum Mode {
     Demo,
     /// URIs from the command line; nothing is saved.
@@ -219,6 +221,30 @@ fn main() {
             .find(|w| w[0] == "--open")
             .map(|w| w[1].clone())
     };
+    // Launched again while running (say, closed to the tray): the running
+    // one shows its window, and this one goes. `--uri` and `--demo` open
+    // hosts of their own, so they still start their own window.
+    let instance = match (&mode, vo_core::instance::default_dir()) {
+        (Mode::Saved, Some(dir)) => {
+            let request = match &open_vm {
+                Some(vm) => Request::Open(vm.clone()),
+                None => Request::Show,
+            };
+            match vo_core::instance::claim(&dir, &request) {
+                Ok(Launch::Handed) => return,
+                Ok(Launch::Primary(p)) => Some(p),
+                Err(e @ InstanceError::NotAnswering) => {
+                    eprintln!("virt-oxide: {e}");
+                    std::process::exit(1);
+                }
+                Err(e) => {
+                    eprintln!("virt-oxide: can't check for a running virt-oxide: {e}");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // The app quits when asked (File > Quit, the tray, or closing the
     // main window without a tray), not when its last window closes: with a
     // tray it runs on with none, and bringing a pop-out back reopens the
@@ -260,14 +286,18 @@ fn main() {
             }),
             ..Default::default()
         };
-        let tray = tray::spawn();
-        let has_tray = tray.is_some();
+        // Put up once to learn whether the desktop shows tray icons; the
+        // window takes it down again if Preferences says only while hidden.
+        let (icon, tray_requests) = tray::Icon::new();
+        let has_tray = vo_ui::main_window::TrayControl::put_up(&icon);
+        let icon: Rc<dyn vo_ui::main_window::TrayControl> = Rc::new(icon);
         let view = cx.new(|cx| {
             let mut w = build(mode, cx);
             if let Some(p) = prefs {
                 w.set_prefs(p);
             }
             w.set_tray(has_tray, cx);
+            w.set_tray_control(icon.clone());
             w.start_screenshot_refresh(cx);
             w.start_usage_refresh(cx);
             w.load_system_os_db(cx);
@@ -299,7 +329,10 @@ fn main() {
                         // Reopened from the tray: where it was when hidden.
                         let bounds = view.read(cx).saved_window_bounds().unwrap_or(first);
                         cx.open_window(options(bounds), move |window, cx| {
-                            view.update(cx, |w, cx| w.remember_window_bounds(window, cx));
+                            view.update(cx, |w, cx| {
+                                w.remember_window_bounds(window, cx);
+                                w.window_opened();
+                            });
                             // "Use system setting" follows the desktop as it
                             // switches between light and dark.
                             window
@@ -307,11 +340,14 @@ fn main() {
                                 .detach();
                             let focus = view.read(cx).focus_handle();
                             window.focus(&focus, cx);
-                            // With a tray, closing the window keeps the app
-                            // running behind it; without one, it quits
-                            // (pop-out windows go with it).
+                            // Closing the window keeps the app running behind
+                            // the tray icon, or quits (pop-out windows go with
+                            // it), as Preferences says; without a tray, it quits.
+                            let closing = view.clone();
                             window.on_window_should_close(cx, move |_, cx| {
-                                if !has_tray {
+                                if closing.update(cx, |w, _| w.window_closing())
+                                    == vo_ui::main_window::OnClose::Quit
+                                {
                                     cx.quit();
                                 }
                                 true
@@ -330,10 +366,33 @@ fn main() {
         let show = open.clone();
         view.update(cx, |w, _| w.set_show_window(show));
         open(cx);
-        if let Some((handle, requests)) = tray {
+        if let Some(instance) = instance {
             let view = view.clone();
+            let open = open.clone();
             cx.spawn(async move |cx| {
-                let _handle = handle;
+                let _lock = &instance;
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(150))
+                        .await;
+                    while let Ok(req) = instance.requests.try_recv() {
+                        let view = view.clone();
+                        cx.update(|cx| {
+                            open(cx);
+                            if let Request::Open(vm) = req {
+                                view.update(cx, |w, cx| w.request_open(0, &vm, cx));
+                            }
+                        });
+                    }
+                }
+            })
+            .detach();
+        }
+        if has_tray {
+            let view = view.clone();
+            let requests = tray_requests;
+            cx.spawn(async move |cx| {
+                let _icon = icon;
                 loop {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(150))

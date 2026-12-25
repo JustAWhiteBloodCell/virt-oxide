@@ -186,6 +186,21 @@ enum AccessPending {
 /// Opens the main window again, or brings it to the front.
 pub type ShowWindow = Rc<dyn Fn(&mut gpui::App)>;
 
+/// Puts the tray icon up and takes it down (the binary's StatusNotifierItem).
+pub trait TrayControl {
+    /// Puts the icon up, if it isn't; false where the desktop shows none.
+    fn put_up(&self) -> bool;
+    fn take_down(&self);
+}
+
+/// What closing the main window does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnClose {
+    /// The app runs on behind the tray icon.
+    KeepRunning,
+    Quit,
+}
+
 pub struct MainWindow {
     theme: Theme,
     /// A VM to open once its host lists it (`virt-oxide --open NAME`).
@@ -300,6 +315,9 @@ pub struct MainWindow {
     collapsed: HashSet<String>,
     /// The tray icon is up, so the window can hide and come back.
     tray: bool,
+    tray_control: Option<Rc<dyn TrayControl>>,
+    tray_icon: vo_core::tray::TrayIcon,
+    close_action: vo_core::tray::CloseAction,
     /// Opens the main window again, or brings it to the front; set by
     /// the app, which owns that window.
     show_window: Option<ShowWindow>,
@@ -401,6 +419,9 @@ impl MainWindow {
             generation: hosts.iter().map(|_| 0).collect(),
             collapsed: HashSet::new(),
             tray: false,
+            tray_control: None,
+            tray_icon: Default::default(),
+            close_action: Default::default(),
             show_window: None,
             restore_tabs: Vec::new(),
             screens: HashMap::new(),
@@ -553,6 +574,18 @@ impl MainWindow {
             .set(prefs.get("release_on_leave").as_deref() == Some("true"));
         self.hide_host_pointer
             .set(prefs.get("hide_host_pointer").as_deref() == Some("true"));
+        if let Some(c) = prefs
+            .get(vo_core::tray::ICON_PREF)
+            .and_then(|v| vo_core::tray::TrayIcon::from_name(&v))
+        {
+            self.tray_icon = c;
+        }
+        if let Some(c) = prefs
+            .get(vo_core::tray::CLOSE_PREF)
+            .and_then(|v| vo_core::tray::CloseAction::from_name(&v))
+        {
+            self.close_action = c;
+        }
         if let Some(open) = prefs.get("library_open") {
             self.library_open = open != "false";
         }
@@ -1575,8 +1608,15 @@ impl MainWindow {
             release_on_leave: self.release_on_leave(),
             hide_pointer: self.hide_host_pointer(),
             hotkeys: crate::hotkeys::current(cx),
+            tray_icon: self.tray_icon,
+            close_action: self.close_action,
         };
-        let dialog = cx.new(|cx| Preferences::new(values, cx));
+        let tray = self.tray;
+        let dialog = cx.new(|cx| {
+            let mut p = Preferences::new(values, cx);
+            p.set_tray(tray);
+            p
+        });
         let focus = gpui::Focusable::focus_handle(dialog.read(cx), cx);
         window.focus(&focus, cx);
         let sub = cx.subscribe_in(
@@ -1621,6 +1661,20 @@ impl MainWindow {
                 crate::preferences::save_hotkeys(p, &v.hotkeys);
             }
             crate::hotkeys::set(v.hotkeys, cx);
+        }
+        if v.tray_icon != self.tray_icon {
+            self.tray_icon = v.tray_icon;
+            if let Some(p) = &self.prefs {
+                p.set(vo_core::tray::ICON_PREF, v.tray_icon.name());
+            }
+            // Preferences is open, so the window is.
+            self.window_opened();
+        }
+        if v.close_action != self.close_action {
+            self.close_action = v.close_action;
+            if let Some(p) = &self.prefs {
+                p.set(vo_core::tray::CLOSE_PREF, v.close_action.name());
+            }
         }
         cx.notify();
     }
@@ -1746,10 +1800,53 @@ impl MainWindow {
         self.tray
     }
 
+    /// Hands over the tray icon, which follows Preferences › Tray Icon.
+    pub fn set_tray_control(&mut self, control: Rc<dyn TrayControl>) {
+        self.tray_control = Some(control);
+    }
+
+    pub fn tray_icon(&self) -> vo_core::tray::TrayIcon {
+        self.tray_icon
+    }
+
+    pub fn close_action(&self) -> vo_core::tray::CloseAction {
+        self.close_action
+    }
+
+    /// Puts the icon up for the window going away; false if it can't be.
+    fn icon_for_hidden_window(&self) -> bool {
+        self.tray && self.tray_control.as_ref().is_none_or(|c| c.put_up())
+    }
+
+    /// The main window has opened (again): with "Show it only while the
+    /// window is closed", the tray icon goes.
+    pub fn window_opened(&mut self) {
+        if !self.tray {
+            return;
+        }
+        if let Some(c) = &self.tray_control {
+            if self.tray_icon.wanted(true) {
+                c.put_up();
+            } else {
+                c.take_down();
+            }
+        }
+    }
+
+    /// The main window's close button: hide behind the tray icon or quit,
+    /// as Preferences › Closing the Window says.
+    pub fn window_closing(&mut self) -> OnClose {
+        if self.close_action == vo_core::tray::CloseAction::Hide && self.icon_for_hidden_window() {
+            OnClose::KeepRunning
+        } else {
+            OnClose::Quit
+        }
+    }
+
     /// Closes the window, leaving the app (and its VMs' consoles)
     /// running behind the tray icon, which opens it again.
     pub fn hide_to_tray(&mut self, window: &mut Window) {
-        if self.tray {
+        if self.icon_for_hidden_window() {
             window.remove_window();
         }
     }

@@ -117,6 +117,12 @@ virt-oxide remembers the window size, the open tabs and each pop-out's size
 for the next start. **File > Minimize to Tray** hides the window to the
 system tray, where supported.
 
+**Edit > Preferences > Workspace** sets when the tray icon shows (always, or
+only while the window is closed) and what closing the window does (keep
+running in the tray, or quit virt-oxide). Starting virt-oxide again while it
+runs shows its window instead of opening a second one; `--uri` and `--demo`
+still open a window of their own.
+
 The toolbar shows icons; hover one for what it does, or turn on
 **View > Show Toolbar Labels** to see names beside them.
 

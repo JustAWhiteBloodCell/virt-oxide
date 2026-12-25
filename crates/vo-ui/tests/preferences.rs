@@ -390,3 +390,75 @@ fn preferences_input_light() {
         snap(PrefsPage::Input, Appearance::Light)
     );
 }
+
+#[gpui::test]
+fn the_tray_icon_and_closing_the_window_are_set_in_preferences(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    use vo_core::tray::{CloseAction, TrayIcon};
+    let mut f = window(cx, "tray");
+    f.view.update(f.cx, |w, cx| w.set_tray(true, cx));
+    assert_eq!(
+        f.view.read_with(f.cx, |w, _| w.tray_icon()),
+        TrayIcon::Always
+    );
+    assert_eq!(
+        f.view.read_with(f.cx, |w, _| w.close_action()),
+        CloseAction::Hide
+    );
+    open(&mut f);
+    click(f.cx, "prefs-tray-icon-while-hidden");
+    click(f.cx, "prefs-close-quit");
+    click(f.cx, "prefs-ok");
+    assert_eq!(
+        f.view.read_with(f.cx, |w, _| w.tray_icon()),
+        TrayIcon::WhileHidden
+    );
+    assert_eq!(
+        f.view.read_with(f.cx, |w, _| w.close_action()),
+        CloseAction::Quit
+    );
+    assert_eq!(f.prefs.get("tray_icon").as_deref(), Some("while_hidden"));
+    assert_eq!(f.prefs.get("close_window").as_deref(), Some("quit"));
+    // Kept for the next start.
+    let p = f.prefs.clone();
+    let again = f.cx.new(|cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_prefs(p);
+        w
+    });
+    assert_eq!(
+        again.read_with(f.cx, |w, _| (w.tray_icon(), w.close_action())),
+        (TrayIcon::WhileHidden, CloseAction::Quit)
+    );
+}
+
+#[gpui::test]
+fn without_a_tray_its_choices_are_greyed_out_and_closing_shows_quit(cx: &mut TestAppContext) {
+    use vo_core::tray::{CloseAction, TrayIcon};
+    // The fixture's window has no tray, as on a desktop without one.
+    let mut f = window(cx, "no-tray");
+    open(&mut f);
+    click(f.cx, "prefs-tray-icon-while-hidden");
+    click(f.cx, "prefs-close-quit");
+    click(f.cx, "prefs-ok");
+    assert_eq!(
+        f.view
+            .read_with(f.cx, |w, _| (w.tray_icon(), w.close_action())),
+        (TrayIcon::Always, CloseAction::Hide),
+        "the choices can't be changed"
+    );
+    assert_eq!(f.prefs.get("close_window"), None);
+}
+
+#[test]
+fn preferences_workspace_no_tray() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    s.update(vo_ui::init_components);
+    s.update(|cx| vo_ui::theme::set_appearance(Appearance::Dark, cx));
+    let image = s.render_view(size(px(820.), px(620.)), move |_, cx| {
+        let mut p = Preferences::new(PrefValues::default(), cx);
+        p.set_tray(false);
+        p
+    });
+    assert_snapshot!("preferences_workspace_no_tray", image);
+}

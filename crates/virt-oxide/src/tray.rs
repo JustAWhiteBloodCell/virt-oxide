@@ -1,7 +1,12 @@
 //! The tray icon (StatusNotifierItem, shown by KDE, GNOME with the
 //! AppIndicator extension, waybar and most panels). Clicking it shows the
 //! window; its menu also starts a new VM or quits.
+//!
+//! The icon comes and goes with Preferences › Tray Icon, so [`Icon`] puts
+//! it up and takes it down; every icon it puts up asks on the same
+//! channel.
 
+use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use ksni::blocking::{Handle, TrayMethods};
@@ -61,15 +66,52 @@ impl ksni::Tray for Tray {
     }
 }
 
-/// Puts the icon up. `None` where there's no session bus or no panel
-/// that shows tray icons; the window then can't hide.
-pub fn spawn() -> Option<(Handle<impl ksni::Tray>, Receiver<TrayRequest>)> {
-    let (send, recv) = channel();
-    match (Tray { send }).spawn() {
-        Ok(handle) => Some((handle, recv)),
-        Err(e) => {
-            eprintln!("virt-oxide: no tray icon: {e}");
-            None
+/// The tray icon, up or not.
+pub struct Icon {
+    send: Sender<TrayRequest>,
+    up: RefCell<Option<Handle<Tray>>>,
+}
+
+impl Icon {
+    pub fn new() -> (Self, Receiver<TrayRequest>) {
+        let (send, recv) = channel();
+        (
+            Self {
+                send,
+                up: RefCell::default(),
+            },
+            recv,
+        )
+    }
+}
+
+impl vo_ui::main_window::TrayControl for Icon {
+    /// False where there's no session bus or no panel that shows tray
+    /// icons; the window then can't hide.
+    fn put_up(&self) -> bool {
+        let mut up = self.up.borrow_mut();
+        if up.as_ref().is_some_and(|h| !h.is_closed()) {
+            return true;
+        }
+        match (Tray {
+            send: self.send.clone(),
+        })
+        .spawn()
+        {
+            Ok(handle) => {
+                *up = Some(handle);
+                true
+            }
+            Err(e) => {
+                eprintln!("virt-oxide: no tray icon: {e}");
+                false
+            }
+        }
+    }
+
+    fn take_down(&self) {
+        if let Some(h) = self.up.borrow_mut().take() {
+            drop(h.shutdown());
         }
     }
 }
