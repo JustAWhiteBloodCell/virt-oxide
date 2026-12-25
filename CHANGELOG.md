@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v16
+
+- USB devices plugged into the host or pulled out show up in VM > USB and Settings > USB while the app is open, the USB menu opens under its button, and launching virt-oxide again shows the window that's already running, with Preferences setting the tray icon and what closing the window does.
+
 ## v15
 
 - Bring Back to Tab in a pop-out reopens the main window when it was closed to the tray, and quitting no longer crashes on Wayland.
