@@ -309,10 +309,11 @@ fn the_host_says_how_much_memory_it_has_and_typed_memory_is_taken() {
 }
 
 /// libvirt tells us when a device appears on the host. CI has no USB
-/// device to plug in, so a dummy network link stands in: it reaches us
-/// through the same node device event a USB device does. (A network's
-/// bridge doesn't: libvirt lists no node device for it.) Adding the link
-/// needs root, so this skips where `sudo -n` can't.
+/// device to plug in, so a tap link stands in: it reaches us through the
+/// same node device event a USB device does. (A network's bridge doesn't:
+/// libvirt lists no node device for it.) Tap is what VMs' networking uses,
+/// so the kernel has it wherever VMs run. Adding the link needs root, so
+/// this skips where `sudo -n` can't.
 #[test]
 fn the_host_says_when_a_device_appears() {
     let mut hv = real_or_skip!();
@@ -336,17 +337,17 @@ fn the_host_says_when_a_device_appears() {
         })),
         "libvirt sends node device events"
     );
-    let link = "vorealdev0";
+    let link = "vorealtap0";
     let _ = sudo(&["ip", "link", "del", link]);
     while rx.try_recv().is_ok() {}
-    let added = sudo(&["ip", "link", "add", link, "type", "dummy"]);
+    let added = sudo(&["ip", "tuntap", "add", link, "mode", "tap"]);
     let created = added && rx.recv_timeout(Duration::from_secs(20)).is_ok();
     while rx.try_recv().is_ok() {}
     let removed = sudo(&["ip", "link", "del", link]);
     let deleted = removed && rx.recv_timeout(Duration::from_secs(20)).is_ok();
-    assert!(added, "the dummy link is added");
+    assert!(added, "the tap link is added");
     assert!(created, "no event for the new link");
-    assert!(removed, "the dummy link is removed");
+    assert!(removed, "the tap link is removed");
     assert!(deleted, "no event for the link going");
 }
 
