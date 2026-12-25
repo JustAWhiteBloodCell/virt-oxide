@@ -35,7 +35,8 @@ install() {
             zfsutils-linux libvirt-daemon-driver-storage-zfs $optional
     else
         dnf install -y -q --setopt=install_weak_deps=False \
-            libvirt-daemon-kvm libvirt-daemon-driver-storage-logical libvirt-client \
+            libvirt-daemon-kvm libvirt-daemon-driver-storage-logical \
+            libvirt-daemon-driver-nodedev libvirt-client \
             qemu-kvm edk2-ovmf swtpm swtpm-tools lvm2
     fi
 }
@@ -44,7 +45,7 @@ start_libvirt() {
     [ -e /dev/kvm ] && chmod 666 /dev/kvm || echo "no KVM: QEMU emulates"
     if systemctl list-unit-files virtqemud.socket >/dev/null 2>&1 &&
         systemctl list-unit-files virtqemud.socket | grep -q virtqemud; then
-        for d in virtqemud virtstoraged virtnetworkd virtlogd; do
+        for d in virtqemud virtstoraged virtnetworkd virtnodedevd virtlogd; do
             systemctl start "$d.socket" 2>/dev/null || true
         done
     fi
