@@ -6,6 +6,14 @@ use std::time::Duration;
 
 use vo_core::instance::{Launch, Request, claim};
 
+const TESTS: &[&str] = &[
+    "the_first_launch_becomes_the_running_instance",
+    "launching_again_asks_the_running_instance_to_show_its_window",
+    "launching_again_with_open_passes_the_vm_on",
+    "every_later_launch_is_handed_over",
+    "a_launch_after_the_app_quit_starts_a_new_one",
+];
+
 struct Dir(std::path::PathBuf);
 
 impl Dir {
@@ -20,8 +28,14 @@ impl Drop for Dir {
     }
 }
 
+/// A short path: a socket's must fit in 104 bytes on macOS, whose temp
+/// directory is long already.
 fn dir_for(test: &str) -> Dir {
-    let d = std::env::temp_dir().join(format!("vo-instance-{}-{test}", std::process::id()));
+    let n = TESTS
+        .iter()
+        .position(|t| *t == test)
+        .expect("listed in TESTS");
+    let d = std::env::temp_dir().join(format!("vo-in-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).expect("temp dir");
     Dir(d)
