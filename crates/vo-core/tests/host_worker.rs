@@ -259,11 +259,20 @@ fn connection_failure_is_reported_and_refresh_retries() {
 #[cfg(feature = "libvirt")]
 #[test]
 fn works_against_libvirt_test_driver() {
+    // It renames and deletes its VM, so it has a test driver of its own:
+    // test:///default is one host shared by every test in this process.
+    let node = std::env::temp_dir().join(format!("vo-test-node-{}.xml", std::process::id()));
+    std::fs::write(
+        &node,
+        "<node><domain type='test'><name>test</name><memory>8388608</memory>\
+         <vcpu>2</vcpu><os><type>hvm</type></os></domain></node>",
+    )
+    .unwrap();
+    let uri = format!("test://{}", node.display());
     let (tx, rx) = mpsc::channel();
     let w = HostWorker::spawn(
-        || {
-            vo_libvirt::LibvirtHypervisor::open("test:///default")
-                .map(|h| Box::new(h) as Box<dyn Hypervisor>)
+        move || {
+            vo_libvirt::LibvirtHypervisor::open(&uri).map(|h| Box::new(h) as Box<dyn Hypervisor>)
         },
         None,
         move |ev| {
@@ -324,6 +333,7 @@ fn works_against_libvirt_test_driver() {
         disks: vec![],
     });
     assert_eq!(next(&rx), HostEvent::Domains(vec![]));
+    let _ = std::fs::remove_file(&node);
 }
 
 #[test]
