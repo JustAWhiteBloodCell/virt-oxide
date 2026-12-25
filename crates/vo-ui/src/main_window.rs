@@ -282,7 +282,7 @@ pub struct MainWindow {
     /// Where a library VM was right-clicked: its VM menu shows there.
     context_menu: Option<gpui::Point<gpui::Pixels>>,
     /// Where the USB menu (the host's devices for the open VM) shows.
-    usb_menu: Option<gpui::Point<gpui::Pixels>>,
+    usb_menu: bool,
     /// The VM tab that was right-clicked, and where: its tab menu shows
     /// there.
     tab_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
@@ -396,7 +396,7 @@ impl MainWindow {
             context_menu: None,
             tab_menu: None,
             host_menu: None,
-            usb_menu: None,
+            usb_menu: false,
             browser: None,
             library_open: true,
             toolbar_labels: false,
@@ -752,7 +752,7 @@ impl MainWindow {
         self.open_menu = None;
         self.open_submenu = None;
         self.context_menu = None;
-        self.usb_menu = None;
+        self.usb_menu = false;
         self.host_menu = None;
         self.tab_menu = Some((i, at));
         cx.notify();
@@ -776,7 +776,7 @@ impl MainWindow {
         self.open_menu = None;
         self.open_submenu = None;
         self.context_menu = None;
-        self.usb_menu = None;
+        self.usb_menu = false;
         self.tab_menu = None;
         self.host_menu = Some((host, at));
         cx.notify();
@@ -4142,10 +4142,11 @@ impl MainWindow {
                 .border_color(t.border)
                 .rounded(px(6.))
                 .shadow_lg()
+                .debug_selector(|| "usb-menu".into())
                 .text_color(t.text)
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
-                    this.usb_menu = None;
+                    this.usb_menu = false;
                     cx.notify();
                 }))
                 .when(rows.is_empty(), |d| {
@@ -4174,7 +4175,7 @@ impl MainWindow {
                         .hover(|d| d.bg(t.selection))
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.usb_menu = None;
+                            this.usb_menu = false;
                             this.notice = None;
                             this.send(
                                 host,
@@ -4473,17 +4474,32 @@ impl MainWindow {
         let loaded = self
             .active
             .is_some_and(|i| matches!(self.tabs[i].config, TabConfig::Loaded(_)));
-        let usb = self
-            .tool_button("tool-usb", Icon::Usb, "USB devices", None, loaded, None, cx)
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                    if loaded {
-                        this.usb_menu = Some(ev.position);
-                        cx.notify();
-                    }
-                }),
-            );
+        // Its menu drops from the button's bottom-left corner, like the
+        // menu bar's.
+        let usb_menu = self
+            .usb_menu
+            .then(|| self.usb_dropdown(cx))
+            .flatten()
+            .map(|menu| {
+                div().absolute().top_full().left_0().child(gpui::deferred(
+                    gpui::anchored().snap_to_window().child(menu),
+                ))
+            });
+        let usb = div()
+            .relative()
+            .child(
+                self.tool_button("tool-usb", Icon::Usb, "USB devices", None, loaded, None, cx)
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                            if loaded {
+                                this.usb_menu = true;
+                                cx.notify();
+                            }
+                        }),
+                    ),
+            )
+            .children(usb_menu);
         // Console and Summary are the two views of a running VM's tab.
         let running = self.active.is_some()
             && matches!(state, Some(PowerState::Running | PowerState::Paused));
@@ -6113,14 +6129,6 @@ impl Render for MainWindow {
                     )
                 }
             })
-            .children(self.usb_menu.and_then(|at| {
-                Some(gpui::deferred(
-                    gpui::anchored()
-                        .position(at)
-                        .snap_to_window()
-                        .child(self.usb_dropdown(cx)?),
-                ))
-            }))
             .children(self.tab_menu.and_then(|(_, at)| {
                 Some(gpui::deferred(
                     gpui::anchored()

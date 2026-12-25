@@ -565,3 +565,29 @@ fn an_open_settings_usb_page_shows_a_device_plugged_in_meanwhile(cx: &mut TestAp
     let dialog = view.read_with(cx, |w, _| w.settings_dialog()).unwrap();
     assert!(dialog.read_with(cx, |d, _| d.pending_xml()).is_none());
 }
+
+#[gpui::test]
+fn the_usb_menu_opens_under_its_button_wherever_the_button_is_clicked(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx);
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Resources(fixtures::local_resources()), cx);
+        w.open_vm("win11-dev", fixtures::WIN11_XML, cx);
+    });
+    cx.run_until_parked();
+    let button = cx.debug_bounds("tool-usb").expect("drawn");
+    // Near the button's bottom-right corner, not its middle.
+    let at = button.bottom_right() - gpui::point(gpui::px(3.), gpui::px(3.));
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    let menu = cx.debug_bounds("usb-menu").expect("the USB menu opened");
+    assert_eq!(
+        menu.left(),
+        button.left(),
+        "menu {menu:?} button {button:?}"
+    );
+    assert_eq!(
+        menu.top(),
+        button.bottom(),
+        "menu {menu:?} button {button:?}"
+    );
+}
