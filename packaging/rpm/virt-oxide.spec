@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        21
+Version:        22
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Sat Dec 26 2026 virt-oxide contributors - 22-1
+- Pressing OK in VM Settings with a shared folder typed but not added goes to the Shared folders page and warns that it hasn't been added, instead of saving without it.
+
 * Sat Dec 26 2026 virt-oxide contributors - 21-1
 - Tab and Shift+Tab move between the controls of a dialog, round from the last to the first, and Enter or Space presses the one reached; a blue ring shows which has the keyboard. A console that has the keyboard still gets Tab.
 

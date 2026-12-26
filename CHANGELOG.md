@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v22
+
+- Pressing OK in VM Settings with a shared folder typed but not added goes to the Shared folders page and warns that it hasn't been added, instead of saving without it.
+
 ## v21
 
 - Tab and Shift+Tab move between the controls of a dialog, round from the last to the first, and Enter or Space presses the one reached; a blue ring shows which has the keyboard. A console that has the keyboard still gets Tab.
