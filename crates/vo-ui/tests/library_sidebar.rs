@@ -189,3 +189,42 @@ fn a_long_name_is_cut_short_and_its_state_stays_inside(cx: &mut TestAppContext) 
         "{tag:?} inside the sidebar"
     );
 }
+
+#[gpui::test]
+fn a_vm_named_like_one_on_another_host_opens_on_a_left_click(cx: &mut TestAppContext) {
+    use vo_core::library::{HostKind, HostNode, HostStatus, VmNode};
+    cx.update(vo_ui::bind_keys);
+    cx.update(vo_ui::init_components);
+    let vm = |name: &str| VmNode {
+        name: name.into(),
+        state: vo_model::PowerState::ShutOff,
+        gpu: false,
+        autostart: false,
+    };
+    let hosts = vec![
+        HostNode {
+            label: "first".into(),
+            kind: HostKind::System,
+            status: HostStatus::Connected,
+            vms: vec![vm("vm-psp"), vm("other")],
+        },
+        HostNode {
+            label: "second".into(),
+            kind: HostKind::Ssh,
+            status: HostStatus::Connected,
+            vms: vec![vm("vm-psp"), vm("next")],
+        },
+    ];
+    let (view, cx) = cx.add_window_view(move |_, cx| MainWindow::new(hosts, cx));
+    cx.run_until_parked();
+    // The second host's first VM sits right under its row.
+    let host = cx.debug_bounds("library-host-1").expect("second host");
+    let row = point(host.center().x, host.bottom() + px(17.));
+    cx.simulate_click(row, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |w, _| w.tab_titles().len()),
+        2,
+        "the click opened it"
+    );
+}

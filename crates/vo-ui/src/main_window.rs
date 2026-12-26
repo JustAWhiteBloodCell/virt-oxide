@@ -4871,7 +4871,10 @@ impl MainWindow {
                 };
                 list = list.child(
                     div()
-                        .id(SharedString::from(format!("library-vm-{}", vm.name)))
+                        // Keyed by host too: GPUI keeps click state by id,
+                        // so a name used on two hosts left the later row
+                        // unclickable.
+                        .id(SharedString::from(format!("library-vm-{hi}-{}", vm.name)))
                         .debug_selector(|| format!("library-vm-{}", vm.name))
                         .flex_none()
                         .h(px(30.))
