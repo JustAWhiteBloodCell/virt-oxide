@@ -5,6 +5,7 @@
 //! window runs the test on a worker thread and reports back with
 //! [`ConnectDialog::set_test_status`].
 
+use crate::widgets::TabStop as _;
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FontWeight, SharedString, Subscription, Window, div,
     prelude::*, px,
@@ -236,6 +237,7 @@ impl ConnectDialog {
                     .text_color(th.text_muted)
                     .child(hint.into()),
             )
+            .tab_ring()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_transport(t, cx)))
     }
 
@@ -263,6 +265,7 @@ impl ConnectDialog {
                 Driver::Qemu => "QEMU/KVM (Linux)",
                 Driver::Bhyve => "bhyve (FreeBSD)",
             })
+            .tab_ring()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_driver(driver, cx)))
     }
 
@@ -459,7 +462,7 @@ impl Render for ConnectDialog {
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "connect-test".into())
                             .when(!valid, |d| d.opacity(0.5))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.test(cx))),
+                            .tab_ring().on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.test(cx))),
                     )
                     .child(div().flex_1())
                     .child(
@@ -467,7 +470,7 @@ impl Render for ConnectDialog {
                             .id("connect-cancel")
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "connect-cancel".into())
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ConnectEvent::Close))),
+                            .tab_ring().on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ConnectEvent::Close))),
                     )
                     .child(
                         primary_button(&t, "Connect")
@@ -475,7 +478,7 @@ impl Render for ConnectDialog {
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "connect-ok".into())
                             .when(!valid, |d| d.opacity(0.5))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.connect(cx))),
+                            .tab_ring().on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.connect(cx))),
                     ),
             )
     }

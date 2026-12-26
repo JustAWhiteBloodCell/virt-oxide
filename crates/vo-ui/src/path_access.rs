@@ -2,6 +2,7 @@
 //! can't get into, as virt-manager asks about. Copy it into a storage
 //! pool, or let the emulator through those folders.
 
+use crate::widgets::TabStop as _;
 use std::path::PathBuf;
 
 use gpui::{
@@ -172,7 +173,7 @@ impl Render for PathAccessDialog {
                             .id("path-access-skip")
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "path-access-skip".into())
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                            .tab_ring().on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(PathAccessEvent::Skip)
                             })),
                     )
@@ -181,7 +182,7 @@ impl Render for PathAccessDialog {
                             .id("path-access-allow")
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "path-access-allow".into())
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                            .tab_ring().on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(PathAccessEvent::Allow)
                             })),
                     )
@@ -191,7 +192,7 @@ impl Render for PathAccessDialog {
                                 .id("path-access-copy")
                                 .active(|s| s.opacity(0.75))
                                 .debug_selector(|| "path-access-copy".into())
-                                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                .tab_ring().on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                     cx.emit(PathAccessEvent::Copy)
                                 })),
                         )

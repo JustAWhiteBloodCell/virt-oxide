@@ -2,6 +2,7 @@
 //! first, what restoring the selected one would change, and Restore. A
 //! restore is itself kept, so it can be undone the same way.
 
+use crate::widgets::TabStop as _;
 use gpui::{
     ClickEvent, Context, Div, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
     SharedString, Styled, Window, div, prelude::*, px,
@@ -247,6 +248,7 @@ impl XmlHistoryDialog {
                         })
                         .child(v.reason.clone()),
                 )
+                .tab_ring()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(&pick, cx)))
         });
         div()
@@ -457,6 +459,7 @@ impl Render for XmlHistoryDialog {
                                     .text_color(t.text_body)
                                     .child("Keep a history of configuration changes"),
                             )
+                            .tab_ring()
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_enabled(cx)),
                             ),
@@ -471,6 +474,7 @@ impl Render for XmlHistoryDialog {
                                     .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "xmlh-close".into())
                                     .cursor_pointer()
+                                    .tab_ring()
                                     .on_click(
                                         cx.listener(|this, _: &ClickEvent, _, cx| this.close(cx)),
                                     ),
@@ -488,6 +492,7 @@ impl Render for XmlHistoryDialog {
                                 .debug_selector(|| "xmlh-restore".into())
                                 .when(!can_restore, |d| d.opacity(0.4))
                                 .when(can_restore, |d| d.cursor_pointer())
+                                .tab_ring()
                                 .on_click(
                                     cx.listener(|this, _: &ClickEvent, _, cx| this.restore(cx)),
                                 ),

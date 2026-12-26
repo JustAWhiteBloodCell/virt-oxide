@@ -5,6 +5,7 @@
 //! The dialog never talks to libvirt. Its buttons are events; the main
 //! window acts on them and hands back fresh rows with [`ConnectionManager::set_rows`].
 
+use crate::widgets::TabStop as _;
 use gpui::{
     ClickEvent, Context, EventEmitter, FontWeight, SharedString, Window, div, prelude::*, px,
 };
@@ -159,6 +160,7 @@ impl Render for ConnectionManager {
                         .text_color(t.text_body)
                         .child(checkbox(&t, on))
                         .child("Connect at start")
+                        .tab_ring()
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                             cx.emit(ConnectionsEvent::SetAutoconnect(hi, !on))
                         })),
@@ -170,6 +172,7 @@ impl Render for ConnectionManager {
                             format!("conn-connect-{hi}"),
                             if lost { "Reconnect" } else { "Connect" },
                         )
+                        .tab_ring()
                         .on_click(cx.listener(
                             move |_, _: &ClickEvent, _, cx| cx.emit(ConnectionsEvent::Connect(hi)),
                         )),
@@ -177,17 +180,19 @@ impl Render for ConnectionManager {
                 })
                 .when(lost || connected, |d| {
                     d.child(
-                        small(format!("conn-disconnect-{hi}"), "Disconnect").on_click(cx.listener(
-                            move |_, _: &ClickEvent, _, cx| {
+                        small(format!("conn-disconnect-{hi}"), "Disconnect")
+                            .tab_ring()
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                 cx.emit(ConnectionsEvent::Disconnect(hi))
-                            },
-                        )),
+                            })),
                     )
                 })
                 .child(
-                    small(format!("conn-remove-{hi}"), "Remove").on_click(cx.listener(
-                        move |_, _: &ClickEvent, _, cx| cx.emit(ConnectionsEvent::Remove(hi)),
-                    )),
+                    small(format!("conn-remove-{hi}"), "Remove")
+                        .tab_ring()
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            cx.emit(ConnectionsEvent::Remove(hi))
+                        })),
                 )
         });
         div()
@@ -238,6 +243,7 @@ impl Render for ConnectionManager {
                             .id("conn-add")
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "conn-add".into())
+                            .tab_ring()
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(ConnectionsEvent::Add)
                             })),
@@ -247,6 +253,7 @@ impl Render for ConnectionManager {
                             .id("conn-close")
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "conn-close".into())
+                            .tab_ring()
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(ConnectionsEvent::Close)
                             })),

@@ -2,6 +2,7 @@
 //! storage pools and their volumes, so it works on remote hosts too, with
 //! "Browse Local…" for a file anywhere on this computer.
 
+use crate::widgets::TabStop as _;
 use gpui::{
     ClickEvent, Context, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
     SharedString, Styled, Window, div, prelude::*, px,
@@ -202,6 +203,7 @@ impl Render for VolumeBrowser {
                                     .rounded(px(6.))
                                     .when(sel, |d| d.bg(t.selection))
                                     .when(!sel, |d| d.hover(|d| d.bg(t.surface)))
+                                    .tab_ring()
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         this.pick_pool(&n, cx)
                                     }))
@@ -254,6 +256,7 @@ impl Render for VolumeBrowser {
                                             .rounded(px(6.))
                                             .when(sel, |d| d.bg(t.selection))
                                             .when(!sel, |d| d.hover(|d| d.bg(t.surface)))
+                                            .tab_ring()
                                             .on_click(cx.listener(
                                                 move |this, ev: &ClickEvent, _, cx| {
                                                     this.select(&path, cx);
@@ -292,6 +295,7 @@ impl Render for VolumeBrowser {
                                 .id("browse-local")
                                 .active(|s| s.opacity(0.75))
                                 .debug_selector(|| "browse-local".into())
+                                .tab_ring()
                                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                     cx.emit(VolumeBrowserEvent::BrowseLocal)
                                 })),
@@ -309,6 +313,7 @@ impl Render for VolumeBrowser {
                         .id("browse-refresh")
                         .active(|s| s.opacity(0.75))
                         .debug_selector(|| "browse-refresh".into())
+                        .tab_ring()
                         .on_click(cx.listener(
                             |this, _: &ClickEvent, _, cx| {
                                 this.refreshing = true;
@@ -323,6 +328,7 @@ impl Render for VolumeBrowser {
                             .id("browse-cancel")
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "browse-cancel".into())
+                            .tab_ring()
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(VolumeBrowserEvent::Cancel)
                             })),
@@ -332,6 +338,7 @@ impl Render for VolumeBrowser {
                             .when(!chosen, |d| d.opacity(0.5))
                             .id("browse-choose")
                             .debug_selector(|| "browse-choose".into())
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose(cx))),
                     ),
             )

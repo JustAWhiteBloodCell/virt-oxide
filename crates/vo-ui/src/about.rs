@@ -1,6 +1,7 @@
 //! Help > About virt-oxide: the version, the project's page, and where to
 //! donate instead.
 
+use crate::widgets::TabStop as _;
 use gpui::{
     ClickEvent, Context, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
     SharedString, Styled, Window, div, prelude::*, px,
@@ -54,6 +55,7 @@ fn link(t: &Theme, id: &'static str, url: &'static str) -> impl IntoElement {
         .text_color(t.link)
         .hover(|d| d.underline())
         .child(url)
+        .tab_ring()
         .on_click(move |_, _, cx| cx.open_url(url))
 }
 
@@ -124,6 +126,7 @@ impl Render for AboutDialog {
                         .id("about-close")
                         .active(|s| s.opacity(0.75))
                         .debug_selector(|| "about-close".into())
+                        .tab_ring()
                         .on_click(
                             cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(AboutEvent::Close)),
                         ),

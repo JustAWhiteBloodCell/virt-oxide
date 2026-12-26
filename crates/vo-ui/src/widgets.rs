@@ -9,6 +9,31 @@ use gpui_component::scroll::ScrollableElement as _;
 
 use crate::theme::{MONO_FONT, Theme, text_caps};
 
+/// A control Tab and Shift+Tab reach in a dialog. Enter or Space presses
+/// it, and it shows a ring while it has the keyboard (not after a click).
+///
+/// A click leaves the keyboard where it was: a control that goes away when
+/// clicked (Rename, Add) would otherwise take it along, and Esc with it.
+pub trait TabStop: InteractiveElement + Styled {
+    fn tab_ring(self) -> Self {
+        self.tab_index(0)
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
+            .focus_visible(|s| {
+                s.shadow(vec![gpui::BoxShadow {
+                    color: gpui::rgb(0x4f8cff).into(),
+                    offset: gpui::point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(2.),
+                    inset: true,
+                }])
+            })
+    }
+}
+
+impl<T: InteractiveElement + Styled> TabStop for T {}
+
 /// Status dot for a VM's power state.
 pub fn dot(color: Hsla) -> Div {
     div().size(px(8.)).flex_none().rounded_full().bg(color)
@@ -235,9 +260,11 @@ pub fn dropdown(
     };
     let toggle = std::rc::Rc::new(toggle);
     let shut = toggle.clone();
-    let root = div()
-        .relative()
-        .child(face(id.to_owned(), t.border_strong).on_click(move |e, w, cx| toggle(e, w, cx)));
+    let root = div().relative().child(
+        face(id.to_owned(), t.border_strong)
+            .tab_ring()
+            .on_click(move |e, w, cx| toggle(e, w, cx)),
+    );
     if !open {
         return root;
     }
@@ -257,7 +284,11 @@ pub fn dropdown(
         .shadow_lg()
         .occlude()
         .on_mouse_down_out(close)
-        .child(face(format!("{id}-open"), t.accent).on_click(move |e, w, cx| shut(e, w, cx)))
+        .child(
+            face(format!("{id}-open"), t.accent)
+                .tab_ring()
+                .on_click(move |e, w, cx| shut(e, w, cx)),
+        )
         .child(
             // The list's viewport, which its scrollbar runs down.
             div().debug_selector(move || sel.clone()).child(
@@ -297,6 +328,7 @@ pub fn dropdown(
                                     .text_color(detail)
                                     .child(d)
                             }))
+                            .tab_ring()
                             .on_click(move |_, w, cx| pick(&i, w, cx))
                     })),
             ),
@@ -334,6 +366,7 @@ pub fn venus_security_notice(t: &Theme, prefix: &'static str) -> Stateful<Div> {
                 .debug_selector(move || docs.to_string())
                 .flex_none()
                 .active(|s| s.opacity(0.75))
+                .tab_ring()
                 .on_click(|_, _, cx| cx.open_url(vo_core::gpu::SECCOMP_DOCS_URL)),
         )
 }

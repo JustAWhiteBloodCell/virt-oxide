@@ -3,6 +3,7 @@
 //! summary and Finish. Everything a step decides is a [`NewVm`]; Finish
 //! emits its definition and the disk images to create.
 
+use crate::widgets::TabStop as _;
 use std::sync::Arc;
 use vo_core::connection::Driver;
 
@@ -981,6 +982,7 @@ impl NewVmWizard {
             .child(radio(&t, checked))
             .child(label)
             .when(!enabled, |d| d.opacity(0.45))
+            .tab_ring()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if enabled {
                     this.set_source(source, cx)
@@ -1025,13 +1027,15 @@ impl NewVmWizard {
                             .gap(px(6.))
                             .children(options.into_iter().map(|(id, name)| {
                                 let on = !other && current.as_deref() == Some(id.as_str());
-                                self.chip(format!("os-{id}"), name, on)
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                self.chip(format!("os-{id}"), name, on).tab_ring().on_click(
+                                    cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         this.pick_chip(id.clone(), cx)
-                                    }))
+                                    }),
+                                )
                             }))
                             .child(
                                 self.chip("os-other".into(), "Other".into(), other)
+                                    .tab_ring()
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.pick_other(cx)
                                     })),
@@ -1087,6 +1091,7 @@ impl NewVmWizard {
                             kind.label().into(),
                             kind == self.os_kind,
                         )
+                        .tab_ring()
                         .on_click(cx.listener(
                             move |this, _: &ClickEvent, _, cx| this.pick_os_kind(kind, cx),
                         ))
@@ -1109,9 +1114,11 @@ impl NewVmWizard {
                     .text_size(text_xs())
                     .children(versions.into_iter().map(|(id, name)| {
                         let on = current.as_deref() == Some(id.as_str());
-                        row(format!("os-version-{id}"), name, on).on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| this.pick_os(Some(id.clone()), cx),
-                        ))
+                        row(format!("os-version-{id}"), name, on)
+                            .tab_ring()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.pick_os(Some(id.clone()), cx)
+                            }))
                     }))
                     .child(
                         row(
@@ -1120,6 +1127,7 @@ impl NewVmWizard {
                             current.is_none(),
                         )
                         .when(current.is_some(), |d| d.text_color(t.text_muted))
+                        .tab_ring()
                         .on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.pick_os(None, cx)),
                         ),
@@ -1281,6 +1289,7 @@ impl NewVmWizard {
             .child(self.label("Create on"))
             .children(self.hosts.iter().enumerate().map(|(i, h)| {
                 self.chip(format!("wizard-host-{i}"), h.label.clone(), i == self.host)
+                    .tab_ring()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_host(i, cx)))
             }))
     }
@@ -1331,6 +1340,7 @@ impl NewVmWizard {
                                     .id("iso-browse")
                                     .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "iso-browse".into())
+                                    .tab_ring()
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                         let kind = match this.source {
                                             InstallSource::Iso => vo_core::storage::BrowseKind::Iso,
@@ -1478,7 +1488,7 @@ impl NewVmWizard {
                             let on = current_pool.as_deref() == Some(p.pool.as_str());
                             let name = p.pool.clone();
                             self.chip(format!("pool-{}", p.pool), p.pool, on)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                .tab_ring().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.pick_pool(name.clone(), cx)
                                 }))
                         })),
@@ -1538,6 +1548,7 @@ impl NewVmWizard {
                 .debug_selector(move || id.to_owned())
                 .w(px(32.))
                 .px(px(0.))
+                .tab_ring()
                 .on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.set_disk_gib(target, cx)),
                 )
@@ -1579,6 +1590,7 @@ impl NewVmWizard {
                     .child(self.label("Quick picks").text_size(text_xs()))
                     .children([20u64, 40, 64, 128, 256].map(|v| {
                         self.chip(format!("disk-preset-{v}"), format!("{v}"), v == gib)
+                            .tab_ring()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.set_disk_gib(v, cx)
                             }))
@@ -1609,6 +1621,7 @@ impl NewVmWizard {
                     .text_color(t.text_body)
                     .child(if self.advanced { "▾" } else { "▸" })
                     .child("Advanced")
+                    .tab_ring()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.advanced = !this.advanced;
                         cx.notify();
@@ -1651,7 +1664,7 @@ impl NewVmWizard {
                     .children(buses.map(|(slug, label, bus)| {
                         let on = self.vm.disk_bus == bus;
                         self.chip(format!("disk-bus-{slug}"), label.into(), on)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            .tab_ring().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.set_disk_bus(bus.clone(), cx)
                             }))
                     })),
@@ -1669,7 +1682,7 @@ impl NewVmWizard {
                     .children(formats.map(|(slug, label, f)| {
                         let on = self.vm.disk_format == f;
                         self.chip(format!("disk-format-{slug}"), label.into(), on)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            .tab_ring().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.set_disk_format(f, cx)
                             }))
                     })),
@@ -1702,11 +1715,13 @@ impl NewVmWizard {
         if vm.kvm_available {
             engines = engines.child(
                 self.chip("engine-kvm".into(), "KVM".into(), vm.is_kvm())
+                    .tab_ring()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_kvm(true, cx))),
             );
         }
         engines = engines.child(
             self.chip("engine-tcg".into(), "Emulated (TCG)".into(), !vm.is_kvm())
+                .tab_ring()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_kvm(false, cx))),
         );
         let arches = [("x86_64", "x86-64"), ("i686", "i686 (32-bit PC)")];
@@ -1714,6 +1729,7 @@ impl NewVmWizard {
         for (arch, label) in arches {
             arch_row = arch_row.child(
                 self.chip(format!("arch-{arch}"), label.into(), vm.arch == arch)
+                    .tab_ring()
                     .on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| this.set_arch(arch, cx)),
                     ),
@@ -1736,6 +1752,7 @@ impl NewVmWizard {
             let on = vm.cpu_model.as_deref() == model;
             cpu_row = cpu_row.child(
                 self.chip(format!("cpu-{}", model.unwrap_or("best")), label, on)
+                    .tab_ring()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.set_cpu_model(model.map(str::to_owned), cx)
                     })),
@@ -1851,6 +1868,7 @@ impl NewVmWizard {
                             .text_color(t.text_muted)
                             .child(hint),
                     )
+                    .tab_ring()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if kind(&this.vm.network) != slug {
                             this.set_network(source.clone(), cx)
@@ -1869,6 +1887,7 @@ impl NewVmWizard {
                         let on = o == n;
                         let pick = o.clone();
                         self.chip(format!("wizard-net-name-{o}"), o, on)
+                            .tab_ring()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.set_network(Some(NetSource::Network(pick.clone())), cx)
                             }))
@@ -2040,6 +2059,7 @@ impl NewVmWizard {
                         .text_color(t.text_body)
                         .child(if self.engine_advanced { "▾" } else { "▸" })
                         .child("Advanced")
+                        .tab_ring()
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.engine_advanced = !this.engine_advanced;
                             cx.notify();
@@ -2070,6 +2090,7 @@ impl NewVmWizard {
                     .h(px(28.))
                     .child(checkbox(&t, power_on))
                     .child("Power on this virtual machine after creation")
+                    .tab_ring()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.set_power_on(!power_on, cx)
                     })),
@@ -2086,6 +2107,7 @@ impl NewVmWizard {
                     .h(px(28.))
                     .child(checkbox(&t, customize))
                     .child("Edit configuration before starting")
+                    .tab_ring()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.set_customize(!customize, cx)
                     })),
@@ -2229,6 +2251,7 @@ impl Render for NewVmWizard {
                                     .id("wizard-help")
                                     .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "wizard-help".into())
+                                    .tab_ring()
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.help = !this.help;
                                         cx.notify();
@@ -2251,6 +2274,7 @@ impl Render for NewVmWizard {
                                         .id("wizard-back")
                                         .active(|s| s.opacity(0.75))
                                         .debug_selector(|| "wizard-back".into())
+                                        .tab_ring()
                                         .on_click(
                                             cx.listener(|this, _: &ClickEvent, _, cx| {
                                                 this.back(cx)
@@ -2263,6 +2287,7 @@ impl Render for NewVmWizard {
                                     .id("wizard-finish")
                                     .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "wizard-finish".into())
+                                    .tab_ring()
                                     .on_click(
                                         cx.listener(|this, _: &ClickEvent, _, cx| this.finish(cx)),
                                     )
@@ -2271,6 +2296,7 @@ impl Render for NewVmWizard {
                                     .id("wizard-next")
                                     .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "wizard-next".into())
+                                    .tab_ring()
                                     .on_click(
                                         cx.listener(|this, _: &ClickEvent, _, cx| this.next(cx)),
                                     )
@@ -2280,6 +2306,7 @@ impl Render for NewVmWizard {
                                     .id("wizard-cancel")
                                     .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "wizard-cancel".into())
+                                    .tab_ring()
                                     .on_click(
                                         cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx)),
                                     ),

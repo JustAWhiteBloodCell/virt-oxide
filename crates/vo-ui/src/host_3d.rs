@@ -6,6 +6,7 @@
 //! shows the commands that fix it, which run as root; Done reads the host
 //! again and says what's left.
 
+use crate::widgets::TabStop as _;
 use gpui::{
     ClickEvent, ClipboardItem, Context, EventEmitter, FontWeight, IntoElement, ParentElement,
     Render, SharedString, Styled, Window, div, prelude::*, px,
@@ -268,12 +269,14 @@ impl Host3dDialog {
                 .id("host3d-close")
                 .debug_selector(|| "host3d-close".into())
                 .active(|s| s.opacity(0.75))
+                .tab_ring()
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Host3dEvent::Close)))
                 .into_any_element(),
             button(&t, "Check Again")
                 .id("host3d-recheck")
                 .debug_selector(|| "host3d-recheck".into())
                 .active(|s| s.opacity(0.75))
+                .tab_ring()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.probe = None;
                     cx.emit(Host3dEvent::Recheck);
@@ -287,6 +290,7 @@ impl Host3dDialog {
                     .id("host3d-next")
                     .debug_selector(|| "host3d-next".into())
                     .active(|s| s.opacity(0.75))
+                    .tab_ring()
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| this.go(Host3dPage::Review, cx)),
                     )
@@ -333,6 +337,7 @@ impl Host3dDialog {
                 .id("host3d-back")
                 .debug_selector(|| "host3d-back".into())
                 .active(|s| s.opacity(0.75))
+                .tab_ring()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go(Host3dPage::Check, cx)))
                 .into_any_element(),
             self.copy_button(copy, cx).into_any_element(),
@@ -348,6 +353,7 @@ impl Host3dDialog {
             .debug_selector(|| "host3d-apply".into())
             .when(self.applying, |d| d.opacity(0.55))
             .active(|s| s.opacity(0.75))
+            .tab_ring()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if this.applying {
                     return;
@@ -412,6 +418,7 @@ impl Host3dDialog {
                 .id("host3d-back")
                 .debug_selector(|| "host3d-back".into())
                 .active(|s| s.opacity(0.75))
+                .tab_ring()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.applied = None;
                     this.go(Host3dPage::Check, cx)
@@ -426,6 +433,7 @@ impl Host3dDialog {
                     .id("host3d-recheck")
                     .debug_selector(|| "host3d-recheck".into())
                     .active(|s| s.opacity(0.75))
+                    .tab_ring()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.applied = None;
                         this.probe = None;
@@ -440,6 +448,7 @@ impl Host3dDialog {
                 .id("host3d-close")
                 .debug_selector(|| "host3d-close".into())
                 .active(|s| s.opacity(0.75))
+                .tab_ring()
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Host3dEvent::Close)))
                 .into_any_element(),
         );
@@ -459,6 +468,7 @@ impl Host3dDialog {
         .id("host3d-copy")
         .debug_selector(|| "host3d-copy".into())
         .active(|s| s.opacity(0.75))
+        .tab_ring()
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(script.clone()));
             this.copied = true;
@@ -565,6 +575,7 @@ impl Render for Host3dDialog {
                             .id("host3d-help")
                             .debug_selector(|| "host3d-help".into())
                             .active(|s| s.opacity(0.75))
+                            .tab_ring()
                             .on_click(|_, _, cx| cx.open_url(vo_core::host_3d::SETUP_DOCS_URL)),
                     )
                     .child(div().flex_1())

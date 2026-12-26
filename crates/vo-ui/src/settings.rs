@@ -2,6 +2,7 @@
 //! one page per item on the right, OK and Cancel at the bottom. Nothing
 //! reaches the host until OK; the dialog then emits the new definition.
 
+use crate::widgets::TabStop as _;
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FontWeight, SharedString, Subscription, Window, div,
     prelude::*, px,
@@ -1122,6 +1123,7 @@ impl SettingsDialog {
                     .text_color(t.text_muted)
                     .child(hint),
             )
+            .tab_ring()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(target, cx)))
     }
 
@@ -1275,7 +1277,9 @@ impl SettingsDialog {
                             .child(v),
                     )
                     .when_some(page, |d, p| {
-                        d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(p, cx)))
+                        d.tab_ring().on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.show(p, cx)),
+                        )
                     })
             }))
             .child(div().flex_1())
@@ -1291,6 +1295,7 @@ impl SettingsDialog {
                             .id("add-disk")
                             .debug_selector(|| "add-disk".into())
                             .when(!can, |d| d.opacity(0.5))
+                            .tab_ring()
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.add_hard_disk(cx)),
                             )
@@ -1300,6 +1305,7 @@ impl SettingsDialog {
                             .px(px(10.))
                             .id("add-cdrom")
                             .debug_selector(|| "add-cdrom".into())
+                            .tab_ring()
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.add_cdrom(cx)),
                             ),
@@ -1309,6 +1315,7 @@ impl SettingsDialog {
                             .px(px(10.))
                             .id("add-network")
                             .debug_selector(|| "add-network".into())
+                            .tab_ring()
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.add_network(cx)),
                             ),
@@ -1389,9 +1396,9 @@ impl SettingsDialog {
                             .text_size(text_xs())
                             .child(name)
                             .when(enabled, |d| {
-                                d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    on_pick(this, v.clone(), cx)
-                                }))
+                                d.tab_ring().on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| on_pick(this, v.clone(), cx),
+                                ))
                             })
                     })),
             )
@@ -1512,6 +1519,7 @@ impl SettingsDialog {
                 .id("device-remove")
                 .active(|s| s.opacity(0.75))
                 .debug_selector(|| "device-remove".into())
+                .tab_ring()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.remove_device(cx))),
         )
     }
@@ -1583,6 +1591,7 @@ impl SettingsDialog {
                             .id("disk-browse")
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "disk-browse".into())
+                            .tab_ring()
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(SettingsEvent::BrowseDisk)
                             })),
@@ -1749,6 +1758,7 @@ impl SettingsDialog {
                                 .id("cd-browse")
                                 .active(|s| s.opacity(0.75))
                                 .debug_selector(|| "cd-browse".into())
+                                .tab_ring()
                                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                     cx.emit(SettingsEvent::BrowseIso)
                                 })),
@@ -1758,6 +1768,7 @@ impl SettingsDialog {
                                 .id("cd-eject")
                                 .active(|s| s.opacity(0.75))
                                 .debug_selector(|| "cd-eject".into())
+                                .tab_ring()
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.set_media(None, cx);
                                     if let Some(f) =
@@ -1928,6 +1939,7 @@ impl SettingsDialog {
                             .text_color(t.text_muted)
                             .child(hint),
                     )
+                    .tab_ring()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if kind(&nic2.source) != slug {
                             this.set_interface(
@@ -2060,6 +2072,7 @@ impl SettingsDialog {
                         .h(px(30.))
                         .child(checkbox(&t, connected))
                         .child("Connected")
+                        .tab_ring()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.set_interface(
                                 Interface {
@@ -2132,6 +2145,7 @@ impl SettingsDialog {
                 .debug_selector(move || sel.clone())
                 .w(px(32.))
                 .px(px(0.))
+                .tab_ring()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_set(this, target, cx)))
         };
         let (minus, plus) = step;
@@ -2179,6 +2193,7 @@ impl SettingsDialog {
                             .when(!on, |d| d.text_color(t.text_body).hover(|d| d.bg(t.border)))
                             .text_size(text_xs())
                             .child(name)
+                            .tab_ring()
                             .on_click(
                                 cx.listener(move |this, _: &ClickEvent, _, cx| on_set(this, v, cx)),
                             )
@@ -2458,6 +2473,7 @@ impl SettingsDialog {
                         )
                     }),
             )
+            .tab_ring()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_shared_memory(cx)))
     }
 
@@ -2510,6 +2526,7 @@ impl SettingsDialog {
             .text_color(t.text_body)
             .child(if self.cpu_advanced { "▾" } else { "▸" })
             .child("Advanced")
+            .tab_ring()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.show_cpu_advanced(!this.cpu_advanced, cx)
             }))
@@ -2542,6 +2559,7 @@ impl SettingsDialog {
                     .debug_selector(move || sel.clone())
                     .w(px(32.))
                     .px(px(0.))
+                    .tab_ring()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         let mut topo = this.topology();
                         set(&mut topo, target.max(1));
@@ -2836,7 +2854,7 @@ impl SettingsDialog {
                     )),
             )
             .when(can, |d| {
-                d.on_click(
+                d.tab_ring().on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.set_spice_gl(!on, cx)),
                 )
             })
@@ -2928,6 +2946,7 @@ impl SettingsDialog {
                                     .child(detail),
                             ),
                     )
+                    .tab_ring()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         let on = this.edited.has_extra(e);
                         this.edited.set_extra(e, !on);
@@ -2980,11 +2999,12 @@ impl SettingsDialog {
                     ),
             )
             .when(can, |d| {
-                d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    let on = this.edited.clipboard_shared();
-                    this.edited.set_clipboard_shared(!on);
-                    cx.notify();
-                }))
+                d.tab_ring()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let on = this.edited.clipboard_shared();
+                        this.edited.set_clipboard_shared(!on);
+                        cx.notify();
+                    }))
             })
     }
 
@@ -3081,20 +3101,20 @@ impl SettingsDialog {
                             .cursor_pointer()
                             .child(checkbox(&t, b.enabled))
                             .child(b.label)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            .tab_ring().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.change_boot(&toggle, true, 0, cx)
                             })),
                     )
                     .when(b.enabled, |d| {
                         d.child(
-                            arrow(format!("boot-up-{id}"), "↑", i > 0).on_click(cx.listener(
+                            arrow(format!("boot-up-{id}"), "↑", i > 0).tab_ring().on_click(cx.listener(
                                 move |this, _: &ClickEvent, _, cx| {
                                     this.change_boot(&up, false, -1, cx)
                                 },
                             )),
                         )
                         .child(
-                            arrow(format!("boot-down-{id}"), "↓", i + 1 < on).on_click(
+                            arrow(format!("boot-down-{id}"), "↓", i + 1 < on).tab_ring().on_click(
                                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.change_boot(&down, false, 1, cx)
                                 }),
@@ -3124,7 +3144,7 @@ impl SettingsDialog {
                                     .child("Press Esc or F12 in the first 3 seconds to pick a device for one boot."),
                             ),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .tab_ring().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.edited.set_boot_menu(!menu);
                         cx.notify();
                     })),
@@ -3390,6 +3410,7 @@ impl SettingsDialog {
                                 .id("folder-rename-done")
                                 .active(|s| s.opacity(0.75))
                                 .debug_selector(|| "folder-rename-done".into())
+                                .tab_ring()
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.finish_renaming_folder(cx)
                                 })),
@@ -3440,6 +3461,7 @@ impl SettingsDialog {
                                 .id(SharedString::from(rename_id))
                                 .active(|s| s.opacity(0.75))
                                 .debug_selector(move || rename_sel.clone())
+                                .tab_ring()
                                 .on_click({
                                     let tag = tag.clone();
                                     cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -3453,6 +3475,7 @@ impl SettingsDialog {
                             .id(SharedString::from(id))
                             .active(|s| s.opacity(0.75))
                             .debug_selector(move || sel.clone())
+                            .tab_ring()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if this
                                     .renaming_folder
@@ -3483,6 +3506,7 @@ impl SettingsDialog {
                             .when(!can_add, |d| d.opacity(0.5))
                             .id("folder-add")
                             .debug_selector(|| "folder-add".into())
+                            .tab_ring()
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.add_new_folder(cx)),
                             ),
@@ -3676,7 +3700,7 @@ impl SettingsDialog {
                                     }),
                             ),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .tab_ring().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         match this.edited.serial_port() {
                             Some(_) => this.edited.set_serial_port(None),
                             None if can_add => this.edited.set_serial_port(Some(SerialPort::Isa)),
@@ -3777,6 +3801,7 @@ impl SettingsDialog {
                                     .text_color(t.text_muted)
                                     .child(if on { "passed through" } else { "" }),
                             )
+                            .tab_ring()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.toggle_usb(v, p, cx)
                             }))
@@ -3907,6 +3932,7 @@ impl SettingsDialog {
                         .text_color(t.text_muted)
                         .child(hint),
                 )
+                .tab_ring()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_accel(a, cx)))
         };
         let card = |selected: bool, dim: bool| {
@@ -3992,6 +4018,7 @@ impl SettingsDialog {
                                     .text_color(t.text_muted)
                                     .child(note),
                             )
+                            .tab_ring()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.set_render_node(&pick, cx)
                             })),
@@ -4068,6 +4095,7 @@ impl SettingsDialog {
                                 .text_color(t.text_muted)
                                 .child(if on { "passed through" } else { "" }),
                         )
+                        .tab_ring()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.toggle_passthrough(&address, cx)
                         }))
@@ -4148,6 +4176,7 @@ impl SettingsDialog {
                                             .id("settings-setup-3d")
                                             .debug_selector(|| "settings-setup-3d".into())
                                             .active(|s| s.opacity(0.75))
+                                            .tab_ring()
                                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                                 cx.emit(SettingsEvent::Setup3d)
                                             })),
@@ -4377,7 +4406,7 @@ impl Render for SettingsDialog {
                     .child("· Microsoft keys enrolled"),
             )
             .when(uefi, |d| {
-                d.on_click(
+                d.tab_ring().on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.select(sb_target, cx)),
                 )
             });
@@ -4479,6 +4508,7 @@ impl Render for SettingsDialog {
                                     .id("settings-help")
                                     .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "settings-help".into())
+                                    .tab_ring()
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.help = !this.help;
                                         cx.notify();
@@ -4489,6 +4519,7 @@ impl Render for SettingsDialog {
                                     .id("settings-xml")
                                     .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "settings-xml".into())
+                                    .tab_ring()
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                         this.show_xml(!this.xml_mode, window, cx);
                                     })),
@@ -4499,6 +4530,7 @@ impl Render for SettingsDialog {
                                     .id("settings-cancel")
                                     .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "settings-cancel".into())
+                                    .tab_ring()
                                     .on_click(
                                         cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx)),
                                     ),
@@ -4508,6 +4540,7 @@ impl Render for SettingsDialog {
                                     .id("settings-ok")
                                     .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "settings-ok".into())
+                                    .tab_ring()
                                     .on_click(
                                         cx.listener(|this, _: &ClickEvent, _, cx| this.ok(cx)),
                                     ),

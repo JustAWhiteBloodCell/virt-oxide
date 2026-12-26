@@ -100,6 +100,16 @@ pub fn bind(cx: &mut App) {
         crate::Dismiss,
         Some("MainWindow && !ConsoleGrabbed && !RecordingShortcut"),
     ));
+    // Tab and Shift+Tab move between a dialog's controls; likewise fixed,
+    // and the guest's while a console has the grab.
+    for (keys, next) in [("tab", true), ("shift-tab", false)] {
+        let ctx = Some("MainWindow && !ConsoleGrabbed && !RecordingShortcut");
+        ours.push(if next {
+            KeyBinding::new(keys, crate::FocusNextControl, ctx)
+        } else {
+            KeyBinding::new(keys, crate::FocusPrevControl, ctx)
+        });
+    }
     let keymap = cx.key_bindings();
     let others: Vec<KeyBinding> = keymap
         .borrow()

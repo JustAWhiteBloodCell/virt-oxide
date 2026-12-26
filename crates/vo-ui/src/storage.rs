@@ -5,6 +5,7 @@
 //! `vo_core::storage`), so a disk in use or under a snapshot is never
 //! changed; the host does the work and answers with the new listing.
 
+use crate::widgets::TabStop as _;
 use gpui::{
     ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, Window, div, prelude::*, px, relative,
@@ -440,6 +441,7 @@ impl StorageManager {
                             "Not running".into()
                         }),
                 )
+                .tab_ring()
                 .on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.select_pool(&name, cx)),
                 )
@@ -525,6 +527,7 @@ impl StorageManager {
                 .child(cell(cols[1].1).child(human_bytes(v.capacity)))
                 .child(cell(cols[2].1).child(human_bytes(v.allocation)))
                 .child(cell(cols[3].1).child(used_by))
+                .tab_ring()
                 .on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.select_volume(&name, cx)),
                 )
@@ -579,6 +582,7 @@ impl StorageManager {
                     .cursor_pointer()
                     .when(off, |d| d.text_color(t.off))
                     .when(on, |d| d.border_color(t.accent))
+                    .tab_ring()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.start(tool, window, cx)
                     }))
@@ -639,6 +643,7 @@ impl StorageManager {
                         .text_color(t.text_muted)
                         .child(hint),
                 )
+                .tab_ring()
                 .on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.set_format(format, cx)),
                 )
@@ -776,6 +781,7 @@ impl StorageManager {
                             .min_w(px(84.))
                             .when(!can_go, |d| d.opacity(0.5))
                             .cursor_pointer()
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go(cx))),
                     )
                     .child(
@@ -785,6 +791,7 @@ impl StorageManager {
                             .debug_selector(|| "sto-cancel".into())
                             .w(px(84.))
                             .cursor_pointer()
+                            .tab_ring()
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_tool(cx)),
                             ),
@@ -896,6 +903,7 @@ impl Render for StorageManager {
                             .debug_selector(|| "sto-close".into())
                             .w(px(84.))
                             .cursor_pointer()
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close(cx))),
                     ),
             )

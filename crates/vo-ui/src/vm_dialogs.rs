@@ -1,5 +1,6 @@
 //! Delete and Rename, for a powered-off VM; Type Text, for a running one.
 
+use crate::widgets::TabStop as _;
 use std::collections::HashMap;
 
 use gpui::{
@@ -225,6 +226,7 @@ impl Render for DeleteVmDialog {
                             .when(!locked, |d| {
                                 d.cursor_pointer()
                                     .hover(|d| d.bg(t.surface))
+                                    .tab_ring()
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         this.toggle(i, cx)
                                     }))
@@ -259,6 +261,7 @@ impl Render for DeleteVmDialog {
                             .id("delete-cancel")
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "delete-cancel".into())
+                            .tab_ring()
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(DeleteVmEvent::Cancel)
                             })),
@@ -270,6 +273,7 @@ impl Render for DeleteVmDialog {
                             .when(!loaded, |d| d.opacity(0.5))
                             .id("delete-confirm")
                             .debug_selector(|| "delete-confirm".into())
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 let Some(choices) = &this.choices else {
                                     return;
@@ -439,6 +443,7 @@ impl Render for RenameVmDialog {
                             .id("rename-cancel")
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "rename-cancel".into())
+                            .tab_ring()
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(RenameVmEvent::Cancel)
                             })),
@@ -448,6 +453,7 @@ impl Render for RenameVmDialog {
                             .when(!ok, |d| d.opacity(0.5))
                             .id("rename-confirm")
                             .debug_selector(|| "rename-confirm".into())
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm(cx))),
                     ),
             )
@@ -586,6 +592,7 @@ impl Render for TypeTextDialog {
                             .id("type-text-cancel")
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "type-text-cancel".into())
+                            .tab_ring()
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(TypeTextEvent::Cancel)
                             })),
@@ -595,6 +602,7 @@ impl Render for TypeTextDialog {
                             .when(n == 0, |d| d.opacity(0.5))
                             .id("type-text-confirm")
                             .debug_selector(|| "type-text-confirm".into())
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm(cx))),
                     ),
             )

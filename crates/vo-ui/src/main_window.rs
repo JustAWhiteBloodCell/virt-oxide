@@ -41,10 +41,10 @@ use crate::widgets::{button, caps_heading, dot, kv_row, mono};
 use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
 use crate::xml_history::{XmlHistoryDialog, XmlHistoryEvent};
 use crate::{
-    CloseTab, Dismiss, GrabConsole, NewVm, NextTab, NextVm, OpenPalette, OpenPreferences,
-    OpenSettings, OpenSnapshots, OpenVm, Pause, PopOutVm, PowerOff, PowerOn, PreviousTab,
-    PreviousVm, Quit, ResetVm, RestartGuest, SendCtrlAltDel, ShutDown, ToggleFullScreen,
-    ToggleLibrary, TypeText,
+    CloseTab, Dismiss, FocusNextControl, FocusPrevControl, GrabConsole, NewVm, NextTab, NextVm,
+    OpenPalette, OpenPreferences, OpenSettings, OpenSnapshots, OpenVm, Pause, PopOutVm, PowerOff,
+    PowerOn, PreviousTab, PreviousVm, Quit, ResetVm, RestartGuest, SendCtrlAltDel, ShutDown,
+    ToggleFullScreen, ToggleLibrary, TypeText,
 };
 use vo_core::hotkeys::Hotkey;
 use vo_core::palette::{Command, PaletteAction};
@@ -371,6 +371,12 @@ pub struct MainWindow {
     /// The notice's whole text is showing.
     notice_open: bool,
     focus: FocusHandle,
+    /// Holds the open dialog, and the file browser over it: Tab stays
+    /// among the controls of the one on top.
+    modal_focus: FocusHandle,
+    browser_focus: FocusHandle,
+    /// Puts the keyboard back when what had it goes ([`Self::keep_focus`]).
+    focus_lost: Option<Subscription>,
 }
 
 impl MainWindow {
@@ -455,6 +461,9 @@ impl MainWindow {
             notice: None,
             notice_open: false,
             focus: cx.focus_handle(),
+            modal_focus: cx.focus_handle(),
+            browser_focus: cx.focus_handle(),
+            focus_lost: None,
             open_when_listed: None,
         }
     }
@@ -769,6 +778,54 @@ impl MainWindow {
         } else {
             cx.propagate();
         }
+    }
+
+    /// Tab (or Shift+Tab with `forward` false): the next control in the
+    /// dialog on top, round to the first after the last. With no dialog
+    /// open the key goes on.
+    fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let layer = if self.browser.is_some() {
+            self.browser_focus.clone()
+        } else if self.modal().is_some() {
+            self.modal_focus.clone()
+        } else {
+            return cx.propagate();
+        };
+        let start = window.focused(cx);
+        // The window's tab order runs through the controls behind the
+        // dialog too: step past them.
+        for _ in 0..1000 {
+            if forward {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+            if layer.contains_focused(window, cx) && !layer.is_focused(window) {
+                return;
+            }
+            if window.focused(cx) == start {
+                return;
+            }
+        }
+    }
+
+    /// When the control that had the keyboard goes away (Enter on Rename
+    /// swaps it for a field, Cancel closes its dialog), the open dialog, or
+    /// else the window, takes it, so Tab, Esc and the shortcuts still work.
+    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let to = if self.browser.is_some() {
+            &self.browser_focus
+        } else if self.modal().is_some() {
+            &self.modal_focus
+        } else {
+            &self.focus
+        };
+        window.focus(to, cx);
+    }
+
+    /// Whether the keyboard is on one of the open dialog's controls.
+    pub fn dialog_has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.modal_focus.contains_focused(window, cx) && !self.modal_focus.is_focused(window)
     }
 
     /// Whether a menu (menu bar, right-click, USB) is dropped down.
@@ -6152,6 +6209,7 @@ impl MainWindow {
                 .occlude()
                 .child(
                     div()
+                        .track_focus(&self.modal_focus)
                         .w(px(w))
                         .h(px(h))
                         .shadow_lg()
@@ -6191,6 +6249,9 @@ impl Render for MainWindow {
             self.set_full_screen(false, window);
         }
         let full = self.full_screen;
+        if self.focus_lost.is_none() {
+            self.focus_lost = Some(cx.on_focus_lost(window, Self::keep_focus));
+        }
         let covered = self.menu_showing()
             || self.palette.is_some()
             || self.browser.is_some()
@@ -6270,6 +6331,12 @@ impl Render for MainWindow {
             )
             .on_action(cx.listener(|this, _: &PreviousVm, window, cx| {
                 this.step_powered_on(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
+                this.move_focus(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPrevControl, window, cx| {
+                this.move_focus(false, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .on_action(cx.listener(|this, _: &NewVm, _, cx| this.open_new_vm(cx)))
@@ -6394,7 +6461,14 @@ impl Render for MainWindow {
                     .justify_center()
                     .bg(gpui::hsla(0., 0., 0., 0.35))
                     .occlude()
-                    .child(div().w(px(760.)).h(px(480.)).shadow_lg().child(b.clone()))
+                    .child(
+                        div()
+                            .track_focus(&self.browser_focus)
+                            .w(px(760.))
+                            .h(px(480.))
+                            .shadow_lg()
+                            .child(b.clone()),
+                    )
             }))
             .children(self.palette.as_ref().map(|(p, _)| {
                 div()

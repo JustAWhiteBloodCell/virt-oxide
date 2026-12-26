@@ -3,6 +3,7 @@
 //! and Take Snapshot, Go To and Delete. Going to or deleting a snapshot asks
 //! first, in the panel, because neither can be undone.
 
+use crate::widgets::TabStop as _;
 use gpui::{
     ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, Hsla, IntoElement, ParentElement,
     Render, SharedString, Styled, Window, div, prelude::*, px,
@@ -456,7 +457,7 @@ impl SnapshotManager {
                     .child(label),
             )
             .when_some(select, |d, select| {
-                d.cursor_pointer().on_click(
+                d.cursor_pointer().tab_ring().on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.select(select.clone(), cx)),
                 )
             })
@@ -535,6 +536,7 @@ impl SnapshotManager {
         let t = self.theme;
         let busy = self.busy;
         let take = action(&t, "snap-take", "Take Snapshot…", !busy, true)
+            .tab_ring()
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.start_take(window, cx)));
         let Some(s) = self.selected_info().cloned() else {
             let here = if self.running {
@@ -612,14 +614,20 @@ impl SnapshotManager {
                     .gap(px(8.))
                     .pt(px(4.))
                     .child(
-                        action(&t, "snap-goto", "Go To", !busy, true).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.ask_revert(cx)),
-                        ),
+                        action(&t, "snap-goto", "Go To", !busy, true)
+                            .tab_ring()
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.ask_revert(cx)),
+                            ),
                     )
                     .child(take)
-                    .child(action(&t, "snap-delete", "Delete", !busy, false).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.ask_delete(false, cx)),
-                    ))
+                    .child(
+                        action(&t, "snap-delete", "Delete", !busy, false)
+                            .tab_ring()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.ask_delete(false, cx)
+                            })),
+                    )
                     .when(has_children, |d| {
                         d.child(
                             action(
@@ -629,6 +637,7 @@ impl SnapshotManager {
                                 !busy,
                                 false,
                             )
+                            .tab_ring()
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.ask_delete(true, cx)
@@ -695,6 +704,7 @@ impl SnapshotManager {
                             .debug_selector(|| "snap-take-confirm".into())
                             .flex_1()
                             .cursor_pointer()
+                            .tab_ring()
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.confirm_take(cx)),
                             ),
@@ -705,6 +715,7 @@ impl SnapshotManager {
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "snap-cancel".into())
                             .cursor_pointer()
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
                     ),
             )
@@ -745,6 +756,7 @@ impl SnapshotManager {
                             .debug_selector(|| "snap-confirm".into())
                             .flex_1()
                             .cursor_pointer()
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm(cx))),
                     )
                     .child(
@@ -753,6 +765,7 @@ impl SnapshotManager {
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "snap-cancel".into())
                             .cursor_pointer()
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
                     ),
             )
@@ -920,6 +933,7 @@ impl Render for SnapshotManager {
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "snap-close".into())
                             .cursor_pointer()
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close(cx))),
                     ),
             )

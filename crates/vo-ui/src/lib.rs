@@ -60,7 +60,11 @@ actions!(
         TypeText,
         PopOutVm,
         /// Esc: closes the menu or dialog on top, as its Cancel would.
-        Dismiss
+        Dismiss,
+        /// Tab: the next control in the dialog on top.
+        FocusNextControl,
+        /// Shift+Tab: the one before.
+        FocusPrevControl
     ]
 );
 

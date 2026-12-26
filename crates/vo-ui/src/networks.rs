@@ -5,6 +5,7 @@
 //! the host one plan per changed network (see `vo_core::networks`). When a
 //! running network has to restart for a change, the dialog says so first.
 
+use crate::widgets::TabStop as _;
 use std::net::Ipv4Addr;
 use vo_core::connection::Driver;
 
@@ -685,6 +686,7 @@ impl NetworkEditor {
                 } else {
                     mono(s.subnet)
                 }))
+                .tab_ring()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.select_index(Some(i), window, cx)
                 }))
@@ -753,6 +755,7 @@ impl NetworkEditor {
                     .truncate()
                     .child(hint),
             )
+            .tab_ring()
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.set_mode(choice, window, cx)
             }))
@@ -805,6 +808,7 @@ impl NetworkEditor {
                 .when(!on, |d| d.text_color(t.text_body).hover(|d| d.bg(t.border)))
                 .cursor_pointer()
                 .child(mono(name.to_owned()))
+                .tab_ring()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_nic(&owned, cx)))
         });
         let empty = if bridges && self.driver == Driver::Bhyve {
@@ -1015,6 +1019,7 @@ impl NetworkEditor {
                             .cursor_pointer()
                             .child(checkbox(&t, dhcp))
                             .child("Give VMs addresses with DHCP")
+                            .tab_ring()
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.set_dhcp(!dhcp, window, cx)
                             })),
@@ -1060,6 +1065,7 @@ impl NetworkEditor {
                             .cursor_pointer()
                             .child(checkbox(&t, running))
                             .child("Running")
+                            .tab_ring()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.set_running(!running, cx)
                             })),
@@ -1076,6 +1082,7 @@ impl NetworkEditor {
                             .cursor_pointer()
                             .child(checkbox(&t, autostart))
                             .child("Start with the host")
+                            .tab_ring()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.set_autostart(!autostart, cx)
                             })),
@@ -1128,6 +1135,7 @@ impl NetworkEditor {
                         .hover(|d| d.bg(t.border).text_color(t.text))
                         .cursor_pointer()
                         .child("Remove")
+                        .tab_ring()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.remove_reservation(ip, cx)
                         })),
@@ -1153,6 +1161,7 @@ impl NetworkEditor {
                             .active(|s| s.opacity(0.75))
                             .debug_selector(|| "net-reserve".into())
                             .cursor_pointer()
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 let [m, i, n] = this
                                     .reservation_inputs
@@ -1261,6 +1270,7 @@ impl Render for NetworkEditor {
                                     .active(|s| s.opacity(0.75))
                                     .debug_selector(|| "net-add".into())
                                     .cursor_pointer()
+                                    .tab_ring()
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                         this.add_network(window, cx)
                                     })),
@@ -1272,6 +1282,7 @@ impl Render for NetworkEditor {
                                     .debug_selector(|| "net-remove".into())
                                     .cursor_pointer()
                                     .when(self.selected.is_none(), |d| d.text_color(t.off))
+                                    .tab_ring()
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                         this.remove_selected(window, cx)
                                     })),
@@ -1338,6 +1349,7 @@ impl Render for NetworkEditor {
                             .w(px(84.))
                             .when(!can_ok, |d| d.opacity(0.5))
                             .cursor_pointer()
+                            .tab_ring()
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, window, cx| this.ok(window, cx)),
                             ),
@@ -1349,6 +1361,7 @@ impl Render for NetworkEditor {
                             .debug_selector(|| "net-cancel".into())
                             .w(px(84.))
                             .cursor_pointer()
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
                     )
                     .child(
@@ -1359,6 +1372,7 @@ impl Render for NetworkEditor {
                             .w(px(84.))
                             .when(!can_ok, |d| d.text_color(t.off))
                             .cursor_pointer()
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.apply(window, cx)
                             })),

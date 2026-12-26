@@ -5,6 +5,7 @@
 //! The dialog only edits [`PrefValues`]; the main window applies and saves
 //! what OK hands it.
 
+use crate::widgets::TabStop as _;
 use gpui::{
     ClickEvent, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
     SharedString, Window, div, prelude::*, px,
@@ -273,6 +274,7 @@ impl Preferences {
             choice_row(&t, id, sel)
                 .child(radio(&t, self.values.theme == c))
                 .child(c.label())
+                .tab_ring()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.values.theme = c;
                     cx.notify();
@@ -290,10 +292,11 @@ impl Preferences {
                     TrayIcon::WhileHidden => "Show it only while the window is closed",
                 })
                 .when(tray, |d| {
-                    d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.values.tray_icon = c;
-                        cx.notify();
-                    }))
+                    d.tab_ring()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.values.tray_icon = c;
+                            cx.notify();
+                        }))
                 })
         });
         // Without a tray, closing the window quits whatever is chosen.
@@ -312,10 +315,11 @@ impl Preferences {
                     CloseAction::Quit => "Quit virt-oxide",
                 })
                 .when(tray, |d| {
-                    d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.values.close_action = c;
-                        cx.notify();
-                    }))
+                    d.tab_ring()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.values.close_action = c;
+                            cx.notify();
+                        }))
                 })
         });
         div()
@@ -333,7 +337,7 @@ impl Preferences {
                     choice_row(&t, "prefs-toolbar-labels".into(), "prefs-toolbar-labels".into())
                         .child(checkbox(&t, labels))
                         .child("Show toolbar labels")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        .tab_ring().on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.values.toolbar_labels = !this.values.toolbar_labels;
                             cx.notify();
                         })),
@@ -376,7 +380,7 @@ impl Preferences {
                         choice_row(&t, "prefs-system-keys".into(), "prefs-system-keys".into())
                             .child(checkbox(&t, on))
                             .child("Send system keys to the virtual machine")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            .tab_ring().on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.values.system_keys = !this.values.system_keys;
                                 cx.notify();
                             })),
@@ -386,7 +390,7 @@ impl Preferences {
                         choice_row(&t, "prefs-release-on-leave".into(), "prefs-release-on-leave".into())
                             .child(checkbox(&t, leave))
                             .child("Release the keyboard when the pointer leaves the console")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            .tab_ring().on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.values.release_on_leave = !this.values.release_on_leave;
                                 cx.notify();
                             })),
@@ -399,7 +403,7 @@ impl Preferences {
                         choice_row(&t, "prefs-hide-pointer".into(), "prefs-hide-pointer".into())
                             .child(checkbox(&t, hide))
                             .child("Hide the host pointer over a virtual machine that has input")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            .tab_ring().on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.values.hide_pointer = !this.values.hide_pointer;
                                 cx.notify();
                             })),
@@ -416,6 +420,7 @@ impl Preferences {
             choice_row(&t, id.clone(), id)
                 .child(checkbox(&t, on))
                 .child(label)
+                .tab_ring()
                 .on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_release(m, cx)),
                 )
@@ -525,6 +530,7 @@ impl Preferences {
                     .id(SharedString::from(change_id))
                     .debug_selector(move || change_sel.clone())
                     .active(|s| s.opacity(0.75))
+                    .tab_ring()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         if this.recording == Some(h) {
                             this.recording = None;
@@ -543,6 +549,7 @@ impl Preferences {
                     .debug_selector(move || clear_sel.clone())
                     .active(|s| s.opacity(0.75))
                     .when(keys.is_none(), |d| d.opacity(0.5))
+                    .tab_ring()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.clear(h, cx))),
             )
     }
@@ -629,6 +636,7 @@ impl Render for Preferences {
                     .when(active, |d| d.bg(t.selection))
                     .when(!active, |d| d.hover(|d| d.bg(t.border)))
                     .child(p.label())
+                    .tab_ring()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(p, cx)))
             }));
         div()
@@ -693,6 +701,7 @@ impl Render for Preferences {
                                 .debug_selector(|| "prefs-restore-defaults".into())
                                 .active(|s| s.opacity(0.75))
                                 .flex_none()
+                                .tab_ring()
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.restore_defaults(cx)
                                 })),
@@ -713,6 +722,7 @@ impl Render for Preferences {
                             .debug_selector(|| "prefs-cancel".into())
                             .active(|s| s.opacity(0.75))
                             .flex_none()
+                            .tab_ring()
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                 cx.emit(PreferencesEvent::Cancel)
                             })),
@@ -723,6 +733,7 @@ impl Render for Preferences {
                             .debug_selector(|| "prefs-ok".into())
                             .active(|s| s.opacity(0.75))
                             .flex_none()
+                            .tab_ring()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 cx.emit(PreferencesEvent::Save(this.values.clone()))
                             })),

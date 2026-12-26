@@ -2317,3 +2317,19 @@ fn ctrl_alt_arrows_skip_a_vm_that_is_off(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |w, _| w.active_tab()), Some(0));
     assert!(view.read_with(cx, |w, _| w.full_screen()));
 }
+
+/// Tab moves between a dialog's controls (`tests/tab_keys.rs`), but while
+/// the console has the keyboard it is the guest's.
+#[gpui::test]
+fn tab_goes_to_a_grabbed_console(cx: &mut TestAppContext) {
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    cx.simulate_keystrokes("ctrl-g");
+    cx.simulate_keystrokes("tab shift-tab");
+    wait_for_input(&h, "win11-dev", |got| {
+        got.iter().filter(|i| **i == key(true, 0xff09)).count() == 2
+    });
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+}
