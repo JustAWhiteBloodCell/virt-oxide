@@ -41,9 +41,9 @@ use crate::widgets::{button, caps_heading, dot, kv_row, mono};
 use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
 use crate::xml_history::{XmlHistoryDialog, XmlHistoryEvent};
 use crate::{
-    CloseTab, GrabConsole, NewVm, OpenPalette, OpenPreferences, OpenSettings, OpenSnapshots,
-    OpenVm, Pause, PopOutVm, PowerOff, PowerOn, Quit, ResetVm, RestartGuest, SendCtrlAltDel,
-    ShutDown, ToggleFullScreen, ToggleLibrary, TypeText,
+    CloseTab, Dismiss, GrabConsole, NewVm, OpenPalette, OpenPreferences, OpenSettings,
+    OpenSnapshots, OpenVm, Pause, PopOutVm, PowerOff, PowerOn, Quit, ResetVm, RestartGuest,
+    SendCtrlAltDel, ShutDown, ToggleFullScreen, ToggleLibrary, TypeText,
 };
 use vo_core::hotkeys::Hotkey;
 use vo_core::palette::{Command, PaletteAction};
@@ -272,6 +272,9 @@ pub struct MainWindow {
     /// "Ungrab when cursor leaves window"); off unless asked for. Shared
     /// with every console.
     release_on_leave: Rc<Cell<bool>>,
+    /// This window while a menu or dialog is open in it; shared with every
+    /// console, so a key typed then isn't the guest's.
+    covered: Rc<Cell<Option<gpui::WindowId>>>,
     /// Preferences > Input: a grabbed tablet console hides the host
     /// pointer over it.
     hide_host_pointer: Rc<Cell<bool>>,
@@ -410,6 +413,7 @@ impl MainWindow {
             toolbar_labels: false,
             system_keys: Rc::new(Cell::new(true)),
             release_on_leave: Rc::new(Cell::new(false)),
+            covered: Rc::new(Cell::new(None)),
             hide_host_pointer: Rc::new(Cell::new(false)),
             library_width: LIBRARY_WIDTH,
             resizing_library: false,
@@ -706,6 +710,73 @@ impl MainWindow {
         };
         self.set_theme(next.into(), cx);
         cx.notify();
+    }
+
+    /// Esc: closes what is on top, the way its Cancel or Close button
+    /// would: the palette, a file browser, a menu, then the open dialog
+    /// (in the order [`Self::modal`] draws them). A dialog with an inner
+    /// list or form open closes that first. With nothing open the key
+    /// goes on.
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        use crate::connections::ConnectionsEvent;
+        use crate::preferences::PreferencesEvent;
+        if self.palette.is_some() {
+            return self.close_palette(cx);
+        }
+        if let Some((_, b, _)) = &self.browser {
+            return b.update(cx, |_, cx| cx.emit(VolumeBrowserEvent::Cancel));
+        }
+        if self.menu_showing() {
+            self.open_menu = None;
+            self.open_submenu = None;
+            self.tab_menu = None;
+            self.host_menu = None;
+            self.context_menu = None;
+            self.usb_menu = false;
+            return cx.notify();
+        }
+        if let Some((_, d, _)) = &self.host3d {
+            d.update(cx, |d, cx| d.escape(cx));
+        } else if let Some((_, _, _, d, _)) = &self.path_fix {
+            d.update(cx, |d, cx| d.escape(cx));
+        } else if let Some((d, _)) = &self.wizard {
+            d.update(cx, |d, cx| d.escape(cx));
+        } else if let Some((_, d, _)) = &self.settings {
+            d.update(cx, |d, cx| d.escape(cx));
+        } else if let Some((_, d, _)) = &self.networks {
+            d.update(cx, |d, cx| d.cancel(cx));
+        } else if let Some((_, d, _)) = &self.storage {
+            d.update(cx, |d, cx| d.escape(cx));
+        } else if let Some((_, d, _)) = &self.snapshots {
+            d.update(cx, |d, cx| d.escape(cx));
+        } else if let Some((_, d, _)) = &self.xml_history {
+            d.update(cx, |_, cx| cx.emit(XmlHistoryEvent::Close));
+        } else if let Some((_, d, _)) = &self.delete_vm {
+            d.update(cx, |_, cx| cx.emit(DeleteVmEvent::Cancel));
+        } else if let Some((_, d, _)) = &self.rename_vm {
+            d.update(cx, |_, cx| cx.emit(RenameVmEvent::Cancel));
+        } else if let Some((_, d, _)) = &self.type_text {
+            d.update(cx, |_, cx| cx.emit(TypeTextEvent::Cancel));
+        } else if let Some((d, _)) = &self.connect {
+            d.update(cx, |_, cx| cx.emit(ConnectEvent::Close));
+        } else if let Some((d, _)) = &self.connections {
+            d.update(cx, |_, cx| cx.emit(ConnectionsEvent::Close));
+        } else if let Some((d, _)) = &self.preferences {
+            d.update(cx, |_, cx| cx.emit(PreferencesEvent::Cancel));
+        } else if let Some((d, _)) = &self.about {
+            d.update(cx, |_, cx| cx.emit(AboutEvent::Close));
+        } else {
+            cx.propagate();
+        }
+    }
+
+    /// Whether a menu (menu bar, right-click, USB) is dropped down.
+    fn menu_showing(&self) -> bool {
+        self.open_menu.is_some()
+            || self.tab_menu.is_some()
+            || self.host_menu.is_some()
+            || self.context_menu.is_some()
+            || self.usb_menu
     }
 
     pub fn close_palette(&mut self, cx: &mut Context<Self>) {
@@ -3211,10 +3282,12 @@ impl MainWindow {
         let keys = self.system_keys.clone();
         let leave = self.release_on_leave.clone();
         let hide = self.hide_host_pointer.clone();
+        let covered = self.covered.clone();
         let view = cx.new(|cx| {
             ConsoleView::new(&key.1, stream, cx)
                 .with_system_keys(keys)
                 .with_release_on_leave(leave)
+                .with_covered(covered)
                 .with_hide_pointer(hide)
         });
         let shared = self.clipboard_shared(&key);
@@ -6071,6 +6144,12 @@ impl Render for MainWindow {
             self.set_full_screen(false, window);
         }
         let full = self.full_screen;
+        let covered = self.menu_showing()
+            || self.palette.is_some()
+            || self.browser.is_some()
+            || self.modal().is_some();
+        self.covered
+            .set(covered.then(|| window.window_handle().window_id()));
         let connecting = self.active.is_some_and(|i| {
             let tab = &self.tabs[i];
             !tab.summary && self.console_pending.contains(&(tab.host, tab.name.clone()))
@@ -6136,6 +6215,7 @@ impl Render for MainWindow {
             .key_context("MainWindow")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::close_active))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .on_action(cx.listener(|this, _: &NewVm, _, cx| this.open_new_vm(cx)))
             .on_action(cx.listener(|this, _: &OpenVm, window, cx| this.open_vm_file(window, cx)))

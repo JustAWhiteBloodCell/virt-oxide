@@ -85,6 +85,14 @@ impl PathAccessDialog {
             skip_label,
         }
     }
+
+    /// Esc: Cancel where there is one. "Create Anyway" goes on, so Esc
+    /// leaves the question open instead.
+    pub fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.skip_label == "Cancel" {
+            cx.emit(PathAccessEvent::Skip);
+        }
+    }
 }
 
 impl Render for PathAccessDialog {

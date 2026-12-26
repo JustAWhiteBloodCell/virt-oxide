@@ -2167,3 +2167,50 @@ fn the_option_doesnt_hide_the_pointer_for_a_console_without_a_tablet_cursor(
     assert!(console.read_with(cx, |c, _| c.grabbed()));
     assert_eq!(hidden.get(), 0, "no guest cursor to show instead");
 }
+
+/// Esc closes menus and dialogs (`tests/escape.rs`), but while the console
+/// has the keyboard it is the guest's.
+#[gpui::test]
+fn esc_goes_to_a_grabbed_console_not_to_a_menu(cx: &mut TestAppContext) {
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    cx.simulate_keystrokes("ctrl-g");
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+    view.update(cx, |w, cx| {
+        w.open_tab_menu(0, gpui::point(px(10.), px(10.)), cx)
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |w, _| w.tab_menu_open()), "menu open");
+    assert!(console.read_with(cx, |c, _| c.grabbed()), "still grabbed");
+    cx.simulate_keystrokes("escape");
+    wait_for_input(&h, "win11-dev", |got| got.contains(&key(true, 0xff1b)));
+    assert!(view.read_with(cx, |w, _| w.tab_menu_open()), "menu stays");
+    assert!(console.read_with(cx, |c, _| c.grabbed()));
+}
+
+/// With a menu open, Esc over a console that hasn't the keyboard closes
+/// the menu; it doesn't grab the console and type Esc into the guest.
+#[gpui::test]
+fn esc_over_an_ungrabbed_console_closes_an_open_menu(cx: &mut TestAppContext) {
+    let h = fixtures::local_system();
+    let (view, cx) = window(h.clone(), cx);
+    open_console(&view, cx);
+    let at = cx.debug_bounds("console").expect("console drawn").center();
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    view.update(cx, |w, cx| {
+        w.open_tab_menu(0, gpui::point(px(10.), px(10.)), cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |w, _| w.tab_menu_open()), "menu closed");
+    let console = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    assert!(!console.read_with(cx, |c, _| c.grabbed()));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!h.console_input("win11-dev").contains(&key(true, 0xff1b)));
+    // With the menu gone, typing over the console is the guest's again.
+    cx.simulate_keystrokes("escape");
+    wait_for_input(&h, "win11-dev", |got| got.contains(&key(true, 0xff1b)));
+}

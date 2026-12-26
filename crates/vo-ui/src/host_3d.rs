@@ -69,6 +69,14 @@ impl Host3dDialog {
         }
     }
 
+    /// Esc: Cancel or Close where the page has it. Review has neither (Back
+    /// and Set Up), so Esc leaves it be, above all while the fix runs.
+    pub fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.page != Host3dPage::Review {
+            cx.emit(Host3dEvent::Close);
+        }
+    }
+
     pub fn page(&self) -> Host3dPage {
         self.page
     }

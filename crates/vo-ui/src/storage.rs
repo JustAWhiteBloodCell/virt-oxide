@@ -217,6 +217,15 @@ impl StorageManager {
         cx.notify();
     }
 
+    /// Esc: closes the open tool, and otherwise the manager.
+    pub fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.tool.is_some() {
+            self.cancel_tool(cx);
+        } else {
+            cx.emit(StorageEvent::Close);
+        }
+    }
+
     /// As if typed into the name field.
     pub fn set_name_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.name_text = text.to_owned();

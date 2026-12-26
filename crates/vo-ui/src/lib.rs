@@ -54,7 +54,9 @@ actions!(
         RestartGuest,
         ResetVm,
         TypeText,
-        PopOutVm
+        PopOutVm,
+        /// Esc: closes the menu or dialog on top, as its Cancel would.
+        Dismiss
     ]
 );
 

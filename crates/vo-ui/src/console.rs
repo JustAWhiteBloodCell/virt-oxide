@@ -96,6 +96,9 @@ pub struct ConsoleView {
     /// window"). Off: the keyboard stays until the release keys, a click
     /// elsewhere, or another window coming to the front.
     release_on_leave: Rc<Cell<bool>>,
+    /// The window a menu or dialog covers, if any (the main window's):
+    /// keys typed there are the menu's or dialog's, not the guest's.
+    covered: Rc<Cell<Option<gpui::WindowId>>>,
     /// Whether a grabbed tablet console hides the host pointer over its
     /// picture (the main window's preference), so only the guest's shows.
     hide_pointer: Rc<Cell<bool>>,
@@ -160,6 +163,7 @@ impl ConsoleView {
             typing: None,
             system_keys: Rc::new(Cell::new(true)),
             release_on_leave: Rc::new(Cell::new(false)),
+            covered: Rc::new(Cell::new(None)),
             hide_pointer: Rc::new(Cell::new(false)),
             hidden: None,
             was_active: false,
@@ -221,6 +225,12 @@ impl ConsoleView {
 
     pub fn with_release_on_leave(mut self, on: Rc<Cell<bool>>) -> Self {
         self.release_on_leave = on;
+        self
+    }
+
+    /// Shares which window has a menu or dialog open over its consoles.
+    pub fn with_covered(mut self, covered: Rc<Cell<Option<gpui::WindowId>>>) -> Self {
+        self.covered = covered;
         self
     }
 
@@ -547,6 +557,10 @@ impl ConsoleView {
     fn typed(&mut self, ev: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         if self.grabbed || k.is_modifier_key() || !self.pointer_over(window) {
+            return;
+        }
+        if self.covered.get() == Some(window.window_handle().window_id()) {
+            // A menu is open: Esc closes it rather than typing into the guest.
             return;
         }
         if console_shortcut(k, cx) {

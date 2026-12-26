@@ -85,6 +85,14 @@ pub fn bind(cx: &mut App) {
             }
         }
     }
+    // Esc closes the menu or dialog on top, as its Cancel would. It isn't
+    // a shortcut to change, and it reaches the guest while a console has
+    // the grab.
+    ours.push(KeyBinding::new(
+        "escape",
+        crate::Dismiss,
+        Some("MainWindow && !ConsoleGrabbed && !RecordingShortcut"),
+    ));
     let keymap = cx.key_bindings();
     let others: Vec<KeyBinding> = keymap
         .borrow()

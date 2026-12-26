@@ -422,3 +422,42 @@ fn host_3d_needs_a_password() {
     });
     assert_snapshot!("host_3d_needs_a_password", image);
 }
+
+/// Esc is Cancel or Close (`tests/escape.rs`). Review has neither, so Esc
+/// leaves it be, above all while the fix runs as root.
+#[gpui::test]
+fn esc_leaves_the_review_page_and_a_running_fix_alone(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    cx.update(|window, cx| window.focus(&view.read(cx).focus_handle(), cx));
+    click(cx, "menu-edit");
+    click(cx, "menu-item-set-up-3d-acceleration");
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Host3d(Ok(fresh_fedora())), cx)
+    });
+    click(cx, "host3d-next");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let d = dialog(&view, cx);
+    assert_eq!(d.read_with(cx, |d, _| d.page()), Host3dPage::Review);
+    click(cx, "host3d-apply");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("host3d-applying").is_some(),
+        "still running"
+    );
+    view.update(cx, |w, cx| {
+        w.apply(0, HostEvent::Host3dApplied(Ok(set_up_fedora())), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(d.read_with(cx, |d, _| d.page()), Host3dPage::Done);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |w, _| w.host_3d_dialog()).is_none());
+    assert_eq!(
+        sent.0.borrow().len(),
+        2,
+        "the probe and the fix only: {:?}",
+        sent.0.borrow()
+    );
+}

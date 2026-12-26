@@ -853,6 +853,15 @@ impl NewVmWizard {
         cx.emit(WizardEvent::Cancel);
     }
 
+    /// Esc: closes the open adapter list, and otherwise is Cancel.
+    pub fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.nic_menu {
+            self.set_nic_menu(false, cx);
+        } else {
+            self.cancel(cx);
+        }
+    }
+
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,

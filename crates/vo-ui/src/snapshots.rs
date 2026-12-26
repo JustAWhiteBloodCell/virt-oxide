@@ -274,6 +274,16 @@ impl SnapshotManager {
         cx.emit(SnapshotEvent::Close);
     }
 
+    /// Esc: backs out of Take Snapshot or a confirmation, and otherwise
+    /// closes the manager.
+    pub fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.mode == Mode::Browse {
+            self.close(cx);
+        } else {
+            self.cancel(cx);
+        }
+    }
+
     fn selected_info(&self) -> Option<&SnapshotInfo> {
         let tree = self.tree.as_ref()?;
         tree.get(self.selected.as_deref()?)

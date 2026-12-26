@@ -1081,6 +1081,20 @@ impl SettingsDialog {
         cx.emit(SettingsEvent::Close);
     }
 
+    /// Esc: closes the open adapter list or stops renaming a folder, and
+    /// otherwise is Cancel, so nothing changed here is saved.
+    pub fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.nic_menu {
+            self.nic_menu = false;
+        } else if self.renaming_folder.is_some() {
+            self.renaming_folder = None;
+            self.folder_problem = None;
+        } else {
+            return self.cancel(cx);
+        }
+        cx.notify();
+    }
+
     fn option(
         &self,
         id: &'static str,

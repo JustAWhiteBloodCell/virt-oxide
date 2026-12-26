@@ -227,3 +227,45 @@ fn path_access_dialog() {
     });
     assert_snapshot!("path_access_dialog", image);
 }
+
+/// Esc is Cancel (`tests/escape.rs`), and this question has none when
+/// leaving it would create the VM anyway: Esc leaves it open.
+#[gpui::test]
+fn esc_doesnt_create_anyway(cx: &mut TestAppContext) {
+    let (view, cx, sent, _) = window(cx);
+    cx.update(|window, cx| window.focus(&view.read(cx).focus_handle(), cx));
+    create_from_home_iso(cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("path-access").is_some(), "still asking");
+    assert!(sent.0.borrow().is_empty(), "nothing created");
+}
+
+/// After a failed power on, leaving is Cancel, and so is Esc.
+#[gpui::test]
+fn esc_cancels_the_power_on_fix(cx: &mut TestAppContext) {
+    let (view, cx, sent, fake) = window(cx);
+    view.update(cx, |w, cx| {
+        w.open_vm("arch-gpu", fixtures::ARCH_GPU_XML, cx);
+        w.apply(
+            0,
+            HostEvent::Failed {
+                name: "arch-gpu".into(),
+                action: "power on",
+                error: format!(
+                    "internal error: process exited while connecting to monitor: qemu-system-x86_64: -blockdev {{}}: Could not open '{ISO}': Permission denied"
+                ),
+            },
+            cx,
+        );
+    });
+    cx.update(|window, cx| window.focus(&view.read(cx).focus_handle(), cx));
+    cx.run_until_parked();
+    sent.0.borrow_mut().clear();
+    assert!(cx.debug_bounds("path-access").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("path-access").is_none());
+    assert!(sent.0.borrow().is_empty(), "{:?}", sent.0.borrow());
+    assert!(fake.granted.borrow().is_empty());
+}

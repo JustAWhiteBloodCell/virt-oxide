@@ -389,3 +389,23 @@ fn a_remote_hosts_disk_is_picked_from_the_hosts_paths(cx: &mut TestAppContext) {
     let xml = d.read_with(cx, |d, _| d.pending_xml()).expect("a change");
     assert!(xml.contains("/var/lib/libvirt/images/win11.qcow2"), "{xml}");
 }
+
+#[gpui::test]
+fn esc_closes_the_browser_and_leaves_settings_open(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx);
+    cx.update(|window, cx| window.focus(&view.read(cx).focus_handle(), cx));
+    view.update(cx, |w, cx| {
+        w.open_vm("arch-gpu", fixtures::ARCH_GPU_XML, cx);
+        w.open_settings(cx);
+    });
+    click(cx, "hardware-disk-1");
+    click(cx, "cd-browse");
+    assert!(view.read_with(cx, |w, _| w.volume_browser()).is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |w, _| w.volume_browser()).is_none());
+    let d = view
+        .read_with(cx, |w, _| w.settings_dialog())
+        .expect("settings stays");
+    assert_eq!(d.read_with(cx, |d, _| d.pending_xml()), None);
+}
