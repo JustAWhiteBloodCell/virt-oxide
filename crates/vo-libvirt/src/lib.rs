@@ -938,6 +938,9 @@ pub struct FakeHypervisor {
     zfs_snapshots: BTreeMap<String, Vec<String>>,
     /// Why `zfs list` fails, by zvol path.
     zfs_unreadable: BTreeMap<String, String>,
+    /// How many more starts fail as QEMU does with a new block volume
+    /// before udev has linked it (see [`Self::with_unlinked_volumes`]).
+    unlinked_starts: usize,
 }
 
 impl std::fmt::Debug for FakeHypervisor {
@@ -961,6 +964,14 @@ impl FakeHypervisor {
     /// VMs fails as it does when libvirt's connection drops.
     pub fn with_line(mut self, up: Arc<std::sync::atomic::AtomicBool>) -> Self {
         self.line = Some(up);
+        self
+    }
+
+    /// The next `starts` power ons after a volume is made fail as they do
+    /// on an AppArmor host when libvirt starts the VM before udev has made
+    /// the new block volume's link: QEMU can't open the volume.
+    pub fn with_unlinked_volumes(mut self, starts: usize) -> Self {
+        self.unlinked_starts = starts;
         self
     }
 
@@ -1338,6 +1349,17 @@ impl Hypervisor for FakeHypervisor {
     fn start(&mut self, name: &str) -> Result<()> {
         if self.state(name)? == PowerState::Running {
             return Err(HypervisorError::AlreadyRunning(name.to_owned()));
+        }
+        if self.unlinked_starts > 0
+            && let Some((_, v)) = self.volumes.last()
+        {
+            self.unlinked_starts -= 1;
+            return Err(HypervisorError::Libvirt(format!(
+                "internal error: process exited while connecting to monitor: \
+                 qemu-system-x86_64: -blockdev {{\"driver\":\"host_device\",\"filename\":\"{0}\"}}: \
+                 Could not open '{0}': Permission denied",
+                v.path
+            )));
         }
         self.set_state(name, PowerState::Running)
     }
