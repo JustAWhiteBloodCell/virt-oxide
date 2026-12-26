@@ -133,6 +133,9 @@ struct Shared {
     /// Where the cursor was last drawn into an update, to wipe it there.
     drawn_cursor: Mutex<Option<(i64, i64, i64, i64)>>,
     dirty: AtomicBool,
+    /// Set once `Connected` has been emitted (only the display thread
+    /// emits it, and sets this after), so other threads that see it may
+    /// say the picture changed.
     connected: AtomicBool,
     inputs: Mutex<Option<Sender>>,
     agent: Mutex<Agent>,
@@ -705,8 +708,9 @@ fn run_display(
             Change::None => {}
             Change::Resized(width, height) => {
                 shared.agent.lock().expect("agent").resized(width, height);
-                if !shared.connected.swap(true, Ordering::SeqCst) {
+                if !shared.connected.load(Ordering::SeqCst) {
                     (shared.emit)(Event::Connected { width, height });
+                    shared.connected.store(true, Ordering::SeqCst);
                 }
                 shared.changed();
             }
@@ -740,7 +744,8 @@ fn run_cursor(stream: Socket, session: u32, shared: &Arc<Shared>) -> Result<(), 
             cursor.y = i32::from(p.y);
         }
         drop(cursor);
-        if changed && shared.draws_cursor() {
+        // Not before the screen: a picture comes after Connected.
+        if changed && shared.draws_cursor() && shared.connected.load(Ordering::SeqCst) {
             shared.changed();
         }
     }
