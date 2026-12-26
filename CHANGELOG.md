@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v17
+
+- Network changes saved in VM Settings now reach a running VM: Connected, and moving between NAT, virtual networks and bridges. The Network adapter page marks settings that change while the VM runs in orange and those that wait for the next power on in blue.
+
 ## v16
 
 - USB devices plugged into the host or pulled out show up in VM > USB and Settings > USB while the app is open, the USB menu opens under its button, and launching virt-oxide again shows the window that's already running, with Preferences setting the tray icon and what closing the window does.

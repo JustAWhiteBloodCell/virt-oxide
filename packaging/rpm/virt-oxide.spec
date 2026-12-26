@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        16
+Version:        17
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Sat Dec 26 2026 virt-oxide contributors - 17-1
+- Network changes saved in VM Settings now reach a running VM: Connected, and moving between NAT, virtual networks and bridges. The Network adapter page marks settings that change while the VM runs in orange and those that wait for the next power on in blue.
+
 * Fri Dec 25 2026 virt-oxide contributors - 16-1
 - USB devices plugged into the host or pulled out show up in VM > USB and Settings > USB while the app is open, the USB menu opens under its button, and launching virt-oxide again shows the window that's already running, with Preferences setting the tray icon and what closing the window does.
 
