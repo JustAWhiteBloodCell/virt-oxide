@@ -1277,3 +1277,60 @@ fn a_running_vms_network_change_from_settings_reaches_the_running_vm() {
     assert_eq!(save(d.to_xml()), None, "only the link went to the VM");
     assert!(live_nic().link_up);
 }
+
+/// Runs `zfs` here, as root through `sudo -n` when the user can't.
+fn zfs(args: &[&str]) -> bool {
+    let ok = |c: &mut std::process::Command| c.output().is_ok_and(|o| o.status.success());
+    ok(std::process::Command::new("zfs").args(args))
+        || ok(std::process::Command::new("sudo")
+            .arg("-n")
+            .arg("zfs")
+            .args(args))
+}
+
+/// libvirt can't delete a zvol that has ZFS snapshots: virt-oxide reads
+/// them itself first, and recognises libvirt's refusal when it comes.
+#[test]
+fn a_zvols_zfs_snapshots_are_seen_and_named_when_libvirt_refuses_it() {
+    let mut hv = real_or_skip!();
+    let Some(pool) = hv
+        .storage_pools()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.kind == "zfs" && p.active)
+    else {
+        eprintln!("no ZFS pool on this host: skipped");
+        return;
+    };
+    let path = hv
+        .create_volume(&pool.name, "vo-real-zfs-snap", 16 << 20, "raw")
+        .expect("libvirt makes a zvol");
+    let dataset = vo_libvirt::zvol_dataset(&path)
+        .expect("a zvol's path")
+        .to_owned();
+    let snap = format!("{dataset}@vo-real");
+    if !zfs(&["snapshot", &snap]) {
+        let _ = hv.delete_volume_at(&path);
+        eprintln!("can't take ZFS snapshots here: skipped");
+        return;
+    }
+    let seen = hv.zfs_snapshots(&path);
+    let refused = hv.delete_volume_at(&path);
+    zfs(&["destroy", &snap]);
+    let gone = hv.delete_volume_at(&path);
+    assert_eq!(seen.expect("zfs list runs"), ["vo-real"]);
+    let error = refused
+        .expect_err("libvirt refuses a zvol with snapshots")
+        .to_string();
+    assert_eq!(
+        vo_libvirt::zfs_children_in_error(&error),
+        ["vo-real"],
+        "{error}"
+    );
+    gone.expect("deleted once its snapshot is gone");
+    assert_eq!(
+        hv.zfs_snapshots("/var/lib/libvirt/images/none.qcow2")
+            .unwrap(),
+        Vec::<String>::new()
+    );
+}

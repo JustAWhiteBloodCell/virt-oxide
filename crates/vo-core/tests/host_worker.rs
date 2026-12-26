@@ -1264,6 +1264,104 @@ fn deleting_a_vm_removes_it_and_only_the_disks_asked_for() {
     assert_eq!(left, ["arch-data.qcow2"]);
 }
 
+const ARCH_ZVOL: &str = "/dev/zvol/tank0/vms/arch-gpu";
+
+/// arch-gpu with its hard disk on a ZFS volume.
+fn arch_on_zvol() -> FakeHypervisor {
+    FakeHypervisor::new("qemu:///system")
+        .with_domain(
+            &ARCH_BIOS.replace("/var/lib/libvirt/images/arch-gpu.qcow2", ARCH_ZVOL),
+            PowerState::ShutOff,
+        )
+        .with_pool("vms", "/dev/zvol/tank0/vms", 100 << 30)
+        .with_volume("vms", "arch-gpu", "raw", 20 << 30, 20 << 30)
+        .with_zfs_snapshots(ARCH_ZVOL, &["2025-12-30"])
+        .with_zfs_snapshots("/dev/zvol/tank0/vms/other", &[])
+}
+
+#[test]
+fn delete_looks_up_each_zvols_zfs_snapshots() {
+    let h =
+        arch_on_zvol().with_zfs_unreadable("/dev/zvol/tank0/vms/broken", "zfs: command not found");
+    let (w, rx) = spawn(h);
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::FetchDiskSnapshots {
+        name: "arch-gpu".into(),
+        paths: vec![
+            ARCH_ZVOL.into(),
+            "/dev/zvol/tank0/vms/other".into(),
+            "/dev/zvol/tank0/vms/broken".into(),
+        ],
+    });
+    assert_eq!(
+        until(&rx, |e| matches!(e, HostEvent::DiskSnapshots { .. })),
+        HostEvent::DiskSnapshots {
+            name: "arch-gpu".into(),
+            found: vec![
+                (ARCH_ZVOL.into(), Ok(vec!["2025-12-30".into()])),
+                ("/dev/zvol/tank0/vms/other".into(), Ok(vec![])),
+                (
+                    "/dev/zvol/tank0/vms/broken".into(),
+                    Err("libvirt: zfs: command not found".into())
+                ),
+            ],
+        }
+    );
+}
+
+#[test]
+fn deleting_a_zvol_with_zfs_snapshots_removes_nothing() {
+    let (w, rx) = spawn(arch_on_zvol());
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::Delete {
+        name: "arch-gpu".into(),
+        disks: vec![ARCH_ZVOL.into()],
+    });
+    let HostEvent::Failed { action, error, .. } =
+        until(&rx, |e| matches!(e, HostEvent::Failed { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(action, "delete");
+    assert!(error.contains("arch-gpu was not deleted"), "{error}");
+    assert!(
+        error.contains(&format!("{ARCH_ZVOL} has a ZFS snapshot: 2025-12-30")),
+        "{error}"
+    );
+    w.send(HostCommand::FetchXml("arch-gpu".into()));
+    let HostEvent::Xml { xml, .. } = until(&rx, |e| matches!(e, HostEvent::Xml { .. })) else {
+        unreachable!()
+    };
+    assert!(xml.contains(ARCH_ZVOL), "the VM is still there");
+}
+
+#[test]
+fn a_zvol_that_cant_be_deleted_for_snapshots_says_so_plainly() {
+    // The snapshots couldn't be looked up first, so libvirt's zfs destroy
+    // is what refuses.
+    let h = arch_on_zvol().with_zfs_unreadable(ARCH_ZVOL, "ssh: connection refused");
+    let (w, rx) = spawn(h);
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::Delete {
+        name: "arch-gpu".into(),
+        disks: vec![ARCH_ZVOL.into()],
+    });
+    let HostEvent::Failed { error, .. } = until(&rx, |e| matches!(e, HostEvent::Failed { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        error,
+        format!(
+            "libvirt: arch-gpu was removed, but these disks were not deleted: \
+             {ARCH_ZVOL} has a ZFS snapshot: 2025-12-30"
+        )
+    );
+}
+
 #[test]
 fn a_running_vm_is_not_deleted_or_renamed() {
     let (w, rx) = spawn(fake());

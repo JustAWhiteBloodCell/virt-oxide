@@ -607,6 +607,26 @@ fn esc(s: &str) -> String {
 pub type Notify = Box<dyn Fn() + Send + Sync>;
 
 /// A connection to one host.
+/// The ZFS dataset of a zvol's device path (`/dev/zvol/tank0/vm` is
+/// `tank0/vm`, on Linux and FreeBSD alike), or `None` for anything else.
+pub fn zvol_dataset(path: &str) -> Option<&str> {
+    path.strip_prefix("/dev/zvol/").filter(|d| !d.is_empty())
+}
+
+/// The snapshots named in a failed `zfs destroy`'s complaint that the
+/// volume has children (`tank0/vm@2025-12-30` is `2025-12-30`). Empty when
+/// the error is about something else.
+pub fn zfs_children_in_error(error: &str) -> Vec<String> {
+    if !error.contains("has children") {
+        return Vec::new();
+    }
+    error
+        .split(|c: char| c.is_whitespace() || c == ')' || c == '(')
+        .filter_map(|w| w.split_once('@').map(|(_, s)| s.to_owned()))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 pub trait Hypervisor: Send {
     fn uri(&self) -> &str;
     fn list_domains(&self) -> Result<Vec<DomainInfo>>;
@@ -695,6 +715,13 @@ pub trait Hypervisor: Send {
         Err(HypervisorError::Libvirt(
             "this connection can't delete disk images".into(),
         ))
+    }
+    /// The ZFS snapshots of the zvol at `path` (their names after the
+    /// `@`), oldest first; empty for anything that isn't a zvol. libvirt
+    /// can't delete a zvol that has them and can't list them, so they're
+    /// read with `zfs list` on the host.
+    fn zfs_snapshots(&self, _path: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
     }
     /// Unfreezes a paused guest.
     fn resume(&mut self, name: &str) -> Result<()>;
@@ -907,6 +934,10 @@ pub struct FakeHypervisor {
     downloads: Arc<Mutex<Vec<String>>>,
     /// The connection holds while this is true (see [`Self::with_line`]).
     line: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// ZFS snapshots by zvol path.
+    zfs_snapshots: BTreeMap<String, Vec<String>>,
+    /// Why `zfs list` fails, by zvol path.
+    zfs_unreadable: BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for FakeHypervisor {
@@ -937,6 +968,22 @@ impl FakeHypervisor {
     /// runs. Without one, a running fake VM shows a 4x3 black PPM.
     pub fn with_screenshot(mut self, name: &str, shot: Screenshot) -> Self {
         self.screens.insert(name.to_owned(), shot);
+        self
+    }
+
+    /// Builder for fixtures: the zvol at `path` has these ZFS snapshots,
+    /// so deleting it fails as libvirt's plain `zfs destroy` does.
+    pub fn with_zfs_snapshots(mut self, path: &str, names: &[&str]) -> Self {
+        let names = names.iter().map(|n| (*n).to_owned()).collect();
+        self.zfs_snapshots.insert(path.to_owned(), names);
+        self
+    }
+
+    /// Builder for fixtures: `zfs list` fails for the zvol at `path`
+    /// (whatever snapshots it has).
+    pub fn with_zfs_unreadable(mut self, path: &str, error: &str) -> Self {
+        self.zfs_unreadable
+            .insert(path.to_owned(), error.to_owned());
         self
     }
 
@@ -1521,6 +1568,18 @@ impl Hypervisor for FakeHypervisor {
     }
 
     fn delete_volume_at(&mut self, path: &str) -> Result<()> {
+        if let Some(snaps) = self.zfs_snapshots.get(path)
+            && !snaps.is_empty()
+        {
+            let dataset = zvol_dataset(path).unwrap_or(path);
+            let list: Vec<String> = snaps.iter().map(|s| format!("{dataset}@{s}")).collect();
+            return Err(HypervisorError::Libvirt(format!(
+                "internal error: Child process (zfs destroy {dataset}) unexpected exit status 1: \
+                 cannot destroy '{dataset}': volume has children\n\
+                 use '-r' to destroy the following datasets:\n{}\n",
+                list.join("\n")
+            )));
+        }
         let i = self
             .volumes
             .iter()
@@ -1528,6 +1587,13 @@ impl Hypervisor for FakeHypervisor {
             .ok_or_else(|| HypervisorError::Libvirt(format!("no storage volume at {path}")))?;
         self.volumes.remove(i);
         Ok(())
+    }
+
+    fn zfs_snapshots(&self, path: &str) -> Result<Vec<String>> {
+        if let Some(e) = self.zfs_unreadable.get(path) {
+            return Err(HypervisorError::Libvirt(e.clone()));
+        }
+        Ok(self.zfs_snapshots.get(path).cloned().unwrap_or_default())
     }
 
     fn resume(&mut self, name: &str) -> Result<()> {

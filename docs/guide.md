@@ -450,6 +450,11 @@ VMs. A clone copies each hard disk image in its storage pool, shares
 CD/DVD images, and gets its own UUID, MAC addresses and UEFI variables. If a
 copy fails, it is cleaned up.
 
+Delete asks which disk images go with the VM. A ZFS volume that has ZFS
+snapshots can't be deleted (libvirt won't destroy them with it), so it is
+shown unticked and kept, and the button reads Delete Anyway: the VM goes,
+that volume and its snapshots stay.
+
 ## Saving a VM to a folder
 
 VM > Save to Folder… copies the open powered-off VM to a folder you pick, such

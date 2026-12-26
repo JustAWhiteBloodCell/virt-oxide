@@ -478,6 +478,23 @@ impl Hypervisor for LibvirtHypervisor {
         v.delete(0).map_err(lv)
     }
 
+    fn zfs_snapshots(&self, path: &str) -> Result<Vec<String>> {
+        let Some(dataset) = crate::zvol_dataset(path) else {
+            return Ok(Vec::new());
+        };
+        // Read-only: names only, this zvol's own snapshots, oldest first.
+        let quoted = format!("'{}'", dataset.replace('\'', r"'\''"));
+        let out = crate::freebsd::run_on_host(
+            &self.uri,
+            &format!("zfs list -H -o name -t snapshot -s creation -d 1 {quoted}"),
+        )
+        .map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+        Ok(out
+            .lines()
+            .filter_map(|l| l.trim().split_once('@').map(|(_, s)| s.to_owned()))
+            .collect())
+    }
+
     fn pause(&mut self, name: &str) -> Result<()> {
         self.lookup(name)?.suspend().map(|_| ()).map_err(lv)
     }

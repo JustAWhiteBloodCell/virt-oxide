@@ -1199,6 +1199,16 @@ impl MainWindow {
                 _ => None,
             });
         let dialog = cx.new(|_| DeleteVmDialog::new(&key.1, xml.as_deref()));
+        let zvols = dialog.read(cx).zvol_paths();
+        if !zvols.is_empty() {
+            self.send(
+                key.0,
+                HostCommand::FetchDiskSnapshots {
+                    name: key.1.clone(),
+                    paths: zvols,
+                },
+            );
+        }
         let k = key.clone();
         let sub = cx.subscribe(&dialog, move |this, _, ev: &DeleteVmEvent, cx| {
             this.delete_vm = None;
@@ -3604,6 +3614,14 @@ impl MainWindow {
                     d.update(cx, |d, cx| d.set_history(versions, current, cx));
                 }
             }
+            HostEvent::DiskSnapshots { name, found } => {
+                if let Some(((h, n), d, _)) = &self.delete_vm
+                    && *h == host
+                    && *n == name
+                {
+                    d.update(cx, |d, cx| d.set_snapshots(found, cx));
+                }
+            }
             HostEvent::Snapshots {
                 name,
                 list,
@@ -3619,7 +3637,22 @@ impl MainWindow {
                     && *h == host
                     && *n == name
                 {
-                    d.update(cx, |d, cx| d.set_xml(&xml, cx));
+                    let zvols = d.update(cx, |d, cx| {
+                        if d.set_xml(&xml, cx) {
+                            d.zvol_paths()
+                        } else {
+                            Vec::new()
+                        }
+                    });
+                    if !zvols.is_empty() {
+                        self.send(
+                            host,
+                            HostCommand::FetchDiskSnapshots {
+                                name: name.clone(),
+                                paths: zvols,
+                            },
+                        );
+                    }
                 }
                 if let Some(dir) = self.unpacked.remove(&(host, name.clone())) {
                     let _ = std::fs::remove_dir_all(dir);

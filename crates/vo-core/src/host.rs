@@ -51,6 +51,12 @@ pub enum HostCommand {
     Reboot(String),
     /// Press the reset button.
     Reset(String),
+    /// Look up the ZFS snapshots of these disk images (zvols), for
+    /// Delete. Answered with [`HostEvent::DiskSnapshots`].
+    FetchDiskSnapshots {
+        name: String,
+        paths: Vec<String>,
+    },
     /// Remove a powered-off VM, and delete these disk images with it.
     Delete {
         name: String,
@@ -292,6 +298,7 @@ impl HostCommand {
             | Self::Reboot(n)
             | Self::Reset(n)
             | Self::Delete { name: n, .. }
+            | Self::FetchDiskSnapshots { name: n, .. }
             | Self::Rename { name: n, .. }
             | Self::SetAutostart { name: n, .. }
             | Self::FinishInstall(n)
@@ -340,6 +347,7 @@ impl HostCommand {
             Self::Reboot(_) => "restart",
             Self::Reset(_) => "reset",
             Self::Delete { .. } => "delete",
+            Self::FetchDiskSnapshots { .. } => "read the disk snapshots of",
             Self::Rename { .. } => "rename",
             Self::SetAutostart { .. } => "change autostart of",
             Self::FinishInstall(_) => "eject the installer of",
@@ -379,6 +387,12 @@ pub enum HostEvent {
     Xml {
         name: String,
         xml: String,
+    },
+    /// Each disk image's ZFS snapshots (empty when it has none or isn't a
+    /// zvol), or why they couldn't be read.
+    DiskSnapshots {
+        name: String,
+        found: Vec<(String, std::result::Result<Vec<String>, String>)>,
     },
     Failed {
         name: String,
@@ -768,6 +782,17 @@ where
             HostCommand::Pause(n) => hv.pause(n),
             HostCommand::Reboot(n) => hv.reboot(n),
             HostCommand::Reset(n) => hv.reset(n),
+            HostCommand::FetchDiskSnapshots { name, paths } => {
+                let found = paths
+                    .iter()
+                    .map(|p| (p.clone(), hv.zfs_snapshots(p).map_err(|e| e.to_string())))
+                    .collect();
+                (self.emit)(HostEvent::DiskSnapshots {
+                    name: name.clone(),
+                    found,
+                });
+                Ok(())
+            }
             HostCommand::Delete { name, disks } => delete_vm(hv.as_mut(), name, disks),
             HostCommand::Rename { name, new_name } => hv.rename(name, new_name).map(|()| {
                 if let Some(g) = self.gpu.remove(name) {
@@ -1556,20 +1581,42 @@ fn clone_vm(hv: &mut dyn Hypervisor, name: &str, new_name: &str) -> vo_libvirt::
     result
 }
 
-/// Removes a powered-off VM, then the disk images asked for. A disk that
-/// won't go (already gone, outside any pool) fails the command after the
-/// VM itself is gone, so the error names what's left behind.
+/// Removes a powered-off VM, then the disk images asked for. A zvol with
+/// ZFS snapshots can't be deleted (libvirt only runs a plain `zfs
+/// destroy`), so if one is asked for, nothing is removed. A disk that
+/// won't go for another reason (already gone, outside any pool) fails the
+/// command after the VM itself is gone, so the error names what's left
+/// behind.
 fn delete_vm(hv: &mut dyn Hypervisor, name: &str, disks: &[String]) -> vo_libvirt::Result<()> {
     if hv.state(name)? != PowerState::ShutOff {
         return Err(vo_libvirt::HypervisorError::Libvirt(format!(
             "{name} is running. Power it off first."
         )));
     }
+    let with_snapshots: Vec<String> = disks
+        .iter()
+        .filter_map(|d| {
+            let snaps = hv.zfs_snapshots(d).ok().filter(|s| !s.is_empty())?;
+            Some(has_snapshots(d, &snaps))
+        })
+        .collect();
+    if !with_snapshots.is_empty() {
+        return Err(vo_libvirt::HypervisorError::Libvirt(format!(
+            "{name} was not deleted. ZFS can't delete a volume that has snapshots: {}",
+            with_snapshots.join("; ")
+        )));
+    }
     hv.undefine(name)?;
     let mut left = Vec::new();
     for d in disks {
         if let Err(e) = hv.delete_volume_at(d) {
-            left.push(format!("{d} ({e})"));
+            let e = e.to_string();
+            let snaps = vo_libvirt::zfs_children_in_error(&e);
+            left.push(if snaps.is_empty() {
+                format!("{d} ({e})")
+            } else {
+                has_snapshots(d, &snaps)
+            });
         }
     }
     if left.is_empty() {
@@ -1577,9 +1624,19 @@ fn delete_vm(hv: &mut dyn Hypervisor, name: &str, disks: &[String]) -> vo_libvir
     } else {
         Err(vo_libvirt::HypervisorError::Libvirt(format!(
             "{name} was removed, but these disks were not deleted: {}",
-            left.join(", ")
+            left.join("; ")
         )))
     }
+}
+
+/// `/dev/zvol/tank0/vm has ZFS snapshots: 2025-12-30, 2026-01-04`.
+fn has_snapshots(path: &str, snaps: &[String]) -> String {
+    let what = if snaps.len() == 1 {
+        "a ZFS snapshot"
+    } else {
+        "ZFS snapshots"
+    };
+    format!("{path} has {what}: {}", snaps.join(", "))
 }
 
 #[cfg(test)]

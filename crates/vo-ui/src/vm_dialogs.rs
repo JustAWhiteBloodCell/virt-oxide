@@ -1,5 +1,7 @@
 //! Delete and Rename, for a powered-off VM; Type Text, for a running one.
 
+use std::collections::HashMap;
+
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
     Styled, Subscription, Window, div, prelude::*, px,
@@ -23,6 +25,9 @@ pub struct DeleteVmDialog {
     vm: String,
     /// `None` until the VM's configuration has been read.
     choices: Option<Vec<DiskChoice>>,
+    /// Each zvol's ZFS snapshots, or why they couldn't be read; `None`
+    /// until the host answers. A zvol with snapshots can't be deleted.
+    snapshots: Option<HashMap<String, Result<Vec<String>, String>>>,
 }
 
 impl EventEmitter<DeleteVmEvent> for DeleteVmDialog {}
@@ -35,14 +40,68 @@ impl DeleteVmDialog {
             theme: Theme::dark(),
             vm: vm.to_owned(),
             choices: xml.map(delete_choices),
+            snapshots: None,
         }
     }
 
-    pub fn set_xml(&mut self, xml: &str, cx: &mut Context<Self>) {
-        if self.choices.is_none() {
-            self.choices = Some(delete_choices(xml));
-            cx.notify();
+    /// Takes the VM's configuration if it wasn't read yet. True when it
+    /// was taken now.
+    pub fn set_xml(&mut self, xml: &str, cx: &mut Context<Self>) -> bool {
+        if self.choices.is_some() {
+            return false;
         }
+        self.choices = Some(delete_choices(xml));
+        cx.notify();
+        true
+    }
+
+    /// The disks that are ZFS volumes, whose snapshots must be looked up
+    /// before Delete.
+    pub fn zvol_paths(&self) -> Vec<String> {
+        self.choices
+            .iter()
+            .flatten()
+            .filter(|c| vo_libvirt::zvol_dataset(&c.path).is_some())
+            .map(|c| c.path.clone())
+            .collect()
+    }
+
+    /// The host's answer: zvols with snapshots are unticked and stay so.
+    pub fn set_snapshots(
+        &mut self,
+        found: Vec<(String, Result<Vec<String>, String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let found: HashMap<_, _> = found.into_iter().collect();
+        for c in self.choices.iter_mut().flatten() {
+            if matches!(found.get(&c.path), Some(Ok(s)) if !s.is_empty()) {
+                c.checked = false;
+            }
+        }
+        self.snapshots = Some(found);
+        cx.notify();
+    }
+
+    /// The ZFS snapshots that keep this disk from being deleted.
+    fn snapshots_of(&self, path: &str) -> Option<&[String]> {
+        match self.snapshots.as_ref()?.get(path)? {
+            Ok(s) if !s.is_empty() => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Still waiting for the host to say which zvols have snapshots.
+    fn checking(&self) -> bool {
+        self.snapshots.is_none() && !self.zvol_paths().is_empty()
+    }
+
+    /// Which disks have ZFS snapshots and so stay, in order.
+    pub fn kept(&self) -> Vec<bool> {
+        self.choices
+            .iter()
+            .flatten()
+            .map(|c| self.snapshots_of(&c.path).is_some())
+            .collect()
     }
 
     /// Which disks are ticked, in order.
@@ -51,6 +110,9 @@ impl DeleteVmDialog {
     }
 
     fn toggle(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.kept().get(i) == Some(&true) {
+            return;
+        }
         if let Some(c) = self.choices.as_mut().and_then(|c| c.get_mut(i)) {
             c.checked = !c.checked;
             cx.notify();
@@ -62,14 +124,40 @@ impl Render for DeleteVmDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = crate::theme::active(cx);
         let t = self.theme;
-        let loaded = self.choices.is_some();
+        let checking = self.checking();
+        let loaded = self.choices.is_some() && !checking;
         let choices = self.choices.clone().unwrap_or_default();
+        let kept = self.kept();
         let n = choices.iter().filter(|c| c.checked).count();
         let what = match n {
             0 => "The disk images stay where they are.".to_owned(),
             1 => "The ticked disk image is deleted too. This can't be undone.".to_owned(),
             n => format!("The {n} ticked disk images are deleted too. This can't be undone."),
         };
+        let any_kept = kept.contains(&true);
+        let details: Vec<String> = choices
+            .iter()
+            .map(|c| {
+                match (
+                    self.snapshots_of(&c.path),
+                    self.snapshots.as_ref().and_then(|s| s.get(&c.path)),
+                ) {
+                    (Some(snaps), _) => {
+                        let what = if snaps.len() == 1 {
+                            "a ZFS snapshot"
+                        } else {
+                            "ZFS snapshots"
+                        };
+                        format!("Kept: it has {what} ({})", snaps.join(", "))
+                    }
+                    (None, Some(Err(e))) => format!(
+                        "{} · Its ZFS snapshots couldn't be checked: {e}",
+                        c.detail()
+                    ),
+                    _ => c.detail(),
+                }
+            })
+            .collect();
         div()
             .id("delete-dialog")
             .size_full()
@@ -104,10 +192,17 @@ impl Render for DeleteVmDialog {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .when(!loaded, |d| {
+                    .when(self.choices.is_none(), |d| {
                         d.child(div().text_color(t.text_muted).child("Reading its disks…"))
                     })
-                    .when(loaded && choices.is_empty(), |d| {
+                    .when(checking, |d| {
+                        d.child(
+                            div()
+                                .text_color(t.text_muted)
+                                .child("Checking its ZFS volumes for snapshots…"),
+                        )
+                    })
+                    .when(self.choices.is_some() && choices.is_empty(), |d| {
                         d.child(
                             div()
                                 .text_color(t.text_muted)
@@ -116,10 +211,10 @@ impl Render for DeleteVmDialog {
                     })
                     .children(choices.iter().enumerate().map(|(i, c)| {
                         let id = format!("delete-disk-{i}");
+                        let locked = kept[i];
                         div()
                             .id(i)
                             .group(crate::widgets::CHOICE)
-                            .cursor_pointer()
                             .debug_selector(move || id.clone())
                             .flex()
                             .items_center()
@@ -127,11 +222,18 @@ impl Render for DeleteVmDialog {
                             .px(px(8.))
                             .py(px(6.))
                             .rounded(px(6.))
-                            .hover(|d| d.bg(t.surface))
-                            .on_click(
-                                cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle(i, cx)),
+                            .when(!locked, |d| {
+                                d.cursor_pointer()
+                                    .hover(|d| d.bg(t.surface))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.toggle(i, cx)
+                                    }))
+                            })
+                            .child(
+                                div()
+                                    .when(locked, |d| d.opacity(0.4))
+                                    .child(checkbox(&t, c.checked)),
                             )
-                            .child(checkbox(&t, c.checked))
                             .child(
                                 div()
                                     .flex()
@@ -142,7 +244,7 @@ impl Render for DeleteVmDialog {
                                         div()
                                             .text_size(text_xs())
                                             .text_color(t.text_muted)
-                                            .child(c.detail()),
+                                            .child(details[i].clone()),
                                     ),
                             )
                     })),
@@ -162,7 +264,7 @@ impl Render for DeleteVmDialog {
                             })),
                     )
                     .child(
-                        primary_button(&t, "Delete")
+                        primary_button(&t, if any_kept { "Delete Anyway" } else { "Delete" })
                             .bg(t.fail)
                             .border_color(t.fail)
                             .when(!loaded, |d| d.opacity(0.5))
@@ -172,6 +274,9 @@ impl Render for DeleteVmDialog {
                                 let Some(choices) = &this.choices else {
                                     return;
                                 };
+                                if this.checking() {
+                                    return;
+                                }
                                 let disks = choices
                                     .iter()
                                     .filter(|c| c.checked)

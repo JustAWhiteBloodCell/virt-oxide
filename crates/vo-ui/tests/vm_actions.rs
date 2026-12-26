@@ -99,6 +99,87 @@ fn delete_asks_which_disks_to_remove_too(cx: &mut TestAppContext) {
     });
 }
 
+const ARCH_ZVOL: &str = "/dev/zvol/tank0/vms/arch-gpu";
+
+/// arch-gpu with its hard disk on a ZFS volume.
+fn arch_on_zvol() -> String {
+    fixtures::ARCH_GPU_XML.replace("/var/lib/libvirt/images/arch-gpu.qcow2", ARCH_ZVOL)
+}
+
+fn zvol_snapshots(found: Result<Vec<String>, String>) -> HostEvent {
+    HostEvent::DiskSnapshots {
+        name: "arch-gpu".into(),
+        found: vec![(ARCH_ZVOL.into(), found)],
+    }
+}
+
+#[gpui::test]
+fn a_zvol_with_zfs_snapshots_is_kept_and_the_vm_deleted_anyway(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    let xml = arch_on_zvol();
+    view.update(cx, |w, cx| w.open_vm("arch-gpu", &xml, cx));
+    cx.run_until_parked();
+    sent.0.borrow_mut().clear();
+    click(cx, "menu-vm");
+    click(cx, "menu-item-delete");
+    assert_eq!(
+        *sent.0.borrow(),
+        vec![HostCommand::FetchDiskSnapshots {
+            name: "arch-gpu".into(),
+            paths: vec![ARCH_ZVOL.into()],
+        }]
+    );
+    sent.0.borrow_mut().clear();
+    click(cx, "delete-confirm");
+    assert!(sent.0.borrow().is_empty(), "waits for the snapshots");
+    view.update(cx, |w, cx| {
+        w.apply(0, zvol_snapshots(Ok(vec!["2025-12-30".into()])), cx)
+    });
+    cx.run_until_parked();
+    let d = view
+        .read_with(cx, |w, _| w.delete_dialog())
+        .expect("dialog");
+    d.read_with(cx, |d, _| {
+        assert_eq!(d.checked(), vec![false, false]);
+        assert_eq!(d.kept(), vec![true, false]);
+    });
+    click(cx, "delete-disk-0");
+    d.read_with(cx, |d, _| {
+        assert_eq!(d.checked(), vec![false, false], "locked")
+    });
+    click(cx, "delete-confirm");
+    assert_eq!(
+        *sent.0.borrow(),
+        vec![HostCommand::Delete {
+            name: "arch-gpu".into(),
+            disks: vec![],
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_zvol_whose_snapshots_cant_be_read_stays_ticked(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    let xml = arch_on_zvol();
+    view.update(cx, |w, cx| w.open_vm("arch-gpu", &xml, cx));
+    cx.run_until_parked();
+    click(cx, "menu-vm");
+    click(cx, "menu-item-delete");
+    view.update(cx, |w, cx| {
+        w.apply(0, zvol_snapshots(Err("zfs: command not found".into())), cx)
+    });
+    cx.run_until_parked();
+    sent.0.borrow_mut().clear();
+    click(cx, "delete-confirm");
+    assert_eq!(
+        *sent.0.borrow(),
+        vec![HostCommand::Delete {
+            name: "arch-gpu".into(),
+            disks: vec![ARCH_ZVOL.into()],
+        }]
+    );
+}
+
 #[gpui::test]
 fn cancel_deletes_nothing(cx: &mut TestAppContext) {
     let (view, cx, sent) = window(cx);
@@ -300,6 +381,20 @@ fn main_window_delete_vm() {
         w
     });
     vo_snap::assert_snapshot!("main_window_delete_vm", image);
+}
+
+#[test]
+fn main_window_delete_vm_zvol_with_snapshots() {
+    let mut s = vo_snap::SnapContext::new(vo_ui::assets::fonts(), vo_ui::theme::UI_FONT);
+    let image = s.render_view(gpui::size(gpui::px(1280.), gpui::px(800.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("arch-gpu", &arch_on_zvol(), cx);
+        w.open_delete(cx);
+        w.apply(0, zvol_snapshots(Ok(vec!["2025-12-30".into()])), cx);
+        w
+    });
+    vo_snap::assert_snapshot!("main_window_delete_vm_zvol_with_snapshots", image);
 }
 
 #[gpui::test]
