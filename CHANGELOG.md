@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v19
+
+- Esc closes VM Settings and the other dialogs as Cancel would, so nothing changed is saved; an open list or form inside a dialog closes first, and menus close too. A console that has the keyboard still gets Esc.
+
 ## v18
 
 - Deleting a VM whose ZFS volume has ZFS snapshots no longer half-fails: the Delete dialog shows that volume unticked and kept, Delete Anyway removes the VM and leaves the volume and its snapshots, and an error names the snapshots that kept a disk.
