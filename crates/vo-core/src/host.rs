@@ -631,6 +631,8 @@ struct Worker<C, E> {
     /// long the wait after that will be.
     retry_at: Option<Instant>,
     retry_wait: Duration,
+    /// Volumes this worker just made, by path, and when.
+    new_volumes: Vec<(String, Instant)>,
 }
 
 impl<C, E> Worker<C, E>
@@ -656,6 +658,7 @@ where
             history: None,
             retry_at: None,
             retry_wait: RETRY_FIRST,
+            new_volumes: Vec::new(),
         }
     }
 
@@ -776,7 +779,7 @@ where
                     xml,
                 })
             }),
-            HostCommand::Start(n) => hv.start(n),
+            HostCommand::Start(n) => start(hv.as_mut(), n, &mut self.new_volumes),
             HostCommand::Shutdown(n) => hv.shutdown(n),
             HostCommand::PowerOff(n) => hv.destroy(n),
             HostCommand::Pause(n) => hv.pause(n),
@@ -1079,7 +1082,7 @@ where
                                 Some(src) => hv.import_volume(&v.pool, &v.name, src, &v.format),
                                 None => hv.create_volume(&v.pool, &v.name, v.capacity, &v.format),
                             }
-                            .map(|_| ())
+                            .map(|path| self.new_volumes.push((path, Instant::now())))
                         })
                     })
                     .and_then(|()| hv.define_xml(xml))
@@ -1579,6 +1582,50 @@ fn clone_vm(hv: &mut dyn Hypervisor, name: &str, new_name: &str) -> vo_libvirt::
         }
     }
     result
+}
+
+/// How long after the worker makes a volume a power on that QEMU can't
+/// open it is tried again, and how often.
+const NEW_VOLUME: Duration = Duration::from_secs(30);
+const NEW_VOLUME_TRIES: u32 = 10;
+const NEW_VOLUME_WAIT: Duration = Duration::from_millis(500);
+
+/// Powers on `name`. New VM powers on right after it makes the disk. On
+/// Ubuntu 26.04 with ZFS this failed now and then with QEMU unable to open
+/// the new zvol ("Permission denied"): AppArmor denied QEMU `/dev/zdN`,
+/// and udev made the volume's `/dev/zvol/...` link only after the kernel
+/// added the device. Our reading (inferred from those, not traced in
+/// libvirt) is that libvirt wrote the VM's profile before the link
+/// existed, so the profile lacks the device. libvirt writes the profile
+/// again at each start, so a power on that fails that way on a volume
+/// made in the last [`NEW_VOLUME`] is tried again.
+fn start(
+    hv: &mut dyn Hypervisor,
+    name: &str,
+    new_volumes: &mut Vec<(String, Instant)>,
+) -> vo_libvirt::Result<()> {
+    new_volumes.retain(|(_, at)| at.elapsed() < NEW_VOLUME);
+    let mut tries = 1;
+    loop {
+        match hv.start(name) {
+            Err(e)
+                if tries < NEW_VOLUME_TRIES
+                    && cant_open_new_volume(&e.to_string(), new_volumes) =>
+            {
+                tries += 1;
+                std::thread::sleep(NEW_VOLUME_WAIT);
+            }
+            r => return r,
+        }
+    }
+}
+
+/// Whether QEMU said it couldn't open one of `new_volumes`.
+fn cant_open_new_volume(error: &str, new_volumes: &[(String, Instant)]) -> bool {
+    error.contains("Permission denied")
+        && new_volumes
+            .iter()
+            .any(|(path, _)| error.contains(&format!("Could not open '{path}'")))
 }
 
 /// Removes a powered-off VM, then the disk images asked for. A zvol with

@@ -118,6 +118,58 @@ fn failed_actions_are_reported_not_swallowed() {
     );
 }
 
+/// New VM powers on right after making the disk. On an AppArmor host
+/// libvirt can start the VM before udev has linked a new block volume, and
+/// QEMU can't open it (Ubuntu 26.04 with ZFS): the worker tries again.
+#[test]
+fn power_on_waits_for_a_volume_it_just_made() {
+    use vo_core::host::NewVolume;
+    let host = fake()
+        .with_pool("votank", "/dev/zvol/votank", 200 << 30)
+        .with_unlinked_volumes(2);
+    let (w, rx) = spawn(host);
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::Define {
+        xml: ARCH_BIOS.into(),
+        snapshot_first: None,
+        volumes: vec![NewVolume {
+            pool: "votank".into(),
+            name: "arch-gpu".into(),
+            capacity: 20 << 30,
+            format: "raw".into(),
+            source: None,
+            pool_dir: None,
+        }],
+    });
+    assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    w.send(HostCommand::Start("arch-gpu".into()));
+    let HostEvent::Domains(d) = next(&rx) else {
+        panic!("expected domains")
+    };
+    assert_eq!(d[0].state, PowerState::Running);
+}
+
+/// The same failure on a disk the worker didn't just make is reported at
+/// once: there is nothing to wait for.
+#[test]
+fn power_on_doesnt_retry_an_old_volume() {
+    let host = fake()
+        .with_pool("votank", "/dev/zvol/votank", 200 << 30)
+        .with_volume("votank", "arch-gpu", "raw", 20 << 30, 20 << 30)
+        .with_unlinked_volumes(1);
+    let (w, rx) = spawn(host);
+    next(&rx);
+    next(&rx);
+    let asked = std::time::Instant::now();
+    w.send(HostCommand::Start("arch-gpu".into()));
+    let HostEvent::Failed { error, .. } = next(&rx) else {
+        panic!("expected failure")
+    };
+    assert!(error.contains("Permission denied"), "{error}");
+    assert!(asked.elapsed() < Duration::from_millis(400));
+}
+
 #[test]
 fn unchanged_refresh_emits_nothing_but_a_change_is_noticed() {
     let (w, rx) = spawn(fake());
