@@ -1,4 +1,4 @@
-//! Restart, Reset, Rename and Delete from the VM menu.
+//! Restart, Reset and Delete from the VM menu, and renaming from Settings.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -110,45 +110,76 @@ fn cancel_deletes_nothing(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |w, _| w.delete_dialog()).is_none());
 }
 
+/// Clicks the VM name field in Settings and replaces what's in it.
+fn type_name(cx: &mut VisualTestContext, text: &str) {
+    click(cx, "vm-name");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(text);
+    cx.run_until_parked();
+}
+
+fn open_settings_name(view: &Entity<MainWindow>, cx: &mut VisualTestContext) {
+    view.update(cx, |w, cx| w.open_settings(cx));
+    cx.run_until_parked();
+    click(cx, "hardware-name");
+}
+
 #[gpui::test]
 fn a_running_vm_cant_be_deleted_or_renamed(cx: &mut TestAppContext) {
-    let (view, cx, _) = window(cx);
+    let (view, cx, sent) = window(cx);
     view.update(cx, |w, cx| w.open_vm("win11-dev", fixtures::WIN11_XML, cx));
+    cx.run_until_parked();
+    sent.0.borrow_mut().clear();
     click(cx, "menu-vm");
     click(cx, "menu-item-delete");
-    click(cx, "menu-item-rename");
-    view.read_with(cx, |w, _| {
-        assert!(w.delete_dialog().is_none());
-        assert!(w.rename_dialog().is_none());
-    });
+    view.read_with(cx, |w, _| assert!(w.delete_dialog().is_none()));
+    // Settings shows its name greyed out, with no field to type in.
+    open_settings_name(&view, cx);
+    assert!(cx.debug_bounds("vm-name-running").is_some());
+    type_name(cx, "win11-renamed");
+    click(cx, "settings-ok");
+    assert!(
+        !sent
+            .0
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, HostCommand::Rename { .. })),
+        "{:?}",
+        sent.0.borrow()
+    );
+}
+
+#[gpui::test]
+fn the_vm_menu_has_no_rename(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx, &sent);
+    click(cx, "menu-vm");
+    assert!(cx.debug_bounds("menu-item-clone").is_some());
+    assert!(cx.debug_bounds("menu-item-rename").is_none());
 }
 
 #[gpui::test]
 fn rename_checks_the_name_then_renames_and_the_tab_follows(cx: &mut TestAppContext) {
     let (view, cx, sent) = window(cx);
     open_arch(&view, cx, &sent);
-    click(cx, "menu-vm");
-    click(cx, "menu-item-rename");
+    open_settings_name(&view, cx);
+    type_name(cx, "debian-13-build");
+    assert!(cx.debug_bounds("vm-name-problem").is_some());
     let d = view
-        .read_with(cx, |w, _| w.rename_dialog())
-        .expect("dialog");
-    d.update_in(cx, |d, window, cx| {
-        d.set_text("debian-13-build", window, cx)
-    });
-    cx.run_until_parked();
+        .read_with(cx, |w, _| w.settings_dialog())
+        .expect("settings");
     d.read_with(cx, |d, _| {
         assert_eq!(
-            d.problem().as_deref(),
+            d.name_problem().as_deref(),
             Some("There's already a VM called debian-13-build")
         )
     });
-    click(cx, "rename-confirm");
+    click(cx, "settings-ok");
     assert!(sent.0.borrow().is_empty(), "a taken name isn't sent");
-    d.update_in(cx, |d, window, cx| {
-        d.set_text("arch-workstation", window, cx)
-    });
-    cx.run_until_parked();
-    click(cx, "rename-confirm");
+    assert!(view.read_with(cx, |w, _| w.settings_dialog()).is_some());
+    type_name(cx, "arch-workstation");
+    assert!(cx.debug_bounds("vm-name-problem").is_none());
+    click(cx, "settings-ok");
     assert_eq!(
         *sent.0.borrow(),
         vec![HostCommand::Rename {
@@ -156,7 +187,7 @@ fn rename_checks_the_name_then_renames_and_the_tab_follows(cx: &mut TestAppConte
             new_name: "arch-workstation".into(),
         }]
     );
-    assert!(view.read_with(cx, |w, _| w.rename_dialog()).is_none());
+    assert!(view.read_with(cx, |w, _| w.settings_dialog()).is_none());
     // The host lists it under the new name: the tab follows.
     let mut vms: Vec<VmNode> = view.read_with(cx, |w, _| w.hosts()[0].vms.clone());
     for v in &mut vms {
@@ -171,6 +202,91 @@ fn rename_checks_the_name_then_renames_and_the_tab_follows(cx: &mut TestAppConte
         "arch-workstation"
     );
     let _ = PowerState::ShutOff;
+}
+
+/// After a rename, the tab's definition is read again under the new name,
+/// so the next save doesn't send the old name with the same UUID (libvirt:
+/// "domain 'default-psp' is already defined with uuid …").
+#[gpui::test]
+fn settings_saved_after_a_rename_keep_the_new_name(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx, &sent);
+    open_settings_name(&view, cx);
+    type_name(cx, "arch-workstation");
+    click(cx, "settings-ok");
+    sent.0.borrow_mut().clear();
+    let mut vms: Vec<VmNode> = view.read_with(cx, |w, _| w.hosts()[0].vms.clone());
+    for v in &mut vms {
+        if v.name == "arch-gpu" {
+            v.name = "arch-workstation".into();
+        }
+    }
+    vms.sort_by(|a, b| a.name.cmp(&b.name));
+    view.update(cx, |w, cx| w.apply(0, HostEvent::Domains(vms), cx));
+    cx.run_until_parked();
+    assert!(
+        sent.0
+            .borrow()
+            .contains(&HostCommand::FetchXml("arch-workstation".into())),
+        "{:?}",
+        sent.0.borrow()
+    );
+    // The host answers with the definition under its new name.
+    let xml = fixtures::ARCH_GPU_XML.replacen(
+        "<name>arch-gpu</name>",
+        "<name>arch-workstation</name>",
+        1,
+    );
+    assert_ne!(xml, fixtures::ARCH_GPU_XML);
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Xml {
+                name: "arch-workstation".into(),
+                xml,
+            },
+            cx,
+        )
+    });
+    sent.0.borrow_mut().clear();
+    view.update(cx, |w, cx| w.open_settings(cx));
+    cx.run_until_parked();
+    click(cx, "hardware-processors");
+    click(cx, "cpu-plus");
+    click(cx, "settings-ok");
+    let sent = sent.0.borrow();
+    let [HostCommand::Define { xml, .. }] = sent.as_slice() else {
+        panic!("expected one Define, got {sent:?}")
+    };
+    assert_eq!(
+        vo_model::Domain::parse(xml).unwrap().name(),
+        "arch-workstation"
+    );
+}
+
+#[gpui::test]
+fn other_changes_are_saved_before_the_rename(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx, &sent);
+    open_settings_name(&view, cx);
+    type_name(cx, "arch-workstation");
+    click(cx, "hardware-processors");
+    click(cx, "cpu-plus");
+    click(cx, "settings-ok");
+    let sent = sent.0.borrow();
+    let [
+        HostCommand::Define { xml, .. },
+        HostCommand::Rename { name, new_name },
+    ] = sent.as_slice()
+    else {
+        panic!("expected Define then Rename, got {sent:?}")
+    };
+    let d = vo_model::Domain::parse(xml).unwrap();
+    assert_eq!(d.name(), "arch-gpu", "saved under the name libvirt knows");
+    assert_eq!(
+        (name.as_str(), new_name.as_str()),
+        ("arch-gpu", "arch-workstation")
+    );
 }
 
 #[test]

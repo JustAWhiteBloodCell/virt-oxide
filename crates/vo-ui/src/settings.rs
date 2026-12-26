@@ -19,6 +19,7 @@ use vo_core::memory::{
     MAX_MEMORY_KIB, MIN_MEMORY_KIB, MemoryError, memory_text, memory_warning, parse_memory,
 };
 use vo_core::summary::{device_rows, format_kib};
+use vo_core::vm_ops::rename_problem;
 use vo_model::{
     Accel, DiskBus, DiskDevice, DiskKind, Domain, Firmware, Interface, NetSource, NewDisk, Topology,
 };
@@ -33,6 +34,8 @@ const MAX_VCPUS: u32 = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsPage {
+    /// The VM's name.
+    Name,
     Memory,
     Processors,
     /// A hard disk or CD/DVD drive, by position among the VM's disks.
@@ -71,7 +74,11 @@ pub enum SettingsEvent {
         snapshot_first: Option<String>,
         /// Disk images to create before saving.
         volumes: Vec<NewVolume>,
+        /// The new name, to rename the VM to once it is saved.
+        rename: Option<String>,
     },
+    /// OK with only the name changed: rename the VM to this.
+    Rename(String),
     /// Browse… for an ISO for the CD/DVD drive shown.
     BrowseIso,
     /// Browse… for an image for the hard disk shown.
@@ -104,6 +111,12 @@ struct XmlEditor {
 pub struct SettingsDialog {
     theme: Theme,
     domain: Domain,
+    /// The name as typed on the Name page.
+    name: String,
+    /// The host's VM names, which a new name can't take.
+    taken: Vec<String>,
+    /// The VM is powered off, so libvirt can rename it.
+    can_rename: bool,
     /// `domain` with the disk and network edits made so far.
     edited: Domain,
     /// The page's text fields, newest last.
@@ -194,6 +207,9 @@ impl SettingsDialog {
             selected: domain.firmware(),
             d3: domain.display3d(),
             spice_gl: domain.spice_gl(),
+            name: domain.name().to_owned(),
+            taken: Vec::new(),
+            can_rename: false,
             edited: domain.clone(),
             text: Vec::new(),
             nic_menu: false,
@@ -218,6 +234,27 @@ impl SettingsDialog {
             this.shared_memory_fixed = true;
         }
         this
+    }
+
+    /// Lets the Name page rename the VM, which libvirt does only while it
+    /// is powered off (`off`); `taken` are the host's VM names.
+    pub fn with_rename(mut self, off: bool, taken: Vec<String>) -> Self {
+        self.can_rename = off;
+        self.taken = taken;
+        self
+    }
+
+    /// The name typed on the Name page, when it differs from the VM's.
+    pub fn new_name(&self) -> Option<String> {
+        let typed = self.name.trim();
+        (self.can_rename && typed != self.domain.name()).then(|| typed.to_owned())
+    }
+
+    /// Why the name typed on the Name page can't be used, if it can't.
+    pub fn name_problem(&self) -> Option<String> {
+        self.new_name()?;
+        let taken: Vec<&str> = self.taken.iter().map(String::as_str).collect();
+        rename_problem(self.domain.name(), &self.name, &taken)
     }
 
     /// The host's networks and storage pools, for the pickers.
@@ -892,7 +929,7 @@ impl SettingsDialog {
                 .and_then(|d| {
                     if d.name() != self.domain.name() {
                         return Err(format!(
-                            "The name must stay {}. Rename the VM from its menu instead.",
+                            "The name must stay {} in the XML.",
                             self.domain.name()
                         ));
                     }
@@ -998,19 +1035,27 @@ impl SettingsDialog {
             cx.notify();
             return;
         }
+        if self.name_problem().is_some() {
+            self.xml_mode = false;
+            self.show(SettingsPage::Name, cx);
+            return;
+        }
         if let Some(i) = (0..self.disks().len()).find(|&i| self.disk_problem(i).is_some()) {
             // Show why rather than save a disk that can't be opened.
             self.xml_mode = false;
             self.show(SettingsPage::Disk(i), cx);
             return;
         }
-        cx.emit(match self.pending_xml() {
-            Some(xml) => SettingsEvent::Save {
+        let rename = self.new_name();
+        cx.emit(match (self.pending_xml(), rename) {
+            (Some(xml), rename) => SettingsEvent::Save {
                 xml,
                 snapshot_first: self.plan().snapshot_first,
                 volumes: self.new_volumes(),
+                rename,
             },
-            None => SettingsEvent::Close,
+            (None, Some(name)) => SettingsEvent::Rename(name),
+            (None, None) => SettingsEvent::Close,
         });
     }
 
@@ -1052,6 +1097,11 @@ impl SettingsDialog {
         let t = self.theme;
         let mut rows: Vec<(String, String, Option<SettingsPage>)> = vec![
             (
+                "Name".into(),
+                self.name.trim().to_owned(),
+                Some(SettingsPage::Name),
+            ),
+            (
                 "Memory".into(),
                 format_kib(self.memory_kib),
                 Some(SettingsPage::Memory),
@@ -1083,7 +1133,7 @@ impl SettingsDialog {
                 })
                 .map(|(k, v)| (k, v, None)),
         );
-        let at = 2;
+        let at = 3;
         let mut devices: Vec<(String, String, Option<SettingsPage>)> = self
             .disks()
             .into_iter()
@@ -3352,6 +3402,88 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    fn name_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let problem = self.name_problem();
+        let field = if self.can_rename {
+            let initial = self.name.clone();
+            let input = self.text_field(
+                "vm-name".into(),
+                &initial,
+                "Name",
+                |this, text, cx| {
+                    this.name = text;
+                    cx.notify();
+                },
+                window,
+                cx,
+            );
+            self.field("vm-name", "Name", input).into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .id("vm-name")
+                        .debug_selector(|| "vm-name".into())
+                        .opacity(0.5)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .w(px(170.))
+                                .flex_none()
+                                .text_color(t.text_muted)
+                                .child("Name"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(32.))
+                                .px(px(10.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(6.))
+                                .bg(t.bg_sunken)
+                                .border_1()
+                                .border_color(t.border_strong)
+                                .child(div().truncate().child(self.domain.name().to_owned())),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "vm-name-running".into())
+                        .text_size(text_xs())
+                        .text_color(t.text_muted)
+                        .child("The VM can be renamed once it is powered off."),
+                )
+                .into_any_element()
+        };
+        div()
+            .id("settings-name-page")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(page_title("Name"))
+            .child(field)
+            .when_some(problem, |d, p| {
+                d.child(
+                    div()
+                        .id("vm-name-problem")
+                        .debug_selector(|| "vm-name-problem".into())
+                        .min_w_0()
+                        .text_size(text_xs())
+                        .text_color(t.fail)
+                        .child(p),
+                )
+            })
+    }
+
     fn serial_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use vo_model::SerialPort;
         let t = self.theme;
@@ -4001,6 +4133,7 @@ fn page_title(title: &'static str) -> impl IntoElement {
 
 fn page_slug(p: SettingsPage) -> String {
     match p {
+        SettingsPage::Name => "name".into(),
         SettingsPage::Memory => "memory".into(),
         SettingsPage::Processors => "processors".into(),
         SettingsPage::Disk(i) => format!("disk-{i}"),
@@ -4111,6 +4244,7 @@ impl Render for SettingsDialog {
             self.xml_page(window, cx)
         } else {
             match self.page {
+                SettingsPage::Name => self.name_page(window, cx).into_any_element(),
                 SettingsPage::Memory => self.memory_page(window, cx).into_any_element(),
                 SettingsPage::Processors => self.processors_page(cx).into_any_element(),
                 SettingsPage::Disk(i) => self.disk_page(i, window, cx),
@@ -4255,6 +4389,10 @@ const XML_HELP: (&str, &str) = (
 /// Help for a Settings page: a title and paragraphs, split on blank lines.
 fn page_help(page: SettingsPage) -> (&'static str, &'static str) {
     match page {
+        SettingsPage::Name => (
+            "Name",
+            "The name the VM is listed and managed by on its host. libvirt renames only a powered-off VM. Its disk images keep their file names.",
+        ),
         SettingsPage::Memory => (
             "Memory",
             "How much of the host's memory the VM gets. The guest sees this as its installed RAM. Leave enough for the host and its other VMs; changes apply the next time the VM starts.\n\nType an amount like 4 GiB, 1536 MiB or 1.5 TiB. MB, GB and TB mean the same as MiB, GiB and TiB here, as they do on a stick of RAM, and a number on its own is MiB. A VM needs at least 256 MiB; going past the host's memory gets a caution, not a refusal.",

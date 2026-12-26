@@ -45,7 +45,6 @@ pub enum Command {
     Preferences,
     Restart,
     Reset,
-    Rename,
     Delete,
     FullScreen,
     /// Moves the open VM tab into a window of its own, or back.

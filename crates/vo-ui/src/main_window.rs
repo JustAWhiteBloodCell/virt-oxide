@@ -1133,7 +1133,6 @@ impl MainWindow {
                 Command::Preferences => self.open_preferences(window, cx),
                 Command::Restart => self.send_to_active(HostCommand::Reboot),
                 Command::Reset => self.send_to_active(HostCommand::Reset),
-                Command::Rename => self.open_rename(window, cx),
                 Command::Clone => self.open_clone(window, cx),
                 Command::ExportOvf => self.export_ovf(cx),
                 Command::SaveToFolder => self.save_to_folder(cx),
@@ -1227,38 +1226,6 @@ impl MainWindow {
 
     pub fn delete_dialog(&self) -> Option<Entity<DeleteVmDialog>> {
         self.delete_vm.as_ref().map(|(_, d, _)| d.clone())
-    }
-
-    /// Asks for a new name for the open VM.
-    pub fn open_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.active_if_off() else {
-            return;
-        };
-        let taken = self.hosts[key.0]
-            .vms
-            .iter()
-            .map(|v| v.name.clone())
-            .collect();
-        let dialog = cx.new(|cx| RenameVmDialog::new(&key.1, taken, window, cx));
-        dialog.update(cx, |d, cx| d.focus(window, cx));
-        let k = key.clone();
-        let sub = cx.subscribe_in(
-            &dialog,
-            window,
-            move |this, _, ev: &RenameVmEvent, window, cx| {
-                this.rename_vm = None;
-                if let RenameVmEvent::Rename(new_name) = ev.clone() {
-                    let (host, name) = k.clone();
-                    this.renaming.push((host, name.clone(), new_name.clone()));
-                    this.send(host, HostCommand::Rename { name, new_name });
-                }
-                let focus = this.focus.clone();
-                window.focus(&focus, cx);
-                cx.notify();
-            },
-        );
-        self.rename_vm = Some((key, dialog, sub));
-        cx.notify();
     }
 
     /// VMware's File > Export to OVF: asks where to save the open
@@ -1406,7 +1373,8 @@ impl MainWindow {
         self.rename_vm.as_ref().map(|(_, d, _)| d.clone())
     }
 
-    /// Tabs of renamed VMs take their new names once the host lists them.
+    /// Tabs of renamed VMs take their new names, and their definitions
+    /// under them, once the host lists them.
     fn follow_renames(&mut self, host: usize) {
         let listed: Vec<String> = self.hosts[host]
             .vms
@@ -1431,7 +1399,12 @@ impl MainWindow {
             done.push(i);
         }
         for i in done.into_iter().rev() {
-            self.renaming.remove(i);
+            let (h, _, new) = self.renaming.remove(i);
+            // The tab's definition still has the old name, which the next
+            // save would send with the same UUID: read it again.
+            if self.tabs.iter().any(|t| t.host == h && t.name == new) {
+                self.send(h, HostCommand::FetchXml(new));
+            }
         }
     }
 
@@ -1941,9 +1914,17 @@ impl MainWindow {
             .unwrap_or_else(FirmwareCaps::unknown);
         let domain = (**domain).clone();
         let resources = self.resources[host].clone().unwrap_or_default();
+        let off = self.active_if_off().is_some();
+        let taken = self.hosts[host]
+            .vms
+            .iter()
+            .map(|v| v.name.clone())
+            .collect();
+        let old_name = self.tabs[i].name.clone();
         let dialog = cx.new(|cx| {
             SettingsDialog::new(domain, caps, cx)
                 .with_resources(resources)
+                .with_rename(off, taken)
                 .modal()
         });
         let sub = cx.subscribe(&dialog, move |this, _, ev: &SettingsEvent, cx| {
@@ -1965,10 +1946,12 @@ impl MainWindow {
                 this.open_host_3d(host, None, cx);
                 return;
             }
+            let mut renamed = None;
             if let SettingsEvent::Save {
                 xml,
                 snapshot_first,
                 volumes,
+                rename,
             } = ev
             {
                 this.send(
@@ -1979,8 +1962,28 @@ impl MainWindow {
                         volumes: volumes.clone(),
                     },
                 );
+                renamed = rename.clone();
+            }
+            if let SettingsEvent::Rename(new_name) = ev {
+                renamed = Some(new_name.clone());
+            }
+            // Renamed after the save, which libvirt takes under the old name.
+            if let Some(new_name) = renamed.clone() {
+                this.renaming
+                    .push((host, old_name.clone(), new_name.clone()));
+                this.send(
+                    host,
+                    HostCommand::Rename {
+                        name: old_name.clone(),
+                        new_name,
+                    },
+                );
             }
             if let Some((h, name)) = this.start_after_settings.take() {
+                let name = match &renamed {
+                    Some(new_name) if h == host && name == old_name => new_name.clone(),
+                    _ => name,
+                };
                 this.send(h, HostCommand::Start(name));
             }
             this.settings = None;

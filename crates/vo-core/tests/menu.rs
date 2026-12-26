@@ -121,7 +121,6 @@ fn the_vm_menu_follows_the_power_state() {
             "Start with Host",
             "Snapshot Manager…",
             "Configuration History…",
-            "Rename…",
             "Clone…",
             "Save to Folder…",
             "Delete…"

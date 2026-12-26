@@ -106,6 +106,32 @@ fn settings_processors_page() {
     assert_snapshot!("settings_processors_page", image);
 }
 
+/// The Name page of a powered-off VM: its name in a field to edit.
+#[test]
+fn settings_name_page() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_rename(true, vec!["arch-gpu".into(), "debian-13-build".into()]);
+        d.show(SettingsPage::Name, cx);
+        d
+    });
+    assert_snapshot!("settings_name_page", image);
+}
+
+/// A running VM's name is greyed out: libvirt renames only a powered-off VM.
+#[test]
+fn settings_name_page_running() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .with_rename(false, vec!["arch-gpu".into()]);
+        d.show(SettingsPage::Name, cx);
+        d
+    });
+    assert_snapshot!("settings_name_page_running", image);
+}
+
 #[gpui::test]
 fn dialog_opens_on_memory_like_vmware(cx: &mut TestAppContext) {
     let (view, _cx) = cx.add_window_view(|_, cx| {

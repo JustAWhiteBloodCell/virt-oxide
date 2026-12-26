@@ -211,10 +211,9 @@ fn menus_without_keys(c: &MenuContext) -> Vec<Menu> {
                 },
                 MenuItem::new("Snapshot Manager…", Command::Snapshots).when(vm),
                 MenuItem::new("Configuration History…", Command::XmlHistory).when(vm),
-                MenuItem::new("Rename…", Command::Rename)
+                MenuItem::new("Clone…", Command::Clone)
                     .when(is(|s| s == ShutOff))
                     .after_separator(),
-                MenuItem::new("Clone…", Command::Clone).when(is(|s| s == ShutOff)),
                 MenuItem::new("Save to Folder…", Command::SaveToFolder).when(is(|s| s == ShutOff)),
                 MenuItem::new("Delete…", Command::Delete).when(is(|s| s == ShutOff)),
             ],

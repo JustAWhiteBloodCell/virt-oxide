@@ -14,7 +14,7 @@ The numbers in the screenshots match the numbered lists under them.
 - [Creating a VM](#creating-a-vm)
 - [VM Settings](#vm-settings)
 - [Snapshots](#snapshots)
-- [Cloning, renaming and deleting](#cloning-renaming-and-deleting)
+- [Cloning and deleting](#cloning-and-deleting)
 - [Configuration history](#configuration-history)
 - [Virtual Network Editor](#virtual-network-editor)
 - [Virtual Storage Manager](#virtual-storage-manager)
@@ -138,8 +138,8 @@ menu (or right-clicking a VM in the library) also restarts and resets.
 2. **Send Key**: Ctrl+Alt+F1 to F12 and other combinations.
 3. **Type Text…** types text into the guest as key presses.
 4. **Serial Console** (greyed out when the VM has no serial port).
-5. **Settings…**, then Snapshot Manager and Configuration History. Rename,
-   Clone, Save to Folder and Delete need the VM powered off.
+5. **Settings…**, then Snapshot Manager and Configuration History. Clone,
+   Save to Folder and Delete need the VM powered off.
 
 ## The console
 
@@ -304,6 +304,8 @@ through the host's worker.
 
 Pages:
 
+- **Name**: rename the VM. libvirt renames only a powered-off VM; its disk
+  images keep their file names.
 - **Memory** and **Processors.**
 - **Firmware**: switch between BIOS and UEFI. virt-oxide takes a snapshot
   before the switch.
@@ -438,10 +440,10 @@ merge back.
 On libvirt 10.0, going to an external snapshot also puts an overlay next to an
 inserted ISO, so keep ISOs in a folder QEMU can write to, or eject them first.
 
-## Cloning, renaming and deleting
+## Cloning and deleting
 
-The VM menu (or right-clicking a VM in the library) renames, deletes and
-clones VMs. A clone copies each hard disk image in its storage pool, shares
+The VM menu (or right-clicking a VM in the library) clones and deletes
+VMs. A clone copies each hard disk image in its storage pool, shares
 CD/DVD images, and gets its own UUID, MAC addresses and UEFI variables. If a
 copy fails, it is cleaned up.
 
