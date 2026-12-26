@@ -4,7 +4,7 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use vo_core::osinfo::{OsDb, iso_volume_id};
+use vo_core::osinfo::{OsDb, OsKind, iso_volume_id};
 use vo_model::{DiskBus, Firmware};
 
 fn db() -> OsDb {
@@ -455,4 +455,51 @@ fn the_most_specific_volume_pattern_wins() {
         "centos6.10",
         "equal: newest"
     );
+}
+
+/// The whole osinfo-db, as a host with it installed has.
+fn full_db() -> OsDb {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/osinfo-db");
+    OsDb::load_dir(&dir).expect("osinfo-db snapshot loads")
+}
+
+#[test]
+fn each_os_type_lists_its_versions_by_distribution_newest_first() {
+    let db = full_db();
+    let windows = db.versions(OsKind::Windows, "");
+    assert!(windows.iter().any(|o| o.short_id == "win11"));
+    assert!(windows.iter().any(|o| o.short_id == "win98"));
+    assert!(windows.iter().all(|o| o.family.starts_with("win")));
+    let bsd: Vec<&str> = db
+        .versions(OsKind::Bsd, "")
+        .into_iter()
+        .map(|o| o.distro.as_str())
+        .collect();
+    for distro in ["dragonflybsd", "freebsd", "netbsd", "openbsd"] {
+        assert!(bsd.contains(&distro), "{distro} in {bsd:?}");
+    }
+    // Grouped by distribution, in name order.
+    let mut sorted = bsd.clone();
+    sorted.sort();
+    assert_eq!(bsd, sorted);
+    let other = db.versions(OsKind::Other, "");
+    assert!(other.iter().any(|o| o.distro == "haiku"));
+    assert!(other.iter().all(|o| o.family != "linux"));
+    // Newest first within a distribution.
+    let ubuntu = db.versions(OsKind::Linux, "ubuntu");
+    let dates: Vec<&str> = ubuntu
+        .iter()
+        .filter_map(|o| o.release_date.as_deref())
+        .collect();
+    assert!(dates.len() > 10);
+    assert!(dates.windows(2).all(|w| w[0] >= w[1]), "{dates:?}");
+}
+
+#[test]
+fn searching_an_os_type_narrows_it_by_every_word() {
+    let db = full_db();
+    let hits = db.versions(OsKind::Linux, "fedora 41");
+    assert!(hits.iter().any(|o| o.short_id == "fedora41"));
+    assert!(hits.iter().all(|o| o.name.contains("Fedora")));
+    assert!(db.versions(OsKind::Windows, "fedora").is_empty());
 }

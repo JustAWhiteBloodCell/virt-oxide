@@ -168,6 +168,51 @@ impl OsProfile {
     }
 }
 
+/// The type of OS, as New VM asks for it before the version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OsKind {
+    Windows,
+    Linux,
+    Bsd,
+    Other,
+}
+
+impl OsKind {
+    pub const ALL: [Self; 4] = [Self::Windows, Self::Linux, Self::Bsd, Self::Other];
+
+    /// The type an osinfo `<family>` belongs to.
+    pub fn of(family: &str) -> Self {
+        let family = family.to_ascii_lowercase();
+        if family.starts_with("win") {
+            Self::Windows
+        } else if family == "linux" {
+            Self::Linux
+        } else if family.ends_with("bsd") {
+            Self::Bsd
+        } else {
+            Self::Other
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Windows => "Windows",
+            Self::Linux => "Linux",
+            Self::Bsd => "BSD",
+            Self::Other => "Other",
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+            Self::Bsd => "bsd",
+            Self::Other => "other",
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum OsDbError {
     #[error("{path}: {source}")]
@@ -506,6 +551,19 @@ impl OsDb {
                 .then_with(|| a.name.cmp(&b.name))
         });
         hits.into_iter()
+    }
+
+    /// Every OS of `kind` whose name or short id has every word of
+    /// `query`: grouped by distribution in name order, newest first
+    /// within each.
+    pub fn versions<'a>(&'a self, kind: OsKind, query: &str) -> Vec<&'a OsInfo> {
+        let mut hits: Vec<&OsInfo> = self
+            .search(query)
+            .filter(|os| OsKind::of(&os.family) == kind)
+            .collect();
+        // `search` already put them newest first; a stable sort keeps that.
+        hits.sort_by_cached_key(|os| os.distro.to_lowercase());
+        hits
     }
 
     /// The defaults for an OS, following `derives-from` for anything it

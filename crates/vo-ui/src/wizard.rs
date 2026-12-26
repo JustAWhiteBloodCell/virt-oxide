@@ -15,7 +15,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use vo_core::firmware::FirmwareCaps;
 use vo_core::host::{HostResources, NewVolume};
 use vo_core::new_vm::{DiskFormat, NewVm, StorageChoice};
-use vo_core::osinfo::{OsDb, OsProfile};
+use vo_core::osinfo::{OsDb, OsKind, OsProfile};
 use vo_core::ova::Unpack;
 use vo_core::vmx::VmxConfig;
 use vo_model::NetSource;
@@ -130,6 +130,14 @@ pub struct NewVmWizard {
     os: Option<String>,
     /// The OSes offered as chips.
     common: Vec<(String, String)>,
+    /// "Other" is picked: the type and version lists are showing.
+    other_open: bool,
+    /// The type whose versions "Other" lists.
+    os_kind: OsKind,
+    /// What the version list is narrowed to.
+    os_query: String,
+    /// The version list's search box.
+    os_search: Option<(Entity<InputState>, Subscription)>,
     vm: NewVm,
     name_edited: bool,
     disk_edited: bool,
@@ -206,6 +214,10 @@ impl NewVmWizard {
             detected: None,
             os: None,
             common,
+            other_open: false,
+            os_kind: OsKind::Linux,
+            os_query: String::new(),
+            os_search: None,
             vm,
             name_edited: false,
             disk_edited: false,
@@ -524,6 +536,10 @@ impl NewVmWizard {
         if !path.is_empty() {
             self.os = self.detected.clone();
         }
+        // What was detected shows as its chip, not in Other's lists.
+        if self.detected.is_some() {
+            self.other_open = false;
+        }
     }
 
     pub fn source(&self) -> InstallSource {
@@ -545,6 +561,68 @@ impl NewVmWizard {
         self.os = short_id;
         self.rebuild();
         cx.notify();
+    }
+
+    /// Picks "Other": the generic profile, with lists of every type and
+    /// version the OS database has to pick from.
+    pub fn pick_other(&mut self, cx: &mut Context<Self>) {
+        if let Some(os) = self.os.as_deref().and_then(|id| self.db.get(id)) {
+            self.os_kind = OsKind::of(&os.family);
+        }
+        self.other_open = true;
+        self.pick_os(None, cx);
+    }
+
+    /// Picks one of the OS chips, closing "Other".
+    fn pick_chip(&mut self, short_id: String, cx: &mut Context<Self>) {
+        self.other_open = false;
+        self.pick_os(Some(short_id), cx);
+    }
+
+    pub fn other_open(&self) -> bool {
+        self.other_open
+    }
+
+    pub fn os_kind(&self) -> OsKind {
+        self.os_kind
+    }
+
+    pub fn pick_os_kind(&mut self, kind: OsKind, cx: &mut Context<Self>) {
+        self.os_kind = kind;
+        cx.notify();
+    }
+
+    /// The picked OS, by short id; `None` is the generic profile.
+    pub fn os(&self) -> Option<&str> {
+        self.os.as_deref()
+    }
+
+    /// The versions "Other" lists for its type and search, by short id.
+    pub fn os_versions(&self) -> Vec<String> {
+        self.db
+            .versions(self.os_kind, &self.os_query)
+            .into_iter()
+            .map(|os| os.short_id.clone())
+            .collect()
+    }
+
+    fn os_search_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some((input, _)) = &self.os_search {
+            return input.clone();
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let sub = cx.subscribe_in(&input, window, |this, input, ev, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.os_query = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+        self.os_search = Some((input.clone(), sub));
+        input
     }
 
     pub fn set_name(&mut self, name: String, cx: &mut Context<Self>) {
@@ -901,15 +979,24 @@ impl NewVmWizard {
             }))
     }
 
-    fn os_chips(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn os_chips(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let mut options = self.common.clone();
         if let Some(id) = &self.os
+            && !self.other_open
             && !options.iter().any(|(o, _)| o == id)
             && let Some(os) = self.db.get(id)
         {
             options.insert(0, (os.short_id.clone(), short_name(&os.name)));
         }
         let current = self.os.clone();
+        let other = self.other_open || current.is_none();
+        let lists = self
+            .other_open
+            .then(|| self.other_lists(window, cx).into_any_element());
         div()
             .flex()
             .items_start()
@@ -917,21 +1004,116 @@ impl NewVmWizard {
             .child(self.label("Guest operating system").pt(px(5.)))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .children(options.into_iter().map(|(id, name)| {
-                        let on = current.as_deref() == Some(id.as_str());
-                        self.chip(format!("os-{id}"), name, on)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.pick_os(Some(id.clone()), cx)
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .children(options.into_iter().map(|(id, name)| {
+                                let on = !other && current.as_deref() == Some(id.as_str());
+                                self.chip(format!("os-{id}"), name, on)
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.pick_chip(id.clone(), cx)
+                                    }))
                             }))
+                            .child(
+                                self.chip("os-other".into(), "Other".into(), other)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.pick_other(cx)
+                                    })),
+                            ),
+                    )
+                    .children(lists),
+            )
+    }
+
+    /// "Other": the type, then every version of it the OS database has,
+    /// with a search box and "Not listed" for the generic profile.
+    fn other_lists(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let search = self.os_search_input(window, cx);
+        let current = self.os.clone();
+        let versions: Vec<(String, String)> = self
+            .db
+            .versions(self.os_kind, &self.os_query)
+            .into_iter()
+            .map(|os| (os.short_id.clone(), os.name.clone()))
+            .collect();
+        let row = |id: String, label: String, on: bool| {
+            let sel = id.clone();
+            div()
+                .id(SharedString::from(id))
+                .debug_selector(move || sel.clone())
+                .flex_none()
+                .h(px(26.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(t.selection).text_color(gpui::white()))
+                .when(!on, |d| d.text_color(t.text_body).hover(|d| d.bg(t.border)))
+                .child(div().min_w_0().truncate().child(label))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .children(OsKind::ALL.into_iter().map(|kind| {
+                        self.chip(
+                            format!("os-kind-{}", kind.slug()),
+                            kind.label().into(),
+                            kind == self.os_kind,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| this.pick_os_kind(kind, cx),
+                        ))
+                    })),
+            )
+            .child(self.input_box("os-search", search))
+            .child(
+                div()
+                    .id("os-versions")
+                    .debug_selector(|| "os-versions".into())
+                    .h(px(200.))
+                    .overflow_y_scrollbar()
+                    .p(px(4.))
+                    .rounded(px(6.))
+                    .bg(t.bg_sunken)
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .flex()
+                    .flex_col()
+                    .text_size(text_xs())
+                    .children(versions.into_iter().map(|(id, name)| {
+                        let on = current.as_deref() == Some(id.as_str());
+                        row(format!("os-version-{id}"), name, on).on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| this.pick_os(Some(id.clone()), cx),
+                        ))
                     }))
                     .child(
-                        self.chip("os-other".into(), "Other".into(), current.is_none())
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.pick_os(None, cx)),
-                            ),
+                        row(
+                            "os-version-none".into(),
+                            "Not listed".into(),
+                            current.is_none(),
+                        )
+                        .when(current.is_some(), |d| d.text_color(t.text_muted))
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.pick_os(None, cx)),
+                        ),
                     ),
             )
     }
@@ -1241,7 +1423,7 @@ impl NewVmWizard {
             )
             .children(detection)
             .when(self.source != InstallSource::Vmware, |d| {
-                d.child(self.os_chips(cx))
+                d.child(self.os_chips(window, cx))
             })
     }
 

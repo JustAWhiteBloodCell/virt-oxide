@@ -232,7 +232,10 @@ The steps:
    and the recommended memory, CPUs and disk size. **Browse…** lists the ISO
    images in the host's storage pools and works on SSH hosts too (ISOs there
    are detected by file name); **Browse Local…** opens a file picker on this
-   computer.
+   computer. To choose the guest OS yourself, pick one of the common ones,
+   or **Other** to pick its type (Windows, Linux, BSD or Other) and then any
+   version osinfo-db has, with a search box. **Not listed** gives generic
+   defaults.
 2. **Name it**, and choose the host and storage pool.
 3. **Disk**: set the size. Advanced options pick the bus and format.
 4. **Network**: choose what the adapter joins.

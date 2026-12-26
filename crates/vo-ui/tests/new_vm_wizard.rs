@@ -1311,3 +1311,88 @@ fn a_vm_the_host_could_not_make_says_why_not_that_it_cant_power_on(cx: &mut Test
         "{notice:?}"
     );
 }
+
+#[gpui::test]
+fn other_picks_a_type_then_any_version_the_os_database_has(cx: &mut TestAppContext) {
+    let (view, cx, _) = wizard(cx);
+    click(cx, "install-later");
+    assert!(cx.debug_bounds("os-versions").is_none(), "shut until Other");
+    click(cx, "os-win10");
+    click(cx, "os-other");
+    assert!(view.read_with(cx, |w, _| w.other_open()));
+    assert_eq!(view.read_with(cx, |w, _| w.os().map(str::to_owned)), None);
+    assert_eq!(
+        view.read_with(cx, |w, _| w.os_kind()),
+        vo_core::osinfo::OsKind::Windows,
+        "opens on the type of the OS picked before"
+    );
+    // Versions the chips don't offer.
+    assert_eq!(
+        view.read_with(cx, |w, _| w.os_versions()),
+        ["win11", "win10", "winme", "win98", "win95", "win3.1"]
+    );
+    click(cx, "os-version-win98");
+    assert_eq!(
+        view.read_with(cx, |w, _| w.vm().os.short_id.clone()),
+        "win98"
+    );
+    click(cx, "os-kind-other");
+    assert_eq!(
+        view.read_with(cx, |w, _| w.os_versions()),
+        ["freedos1.3", "msdos6.22"]
+    );
+    click(cx, "os-kind-linux");
+    type_into(cx, "os-search", "deb");
+    assert_eq!(view.read_with(cx, |w, _| w.os_versions()), ["debian13"]);
+    click(cx, "os-version-debian13");
+    assert_eq!(
+        view.read_with(cx, |w, _| w.vm().os.short_id.clone()),
+        "debian13"
+    );
+    click(cx, "os-version-none");
+    assert_eq!(
+        view.read_with(cx, |w, _| w.vm().os.short_id.clone()),
+        "generic"
+    );
+    // A chip shuts the lists.
+    click(cx, "os-fedora41");
+    assert!(cx.debug_bounds("os-versions").is_none());
+    assert_eq!(
+        view.read_with(cx, |w, _| w.vm().os.short_id.clone()),
+        "fedora41"
+    );
+}
+
+#[test]
+fn wizard_install_other() {
+    let mut s = snap();
+    let image = s.render_view(size(px(920.), px(760.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut w = NewVmWizard::new(
+            Arc::new(OsDb::builtin()),
+            vec![local_host(), remote_host()],
+            0,
+            cx,
+        );
+        w.set_source(InstallSource::Later, cx);
+        w.pick_other(cx);
+        w.pick_os_kind(vo_core::osinfo::OsKind::Windows, cx);
+        w.pick_os(Some("win98".into()), cx);
+        w
+    });
+    assert_snapshot!("wizard_install_other", image);
+}
+
+#[gpui::test]
+fn a_detected_iso_shuts_other_and_shows_as_its_chip(cx: &mut TestAppContext) {
+    let (view, cx, _) = wizard(cx);
+    click(cx, "os-other");
+    assert!(view.read_with(cx, |w, _| w.other_open()));
+    type_into(cx, "iso-path", "/isos/Win11_24H2_English_x64.iso");
+    assert!(!view.read_with(cx, |w, _| w.other_open()));
+    assert!(cx.debug_bounds("os-versions").is_none());
+    assert_eq!(
+        view.read_with(cx, |w, _| w.os().map(str::to_owned)),
+        Some("win11".into())
+    );
+}
