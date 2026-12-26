@@ -433,6 +433,27 @@ fn the_guest_is_asked_to_fit_the_console() {
     assert_eq!(log.lock().unwrap().len(), before);
 }
 
+/// Real-host CI: the guest's cursor arrived before its screen (each
+/// channel has its own thread) and the console said a picture changed
+/// before it said it was connected.
+#[test]
+fn a_cursor_before_the_screen_waits_for_connected() {
+    let mut fake = FakeSpice::new(64, 48);
+    fake.mouse_modes = 1;
+    fake.display_delay = Duration::from_millis(300);
+    let _mover = fake.cursor_at(10, 10);
+    let (_s, rx) = start(fake);
+    let end = Instant::now() + WAIT;
+    loop {
+        match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(Event::Connected { .. }) => break,
+            Ok(Event::Frame) => panic!("a frame came before Connected"),
+            Ok(_) => {}
+            Err(_) => panic!("never connected"),
+        }
+    }
+}
+
 /// Will: the console "feels very cpu". The guest's cursor moving copies
 /// only the tiles it left and the tiles it went to, and the old place
 /// shows the screen again.

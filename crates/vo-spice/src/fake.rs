@@ -88,6 +88,9 @@ pub struct FakeSpice {
     pub gl_scanout: bool,
     /// Pads the GPU buffer past stride x height, as a tiled one is.
     pub gl_tiled: bool,
+    /// How long the display waits after linking before it makes the
+    /// screen, so other channels (the cursor's) speak first.
+    pub display_delay: std::time::Duration,
 }
 
 impl FakeSpice {
@@ -105,6 +108,7 @@ impl FakeSpice {
             sound: None,
             gl_scanout: false,
             gl_tiled: false,
+            display_delay: std::time::Duration::ZERO,
         }
     }
 
@@ -139,8 +143,9 @@ impl FakeSpice {
         let (w, h, bg) = (self.width, self.height, self.background);
         let gl = self.gl_scanout.then_some(self.gl_tiled);
         let disp_log = log.clone();
+        let delay = self.display_delay;
         thread::spawn(move || {
-            let _ = serve_display(disp_s, w, h, bg, gl, &disp_log);
+            let _ = serve_display(disp_s, w, h, bg, gl, delay, &disp_log);
         });
         thread::spawn(move || {
             let _ = serve_inputs(in_s, &log);
@@ -436,9 +441,11 @@ fn serve_display(
     h: u32,
     bg: u32,
     gl: Option<bool>,
+    delay: std::time::Duration,
     log: &Mutex<Vec<Input>>,
 ) -> std::io::Result<()> {
     accept(&s)?;
+    thread::sleep(delay);
     let mut surface = Vec::new();
     SurfaceCreate {
         surface_id: 0,
