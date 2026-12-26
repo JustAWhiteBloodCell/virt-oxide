@@ -172,7 +172,11 @@ Fedora's defaults, have only SPICE.
   live screenshot on the Summary page opens the console too.
 - Ctrl+Alt+Insert sends Ctrl+Alt+Del to the guest. VM > Send Key has the
   other combinations, such as Ctrl+Alt+F1 to F12.
-- Ctrl+Alt+Enter toggles full screen.
+- Ctrl+Alt+Enter toggles full screen. In full screen, Ctrl+Alt+Right and
+  Ctrl+Alt+Left switch to the next and previous open tab of a powered-on VM
+  showing its console.
+- Ctrl+Tab and Ctrl+Shift+Tab move to the next and previous tab, Home
+  included. While the VM has input they go to the VM instead.
 
 On this computer libvirt hands over the display directly. On `qemu+ssh://`
 hosts the console runs through `ssh -W` to the VM's VNC or SPICE port, with

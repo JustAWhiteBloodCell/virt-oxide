@@ -41,9 +41,10 @@ use crate::widgets::{button, caps_heading, dot, kv_row, mono};
 use crate::wizard::{NewVmWizard, WizardEvent, WizardHost};
 use crate::xml_history::{XmlHistoryDialog, XmlHistoryEvent};
 use crate::{
-    CloseTab, Dismiss, GrabConsole, NewVm, OpenPalette, OpenPreferences, OpenSettings,
-    OpenSnapshots, OpenVm, Pause, PopOutVm, PowerOff, PowerOn, Quit, ResetVm, RestartGuest,
-    SendCtrlAltDel, ShutDown, ToggleFullScreen, ToggleLibrary, TypeText,
+    CloseTab, Dismiss, GrabConsole, NewVm, NextTab, NextVm, OpenPalette, OpenPreferences,
+    OpenSettings, OpenSnapshots, OpenVm, Pause, PopOutVm, PowerOff, PowerOn, PreviousTab,
+    PreviousVm, Quit, ResetVm, RestartGuest, SendCtrlAltDel, ShutDown, ToggleFullScreen,
+    ToggleLibrary, TypeText,
 };
 use vo_core::hotkeys::Hotkey;
 use vo_core::palette::{Command, PaletteAction};
@@ -3254,7 +3255,12 @@ impl MainWindow {
 
     /// The console of the active tab, if it has one and shows it.
     pub fn active_console(&self) -> Option<Entity<ConsoleView>> {
-        let tab = &self.tabs[self.active?];
+        self.tab_console(self.active?)
+    }
+
+    /// The console VM tab `i` shows when it's open, if any.
+    fn tab_console(&self, i: usize) -> Option<Entity<ConsoleView>> {
+        let tab = &self.tabs[i];
         if tab.summary || tab.serial || self.popped.contains_key(&(tab.host, tab.name.clone())) {
             return None;
         }
@@ -3967,6 +3973,11 @@ impl MainWindow {
             .collect()
     }
 
+    /// The open VM tab, `None` for Home.
+    pub fn active_tab(&self) -> Option<usize> {
+        self.active
+    }
+
     pub fn active_tab_title(&self) -> &str {
         self.active.map_or("Home", |i| self.tabs[i].name.as_str())
     }
@@ -4135,6 +4146,42 @@ impl MainWindow {
             self.active = index;
             cx.notify();
         }
+    }
+
+    /// Opens the tab to the right of the open one (`forward`) or to its
+    /// left, going round through Home.
+    pub fn step_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let next = vo_core::tabs::step_tab(self.active, self.tabs.len(), forward);
+        self.select_tab(next, cx);
+    }
+
+    /// In full screen, shows the next (or previous) powered-on VM's
+    /// console in place of this one, as VMware's Ctrl+Alt+arrows do.
+    /// Out of full screen it does nothing.
+    pub fn step_powered_on(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.full_screen {
+            return;
+        }
+        let on: Vec<bool> = (0..self.tabs.len())
+            .map(|i| {
+                let tab = &self.tabs[i];
+                matches!(
+                    self.vm_state(tab.host, &tab.name),
+                    Some(PowerState::Running | PowerState::Paused)
+                ) && self.tab_console(i).is_some()
+            })
+            .collect();
+        let Some(next) = vo_core::tabs::step_powered_on(self.active, &on, forward) else {
+            return;
+        };
+        // The guest being left mustn't keep the keyboard.
+        if let Some(c) = self.active_console() {
+            c.update(cx, |c, cx| c.release(cx));
+        }
+        self.select_tab(Some(next), cx);
+        // The keyboard was in the console just hidden; the window keeps it,
+        // so the next press switches again.
+        window.focus(&self.focus, cx);
     }
 
     /// Closes VM tab `i`, hanging up its console.
@@ -6216,6 +6263,14 @@ impl Render for MainWindow {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::close_active))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(true, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.step_tab(false, cx)))
+            .on_action(
+                cx.listener(|this, _: &NextVm, window, cx| this.step_powered_on(true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &PreviousVm, window, cx| {
+                this.step_powered_on(false, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .on_action(cx.listener(|this, _: &NewVm, _, cx| this.open_new_vm(cx)))
             .on_action(cx.listener(|this, _: &OpenVm, window, cx| this.open_vm_file(window, cx)))

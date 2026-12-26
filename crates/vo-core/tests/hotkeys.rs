@@ -22,6 +22,16 @@ fn the_defaults_are_vmwares_shortcuts() {
         Some("Ctrl+Alt+Enter")
     );
     assert_eq!(k.label(Hotkey::Library).as_deref(), Some("F9"));
+    assert_eq!(k.label(Hotkey::NextTab).as_deref(), Some("Ctrl+Tab"));
+    assert_eq!(
+        k.label(Hotkey::PreviousTab).as_deref(),
+        Some("Ctrl+Shift+Tab")
+    );
+    assert_eq!(k.label(Hotkey::NextVm).as_deref(), Some("Ctrl+Alt+Right"));
+    assert_eq!(
+        k.label(Hotkey::PreviousVm).as_deref(),
+        Some("Ctrl+Alt+Left")
+    );
     assert_eq!(k.label(Hotkey::Preferences).as_deref(), Some("Ctrl+P"));
     assert_eq!(k.label(Hotkey::Reset), None);
     assert_eq!(k.release.label(), "Ctrl+Alt");

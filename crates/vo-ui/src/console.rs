@@ -873,10 +873,12 @@ pub fn keysym_for(key: &str, key_char: Option<&str>, mods: &Modifiers) -> Option
 /// Whether `k` is bound to a shortcut that works while a console has the
 /// grab (see `hotkeys::contexts`), or to the grab shortcut.
 fn console_shortcut(k: &Keystroke, cx: &gpui::App) -> bool {
-    let ours: [&dyn Action; 3] = [
+    let ours: [&dyn Action; 5] = [
         &crate::GrabConsole,
         &crate::SendCtrlAltDel,
         &crate::ToggleFullScreen,
+        &crate::NextVm,
+        &crate::PreviousVm,
     ];
     cx.key_bindings().borrow().bindings().any(|b| {
         b.match_keystrokes(std::slice::from_ref(k)) == Some(false)

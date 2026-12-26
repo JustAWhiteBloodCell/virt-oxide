@@ -34,6 +34,8 @@ fn action(h: Hotkey) -> Box<dyn Action> {
         GrabInput => Box::new(crate::GrabConsole),
         SendCtrlAltDel => Box::new(crate::SendCtrlAltDel),
         FullScreen => Box::new(crate::ToggleFullScreen),
+        NextVm => Box::new(crate::NextVm),
+        PreviousVm => Box::new(crate::PreviousVm),
         PowerOn => Box::new(crate::PowerOn),
         Pause => Box::new(crate::Pause),
         ShutDown => Box::new(crate::ShutDown),
@@ -47,6 +49,8 @@ fn action(h: Hotkey) -> Box<dyn Action> {
         NewVm => Box::new(crate::NewVm),
         OpenVm => Box::new(crate::OpenVm),
         CloseTab => Box::new(crate::CloseTab),
+        NextTab => Box::new(crate::NextTab),
+        PreviousTab => Box::new(crate::PreviousTab),
         Palette => Box::new(crate::OpenPalette),
         Library => Box::new(crate::ToggleLibrary),
         Preferences => Box::new(crate::OpenPreferences),
@@ -55,8 +59,10 @@ fn action(h: Hotkey) -> Box<dyn Action> {
 }
 
 /// Where each shortcut works. App shortcuts never fire while a console
-/// has the grab (every key goes to the guest then); Send Ctrl+Alt+Del and
-/// Full Screen do, as in VMware. A popped-out VM window takes the console's.
+/// has the grab (every key goes to the guest then, Ctrl+Tab included);
+/// Send Ctrl+Alt+Del, Full Screen and the full-screen VM switch do, as in
+/// VMware. A popped-out VM window takes the console's, but has no other
+/// VM to switch to.
 fn contexts(h: Hotkey) -> &'static [&'static str] {
     use Hotkey::*;
     match h {
@@ -65,6 +71,7 @@ fn contexts(h: Hotkey) -> &'static [&'static str] {
             "PopOut && !ConsoleGrabbed",
         ],
         SendCtrlAltDel | FullScreen => &["MainWindow && !RecordingShortcut", "PopOut"],
+        NextVm | PreviousVm => &["MainWindow && !RecordingShortcut"],
         _ => &["MainWindow && !ConsoleGrabbed && !RecordingShortcut"],
     }
 }

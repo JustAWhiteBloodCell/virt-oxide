@@ -459,7 +459,7 @@ impl Preferences {
             .child(release)
             .child(
                 section(&t, "SHORTCUTS")
-                    .child(hint(&t, "Click Change, then press the new keys. Esc stops without changing it. Shortcuts don't reach the app while a virtual machine has input, except Send Ctrl+Alt+Del and Full screen."))
+                    .child(hint(&t, "Click Change, then press the new keys. Esc stops without changing it. Shortcuts don't reach the app while a virtual machine has input, except Send Ctrl+Alt+Del, Full screen and the powered-on VM tab switch."))
                     .child(table),
             )
     }

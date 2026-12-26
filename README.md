@@ -184,6 +184,8 @@ in the guide.
 | Ctrl+Alt+Insert | Send Ctrl+Alt+Del to the VM |
 | Ctrl+Alt+Enter | Full screen console (and back) |
 | Ctrl+W | Close tab |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+Alt+Right / Ctrl+Alt+Left | Next / previous powered-on VM tab, in full screen |
 | F9 | Show or hide the library |
 | Ctrl+Q | Quit |
 | Ctrl+P | Preferences |

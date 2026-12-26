@@ -77,6 +77,20 @@ fn click(cx: &mut VisualTestContext, id: &str) {
     cx.run_until_parked();
 }
 
+/// Scrolls the open page down by `by` pixels, with the wheel over `over`.
+fn scroll_down(cx: &mut VisualTestContext, over: &str, by: f32) {
+    cx.run_until_parked();
+    let b = cx
+        .debug_bounds(Box::leak(over.to_owned().into_boxed_str()))
+        .unwrap_or_else(|| panic!("{over} is drawn"));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: b.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-by))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
 fn is_open(f: &mut Fixture) -> bool {
     f.view.read_with(f.cx, |w, _| w.preferences().is_some())
 }
@@ -231,6 +245,8 @@ fn a_shortcut_is_changed_by_pressing_the_new_keys(cx: &mut TestAppContext) {
     f.sent.0.borrow_mut().clear();
     open(&mut f);
     click(f.cx, "prefs-page-hot-keys");
+    // Power is below the console's shortcuts.
+    scroll_down(f.cx, "prefs-change-full-screen", 200.);
     click(f.cx, "prefs-change-power-on");
     let dialog = f.view.read_with(f.cx, |w, _| w.preferences()).unwrap();
     assert_eq!(

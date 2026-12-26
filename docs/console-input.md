@@ -29,8 +29,9 @@ CI's `console-session` job runs it.
 3. **A key pressed with the pointer over the console grabs**, and that key
    reaches the guest with the modifiers held with it (VMware's "Grab
    keyboard and mouse input on key press"). The app's shortcuts go to the
-   guest too, except Ctrl+G, Send Ctrl+Alt+Del and Full Screen, which work
-   as they do while grabbed. Modifiers alone grab nothing, so letting go of
+   guest too, except Ctrl+G, Send Ctrl+Alt+Del, Full Screen and the
+   full-screen switch between powered-on VM tabs, which work as they do
+   while grabbed. Modifiers alone grab nothing, so letting go of
    Ctrl+Alt over the console doesn't grab again. A dialog or the palette
    over the console keeps its keys.
    (`typing_with_the_pointer_over_the_console_sends_the_keys_to_the_vm`,

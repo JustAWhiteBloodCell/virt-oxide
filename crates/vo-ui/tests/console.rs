@@ -2214,3 +2214,106 @@ fn esc_over_an_ungrabbed_console_closes_an_open_menu(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     wait_for_input(&h, "win11-dev", |got| got.contains(&key(true, 0xff1b)));
 }
+
+/// win11-dev and arch-gpu both running, each open on its console, with
+/// arch-gpu's tab showing.
+fn two_consoles(
+    h: FakeHypervisor,
+    cx: &mut TestAppContext,
+) -> (Entity<MainWindow>, &mut VisualTestContext) {
+    let (view, cx) = window(h, cx);
+    open_console(&view, cx);
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    wait_until(&view, cx, "arch-gpu's console", |w, cx| {
+        w.active_tab() == Some(1) && w.active_console().is_some_and(|c| c.read(cx).has_picture())
+    });
+    (view, cx)
+}
+
+#[gpui::test]
+fn ctrl_tab_goes_round_the_tabs_but_reaches_a_grabbed_guest(cx: &mut TestAppContext) {
+    let h = fixtures::local_system().with_domain(fixtures::ARCH_GPU_XML, PowerState::Running);
+    let (view, cx) = two_consoles(h.clone(), cx);
+    let active = |view: &Entity<MainWindow>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |w, _| w.active_tab())
+    };
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(active(&view, cx), None, "after the last tab is Home");
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(active(&view, cx), Some(0));
+    cx.simulate_keystrokes("ctrl-shift-tab");
+    assert_eq!(active(&view, cx), None);
+    cx.simulate_keystrokes("ctrl-shift-tab");
+    assert_eq!(active(&view, cx), Some(1));
+
+    // Grabbed, Ctrl+Tab is the guest's (switching windows in it).
+    cx.simulate_keystrokes("ctrl-shift-tab");
+    assert_eq!(active(&view, cx), Some(0), "win11-dev, with a VNC display");
+    cx.simulate_keystrokes("ctrl-g");
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(active(&view, cx), Some(0), "the tab stayed");
+    wait_for_input(&h, "win11-dev", |got| got.contains(&key(true, 0xff09)));
+}
+
+#[gpui::test]
+fn ctrl_alt_arrows_switch_powered_on_vms_in_full_screen(cx: &mut TestAppContext) {
+    let h = fixtures::local_system().with_domain(fixtures::ARCH_GPU_XML, PowerState::Running);
+    let (view, cx) = two_consoles(h, cx);
+    let active = |view: &Entity<MainWindow>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |w, _| w.active_tab())
+    };
+    // Not full screen: nothing happens, as in VMware.
+    cx.simulate_keystrokes("ctrl-alt-right");
+    assert_eq!(active(&view, cx), Some(1));
+
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    assert!(view.read_with(cx, |w, _| w.full_screen()));
+    cx.simulate_keystrokes("ctrl-alt-right");
+    assert_eq!(active(&view, cx), Some(0), "round to the first");
+    assert!(
+        view.read_with(cx, |w, _| w.full_screen()),
+        "still full screen"
+    );
+    cx.simulate_keystrokes("ctrl-alt-left");
+    assert_eq!(active(&view, cx), Some(1));
+
+    // The grabbed guest being left lets go of the keyboard.
+    cx.simulate_keystrokes("ctrl-g");
+    let arch = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    assert!(arch.read_with(cx, |c, _| c.grabbed()));
+    cx.simulate_keystrokes("ctrl-alt-right");
+    assert_eq!(active(&view, cx), Some(0));
+    assert!(!arch.read_with(cx, |c, _| c.grabbed()));
+    assert!(view.read_with(cx, |w, _| w.full_screen()));
+
+    // With the pointer over the console (where it is in full screen),
+    // pressing them again switches instead of grabbing and typing them.
+    let b = cx.debug_bounds("console").expect("console drawn");
+    cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-alt-right");
+    assert_eq!(active(&view, cx), Some(1));
+    cx.simulate_keystrokes("ctrl-alt-left");
+    assert_eq!(active(&view, cx), Some(0));
+    let win = view.read_with(cx, |w, _| w.active_console()).unwrap();
+    assert!(!win.read_with(cx, |c, _| c.grabbed()), "nothing grabbed");
+    assert!(!arch.read_with(cx, |c, _| c.grabbed()), "nothing grabbed");
+}
+
+#[gpui::test]
+fn ctrl_alt_arrows_skip_a_vm_that_is_off(cx: &mut TestAppContext) {
+    // arch-gpu is off: its tab shows Summary, so there's nowhere to go.
+    let (view, cx) = window(fixtures::local_system(), cx);
+    open_console(&view, cx);
+    view.update(cx, |w, cx| w.request_open(0, "arch-gpu", cx));
+    wait_until(&view, cx, "arch-gpu's tab", |w, _| {
+        w.active_tab() == Some(1)
+    });
+    view.update(cx, |w, cx| w.select_tab(Some(0), cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    assert!(view.read_with(cx, |w, _| w.full_screen()));
+    cx.simulate_keystrokes("ctrl-alt-right ctrl-alt-left");
+    assert_eq!(view.read_with(cx, |w, _| w.active_tab()), Some(0));
+    assert!(view.read_with(cx, |w, _| w.full_screen()));
+}

@@ -26,6 +26,7 @@ pub mod saved_vm;
 pub mod snapshots;
 pub mod storage;
 pub mod summary;
+pub mod tabs;
 pub mod terminal;
 pub mod tray;
 pub mod usage;

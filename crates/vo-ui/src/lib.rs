@@ -36,6 +36,10 @@ actions!(
     virt_oxide,
     [
         CloseTab,
+        NextTab,
+        PreviousTab,
+        NextVm,
+        PreviousVm,
         NewVm,
         OpenVm,
         OpenSettings,

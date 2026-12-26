@@ -21,6 +21,8 @@ pub enum Hotkey {
     GrabInput,
     SendCtrlAltDel,
     FullScreen,
+    NextVm,
+    PreviousVm,
     // Power.
     PowerOn,
     Pause,
@@ -37,6 +39,8 @@ pub enum Hotkey {
     NewVm,
     OpenVm,
     CloseTab,
+    NextTab,
+    PreviousTab,
     Palette,
     Library,
     Preferences,
@@ -65,12 +69,14 @@ impl Group {
 
 impl Hotkey {
     /// Every one, in the order the Hot Keys page lists them.
-    pub fn all() -> [Self; 20] {
+    pub fn all() -> [Self; 24] {
         use Hotkey::*;
         [
             GrabInput,
             SendCtrlAltDel,
             FullScreen,
+            NextVm,
+            PreviousVm,
             PowerOn,
             Pause,
             ShutDown,
@@ -84,6 +90,8 @@ impl Hotkey {
             NewVm,
             OpenVm,
             CloseTab,
+            NextTab,
+            PreviousTab,
             Palette,
             Library,
             Preferences,
@@ -94,10 +102,11 @@ impl Hotkey {
     pub fn group(self) -> Group {
         use Hotkey::*;
         match self {
-            GrabInput | SendCtrlAltDel | FullScreen => Group::Console,
+            GrabInput | SendCtrlAltDel | FullScreen | NextVm | PreviousVm => Group::Console,
             PowerOn | Pause | ShutDown | PowerOff | Restart | Reset => Group::Power,
             Settings | Snapshots | TypeText | PopOut => Group::VirtualMachine,
-            NewVm | OpenVm | CloseTab | Palette | Library | Preferences | Quit => Group::App,
+            NewVm | OpenVm | CloseTab | NextTab | PreviousTab | Palette | Library | Preferences
+            | Quit => Group::App,
         }
     }
 
@@ -107,6 +116,8 @@ impl Hotkey {
             GrabInput => "Grab input (send keys and mouse to the VM)",
             SendCtrlAltDel => "Send Ctrl+Alt+Del",
             FullScreen => "Full screen",
+            NextVm => "Next powered-on VM tab (full screen)",
+            PreviousVm => "Previous powered-on VM tab (full screen)",
             PowerOn => "Power on",
             Pause => "Pause or resume",
             ShutDown => "Shut down guest",
@@ -120,6 +131,8 @@ impl Hotkey {
             NewVm => "New virtual machine",
             OpenVm => "Open a virtual machine",
             CloseTab => "Close tab",
+            NextTab => "Next tab",
+            PreviousTab => "Previous tab",
             Palette => "Command palette",
             Library => "Show or hide the library",
             Preferences => "Preferences",
@@ -134,6 +147,8 @@ impl Hotkey {
             GrabInput => "grab-input",
             SendCtrlAltDel => "send-ctrl-alt-del",
             FullScreen => "full-screen",
+            NextVm => "next-vm",
+            PreviousVm => "previous-vm",
             PowerOn => "power-on",
             Pause => "pause",
             ShutDown => "shut-down",
@@ -147,6 +162,8 @@ impl Hotkey {
             NewVm => "new-vm",
             OpenVm => "open-vm",
             CloseTab => "close-tab",
+            NextTab => "next-tab",
+            PreviousTab => "previous-tab",
             Palette => "palette",
             Library => "library",
             Preferences => "preferences",
@@ -165,6 +182,8 @@ impl Hotkey {
             GrabInput => "ctrl-g",
             SendCtrlAltDel => "ctrl-alt-insert",
             FullScreen => "ctrl-alt-enter",
+            NextVm => "ctrl-alt-right",
+            PreviousVm => "ctrl-alt-left",
             PowerOn => "ctrl-b",
             Pause => "ctrl-shift-p",
             ShutDown => "ctrl-e",
@@ -174,6 +193,8 @@ impl Hotkey {
             NewVm => "ctrl-n",
             OpenVm => "ctrl-o",
             CloseTab => "ctrl-w",
+            NextTab => "ctrl-tab",
+            PreviousTab => "ctrl-shift-tab",
             Palette => "ctrl-k",
             Library => "f9",
             Preferences => "ctrl-p",
