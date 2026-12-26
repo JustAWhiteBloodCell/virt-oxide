@@ -12,8 +12,8 @@ Boxes uses your user's own libvirt (`qemu:///session`). Add it with
 
 **Windows or macOS hosts?**
 No. virt-oxide manages Linux hosts running KVM/QEMU and FreeBSD hosts running
-bhyve. The app itself runs on Linux (X11 or Wayland), and there are builds
-for Windows and Apple silicon Macs to manage those hosts from.
+bhyve. The app itself runs on Linux (X11 or Wayland). Builds for Windows and
+Apple silicon Macs are paused for now.
 
 **Is there a release I can download?**
 Look on the [Releases page](https://github.com/justawhitebloodcell/virt-oxide/releases);

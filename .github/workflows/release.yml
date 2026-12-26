@@ -95,14 +95,10 @@ jobs:
       - name: Gather the packages
         run: |
           mkdir dist
-          # Not the RPM's debuginfo and debugsource: they are huge.
-          find artifacts -type f \( -name '*.AppImage' -o -name '*.zip' -o -name '*.rpm' \) \
-            ! -name '*-debuginfo-*' ! -name '*-debugsource-*' -exec mv -t dist {} +
+          # CI builds only the AppImage for now.
+          find artifacts -type f -name '*.AppImage' -exec mv -t dist {} +
           cd dist
-          for p in '*-x86_64.AppImage' '*.x86_64.rpm' '*-macos-arm64.zip' '*-windows-x86_64.zip'; do
-            # One of each, or the release would be missing a platform.
-            [ "$(find . -name "$p" | wc -l)" = 1 ] || { echo "expected one $p"; ls -l; exit 1; }
-          done
+          [ "$(find . -name '*-x86_64.AppImage' | wc -l)" = 1 ] || { echo "expected one AppImage"; ls -l; exit 1; }
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
       - name: Make the draft release

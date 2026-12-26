@@ -99,8 +99,8 @@ UI never waits on libvirt.
 `packaging/rpm/build.sh` builds a Fedora RPM with every crate vendored, so
 `rpmbuild` itself needs no network (the same sources work on Copr;
 `build.sh --srpm` makes just the source RPM, which is what
-[Copr](#copr-maintainer) runs). CI builds the RPM on every push
-as the `fedora-rpm` artifact.
+[Copr](#copr-maintainer) runs). CI builds only the AppImage for now, as the
+`appimage` artifact.
 
 ## Versions and releases
 

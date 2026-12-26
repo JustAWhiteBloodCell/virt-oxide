@@ -100,17 +100,7 @@ For everything else, or a single version without updates:
 
 | System | Download | To run it |
 | --- | --- | --- |
-| Fedora (x86_64) | `virt-oxide-*.x86_64.rpm` | `sudo dnf install ./virt-oxide-*.x86_64.rpm` |
-| Other Linux (x86_64, glibc 2.35 or newer) | `virt-oxide-*-x86_64.AppImage` | `chmod +x virt-oxide-*.AppImage`, then open it |
-| Windows (x86_64) | `virt-oxide-*-windows-x86_64.zip` | Unzip it and open `virt-oxide.exe` |
-| macOS (Apple silicon) | `virt-oxide-*-macos-arm64.zip` | `brew install libvirt`, unzip it and open `virt-oxide.app` |
-
-The Windows and macOS builds aren't signed, so the first time you open them:
-
-- **Windows** says it protected your PC. Click **More info**, then
-  **Run anyway**.
-- **macOS** refuses to open it. Go to **System Settings > Privacy &
-  Security** and click **Open Anyway**.
+| Linux (x86_64, glibc 2.35 or newer) | `virt-oxide-*-x86_64.AppImage` | `chmod +x virt-oxide-*.AppImage`, then open it |
 
 To check a download on Linux, put `SHA256SUMS` from the same release beside it
 and run `sha256sum --check --ignore-missing SHA256SUMS`.
@@ -203,7 +193,8 @@ Hot Keys.
 
 ## Known limitations
 
-- The Windows and macOS builds aren't signed, and there is no Intel Mac build.
+- Releases have only the Linux AppImage for now; macOS and Windows builds
+  are paused.
 - The SPICE client doesn't do TLS-only ports or USB redirection yet. Sound
   plays only from SPICE displays (not VNC), and only the guest's output, not
   its microphone.
