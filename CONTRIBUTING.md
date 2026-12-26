@@ -173,8 +173,8 @@ workflow for any of them, so push the newest on its own.
 [Copr](https://copr.fedorainfracloud.org/coprs/whitebloodcell/virt-oxide/) builds the RPM for Fedora whenever a
 version is tagged, and `dnf` updates everyone who enabled the project. It
 clones the repository, runs `.copr/Makefile` to make the source RPM (that step
-has network, for the crates), then builds it without. CI's `rpm` job runs the
-same Makefile.
+has network, for the crates), then builds it without. CI doesn't run that Makefile
+for now.
 
 To set it up once:
 
