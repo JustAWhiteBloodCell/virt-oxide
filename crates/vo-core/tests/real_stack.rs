@@ -1171,24 +1171,44 @@ fn virsh(args: &[&str]) -> String {
 }
 
 /// A network adapter change saved in Settings while the VM runs reaches
-/// the running VM: disconnected and moved from NAT to a bridge at once.
+/// the running VM: disconnected and moved from a virtual network to a
+/// bridge at once.
 /// A new adapter model is one QEMU can't take live; it's saved, and the
 /// app says it waits for the next power on.
 #[test]
 fn a_running_vms_network_change_from_settings_reaches_the_running_vm() {
     let mut hv = real_or_skip!();
     let ty = domain_type(&hv);
+    // A network of its own: not every host has libvirt's "default" (Fedora's
+    // libvirt-daemon-kvm doesn't bring it).
+    let bridge = "vorealbr0".to_owned();
+    let net_xml = std::env::temp_dir().join("vo-real-live-net.xml");
+    std::fs::write(
+        &net_xml,
+        format!("<network><name>vo-real-live</name><bridge name='{bridge}'/></network>"),
+    )
+    .unwrap();
+    let _ = std::process::Command::new("virsh")
+        .args(["-c", &std::env::var("VO_REAL_LIBVIRT").unwrap()])
+        .args(["net-destroy", "vo-real-live"])
+        .output();
+    virsh(&["net-create", net_xml.to_str().unwrap()]);
+    struct DropNet;
+    impl Drop for DropNet {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("virsh")
+                .args(["-c", &std::env::var("VO_REAL_LIBVIRT").unwrap()])
+                .args(["net-destroy", "vo-real-live"])
+                .output();
+        }
+    }
+    let _net = DropNet;
     let base = format!(
         "<domain type='{ty}'><name>vo-real-live-nic</name><memory unit='MiB'>64</memory>\
          <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
-         <interface type='network'><source network='default'/><model type='virtio'/></interface>\
+         <interface type='network'><source network='vo-real-live'/><model type='virtio'/></interface>\
          </devices></domain>"
     );
-    let bridge = vo_model::network::Network::parse(&virsh(&["net-dumpxml", "default"]))
-        .expect("the default network parses")
-        .bridge()
-        .expect("the default network has a bridge")
-        .to_owned();
     let mut c = Cleanup(&mut hv, Vec::new());
     c.define(&base).expect("the starting point is valid");
     c.0.start("vo-real-live-nic").expect("starts");
