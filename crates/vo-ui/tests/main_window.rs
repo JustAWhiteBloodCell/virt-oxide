@@ -321,3 +321,120 @@ fn library_host_controls_under_the_pointer() {
     );
     assert_snapshot!("library_host_controls_hovered", image);
 }
+
+/// A window with tabs for 30 VMs, more than fit across it.
+fn many_tabs(cx: &mut TestAppContext) -> (gpui::Entity<MainWindow>, &mut gpui::VisualTestContext) {
+    use vo_core::library::{HostKind, HostNode, HostStatus, VmNode};
+    cx.update(vo_ui::init_components);
+    let vms = (0..30)
+        .map(|i| VmNode {
+            name: format!("vm-number-{i:02}"),
+            state: vo_model::PowerState::ShutOff,
+            gpu: false,
+            autostart: false,
+        })
+        .collect();
+    let hosts = vec![HostNode {
+        label: "big".into(),
+        kind: HostKind::System,
+        status: HostStatus::Connected,
+        vms,
+    }];
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(hosts, cx);
+        w.set_link(0, Rc::new(Recorder::default()));
+        w
+    });
+    view.update(cx, |w, cx| {
+        for i in 0..30 {
+            w.request_open(0, &format!("vm-number-{i:02}"), cx);
+        }
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn wheel(cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>, dx: f32, dy: f32) {
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(dx), px(dy))),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: Default::default(),
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_tabs_scroll_sideways_when_there_are_more_than_fit(cx: &mut TestAppContext) {
+    let (view, cx) = many_tabs(cx);
+    let strip = cx.debug_bounds("tab-strip").expect("tab strip drawn");
+    // The tab just opened is scrolled into view; the first ones are off to
+    // the left.
+    let last = cx.debug_bounds("tab-29").expect("last tab drawn");
+    assert!(last.right() <= strip.right(), "{last:?} in {strip:?}");
+    let home = cx.debug_bounds("tab-home").expect("home drawn");
+    assert!(home.right() < strip.left(), "scrolled off: {home:?}");
+    // Tabs keep their width instead of squashing to fit.
+    let first = cx.debug_bounds("tab-0").expect("first tab drawn");
+    assert!(first.size.width > px(60.), "{first:?}");
+    // A mouse wheel (up/down) over the strip scrolls it back to the start.
+    wheel(cx, strip.center(), 0., 5000.);
+    let home = cx.debug_bounds("tab-home").expect("home drawn");
+    assert!(home.left() >= strip.left(), "back at the start: {home:?}");
+    // A touchpad's sideways swipe scrolls it too.
+    wheel(cx, strip.center(), -5000., 0.);
+    let last = cx.debug_bounds("tab-29").expect("last tab drawn");
+    assert!(last.right() <= strip.right(), "at the end: {last:?}");
+    // Switching to a tab that is off to the side brings it into view, and
+    // clicking it works.
+    view.update(cx, |w, cx| w.select_tab(Some(0), cx));
+    cx.run_until_parked();
+    let first = cx.debug_bounds("tab-0").expect("first tab drawn");
+    assert!(first.left() >= strip.left(), "{first:?} in {strip:?}");
+    wheel(cx, strip.center(), -5000., 0.);
+    let b = cx.debug_bounds("tab-28").expect("drawn");
+    cx.simulate_click(b.center(), Modifiers::none());
+    cx.run_until_parked();
+    view.read_with(cx, |w, _| assert_eq!(w.active_tab_title(), "vm-number-28"));
+}
+
+/// More tabs than fit, scrolled part way back with the wheel: tabs keep
+/// their width and are cut off at the strip's edges.
+#[test]
+fn main_window_many_tabs() {
+    use vo_core::library::{HostKind, HostNode, HostStatus, VmNode};
+    let mut s = snap();
+    let vms: Vec<VmNode> = (0..30)
+        .map(|i| VmNode {
+            name: format!("vm-number-{i:02}"),
+            state: vo_model::PowerState::ShutOff,
+            gpu: false,
+            autostart: false,
+        })
+        .collect();
+    let hosts = vec![HostNode {
+        label: "big".into(),
+        kind: HostKind::System,
+        status: HostStatus::Connected,
+        vms,
+    }];
+    let image = s.render_after(
+        size(px(1280.), px(800.)),
+        move |_, cx| {
+            cx.new(|cx| {
+                let mut w = MainWindow::new(hosts, cx);
+                for i in 0..30 {
+                    w.open_vm(&format!("vm-number-{i:02}"), fixtures::WIN11_XML, cx);
+                }
+                w
+            })
+        },
+        vec![gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+            position: gpui::point(px(900.), px(98.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(600.))),
+            ..Default::default()
+        })],
+    );
+    assert_snapshot!("main_window_many_tabs", image);
+}

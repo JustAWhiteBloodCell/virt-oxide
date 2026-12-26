@@ -620,3 +620,61 @@ fn main_window_host_lost() {
     });
     assert_snapshot!("main_window_host_lost", image);
 }
+
+#[gpui::test]
+fn a_hosts_menu_opens_new_vm_on_that_host(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx, "menu-new-vm");
+    // Not until the host is connected.
+    right_click(cx, "library-host-1");
+    assert!(!menu_item_enabled(&view, cx, "new-vm"));
+    click(cx, "host-menu-connect");
+    wait(&view, cx, 1, HostStatus::Connected);
+    host_menu(cx, 1, "new-vm");
+    let wizard = view
+        .read_with(cx, |w, _| w.new_vm_wizard())
+        .expect("the wizard opened");
+    assert_eq!(wizard.read_with(cx, |w, _| w.host().index), 1, "on nas");
+    // File > New VM from Home still starts on this computer.
+    view.update(cx, |w, cx| w.open_new_vm(cx));
+    let wizard = view.read_with(cx, |w, _| w.new_vm_wizard()).unwrap();
+    assert_eq!(wizard.read_with(cx, |w, _| w.host().index), 0);
+}
+
+#[gpui::test]
+fn this_computer_can_be_set_to_wait_to_be_connected(cx: &mut TestAppContext) {
+    let (_view, cx, file) = window(cx, "local-manual");
+    host_menu(cx, 0, "autoconnect");
+    let saved = HostsFile::at(&file).entries().unwrap();
+    assert_eq!(saved[0].uri, "qemu:///system");
+    assert!(!saved[0].autoconnect, "saved as connect by hand");
+}
+
+#[gpui::test]
+fn this_computer_saved_as_by_hand_waits_at_start(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(vo_ui::init_components);
+    let dir = std::env::temp_dir().join(format!("vo-conns-local-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("hosts");
+    HostsFile::at(&file)
+        .set_entries(&[SavedHost {
+            uri: "qemu:///system".into(),
+            autoconnect: false,
+        }])
+        .unwrap();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut w = MainWindow::new(Vec::new(), cx);
+        w.set_connector(connector());
+        let file = HostsFile::at(file);
+        for h in file.entries().unwrap() {
+            w.add_saved_host(&h, cx);
+        }
+        w.set_hosts_file(file);
+        w
+    });
+    cx.run_until_parked();
+    assert_eq!(status(&view, cx, 0), HostStatus::Disconnected);
+    host_menu(cx, 0, "connect");
+    wait(&view, cx, 0, HostStatus::Connected);
+}

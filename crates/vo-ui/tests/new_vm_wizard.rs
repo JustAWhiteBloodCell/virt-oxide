@@ -1396,3 +1396,36 @@ fn a_detected_iso_shuts_other_and_shows_as_its_chip(cx: &mut TestAppContext) {
         Some("win11".into())
     );
 }
+
+#[gpui::test]
+fn many_hosts_wrap_and_the_page_scrolls_to_every_one(cx: &mut TestAppContext) {
+    let hosts: Vec<WizardHost> = (0..24)
+        .map(|i| WizardHost {
+            index: i,
+            label: format!("lab-server-{i:02}.example.net"),
+            ..remote_host()
+        })
+        .collect();
+    let (view, cx, _) = wizard_with(cx, hosts);
+    cx.simulate_resize(size(px(900.), px(560.)));
+    cx.run_until_parked();
+    let page = cx.debug_bounds("wizard-page").expect("page drawn");
+    // Every host's chip stays inside the page sideways: they wrap.
+    for i in 0..24 {
+        let id: &'static str = Box::leak(format!("wizard-host-{i}").into_boxed_str());
+        let b = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} drawn"));
+        assert!(
+            b.left() >= page.left() && b.right() <= page.right(),
+            "{id} {b:?} runs off {page:?}"
+        );
+    }
+    // The page scrolls down to the end, and the last host can be picked.
+    cx.simulate_event(gpui::ScrollEvent {
+        position: page.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-5000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    click(cx, "wizard-host-23");
+    assert_eq!(view.read_with(cx, |w, _| w.host().index), 23);
+}

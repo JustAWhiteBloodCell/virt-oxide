@@ -286,6 +286,12 @@ pub struct MainWindow {
     /// The VM tab that was right-clicked, and where: its tab menu shows
     /// there.
     tab_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    /// The tab strip's sideways scroll, once there are more tabs than fit.
+    tab_scroll: gpui::ScrollHandle,
+    /// The active tab and tab count the strip last scrolled into view, so
+    /// it brings a newly shown tab into view without undoing the user's
+    /// own scrolling at every redraw.
+    tab_revealed: Cell<Option<(Option<usize>, usize)>>,
     /// The library host that was right-clicked, and where: its host menu
     /// shows there.
     host_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
@@ -395,6 +401,8 @@ impl MainWindow {
             renaming: Vec::new(),
             context_menu: None,
             tab_menu: None,
+            tab_scroll: gpui::ScrollHandle::new(),
+            tab_revealed: Cell::new(None),
             host_menu: None,
             usb_menu: false,
             browser: None,
@@ -795,6 +803,12 @@ impl MainWindow {
         let saved = self.uris[h].is_some();
         vec![
             (
+                "new-vm",
+                "New Virtual Machine…",
+                status == HostStatus::Connected && self.links[h].is_some(),
+                None,
+            ),
+            (
                 "connect",
                 if status == HostStatus::Offline {
                     "Reconnect"
@@ -840,6 +854,7 @@ impl MainWindow {
     fn run_host_menu(&mut self, h: usize, id: &str, cx: &mut Context<Self>) {
         self.host_menu = None;
         match id {
+            "new-vm" => self.open_new_vm_on(Some(h), cx),
             "connect" => self.connect_host(h, cx),
             "disconnect" => self.disconnect_host(h, cx),
             "autoconnect" => {
@@ -872,9 +887,10 @@ impl MainWindow {
                 .children(entries.into_iter().map(|(item, label, enabled, tick)| {
                     let id = format!("host-menu-{item}");
                     div()
-                        .when(matches!(item, "autoconnect" | "move-up" | "remove"), |d| {
-                            d.border_t_1().border_color(t.border).mt(px(4.)).pt(px(4.))
-                        })
+                        .when(
+                            matches!(item, "connect" | "autoconnect" | "move-up" | "remove"),
+                            |d| d.border_t_1().border_color(t.border).mt(px(4.)).pt(px(4.)),
+                        )
                         .child(
                             div()
                                 .id(SharedString::from(id.clone()))
@@ -2210,8 +2226,6 @@ impl MainWindow {
         .detach();
     }
 
-    /// Opens the New Virtual Machine wizard on the active tab's host, or
-    /// the first connected one.
     /// VMware's File > Open: choose a VM on this computer. A .vmx or .ova
     /// opens the New VM wizard to import it; a VM saved to a folder (its
     /// .xml) is copied back into this computer's storage; any other
@@ -2298,7 +2312,16 @@ impl MainWindow {
         }
     }
 
+    /// Opens the New Virtual Machine wizard on the active tab's host, or
+    /// this computer's system host when Home is showing.
     pub fn open_new_vm(&mut self, cx: &mut Context<Self>) {
+        self.open_new_vm_on(None, cx);
+    }
+
+    /// Opens the New Virtual Machine wizard on host `host` (a library
+    /// index; a host's right-click menu), or as [`Self::open_new_vm`] does
+    /// when `None`. Another connected host can still be picked in it.
+    pub fn open_new_vm_on(&mut self, host: Option<usize>, cx: &mut Context<Self>) {
         let hosts: Vec<WizardHost> = self
             .host_order
             .iter()
@@ -2318,10 +2341,14 @@ impl MainWindow {
             cx.notify();
             return;
         }
-        // The open VM's host, else this computer's system host.
-        let start = self
-            .active
-            .and_then(|i| hosts.iter().position(|h| h.index == self.tabs[i].host))
+        // The host asked for, else the open VM's host, else this
+        // computer's system host.
+        let start = host
+            .and_then(|h| hosts.iter().position(|w| w.index == h))
+            .or_else(|| {
+                self.active
+                    .and_then(|i| hosts.iter().position(|h| h.index == self.tabs[i].host))
+            })
             .or_else(|| {
                 hosts
                     .iter()
@@ -5029,6 +5056,7 @@ impl MainWindow {
             div()
                 .id(SharedString::from(id))
                 .debug_selector(move || sel.clone())
+                .flex_none()
                 .h(px(32.))
                 .px(px(12.))
                 .flex()
@@ -5073,7 +5101,23 @@ impl MainWindow {
                     )
                 })
         };
+        // A tab that has just been opened or switched to is scrolled into
+        // view (Home is the strip's first child, VM tab `i` the next ones).
+        let shown = (self.active, self.tabs.len());
+        if self.tab_revealed.get() != Some(shown) {
+            self.tab_revealed.set(Some(shown));
+            self.tab_scroll
+                .scroll_to_item(self.active.map_or(0, |i| i + 1));
+        }
+        // More tabs than fit scroll sideways, by the wheel or touchpad over
+        // the strip. (No scrollbar: gpui-component's bar is drawn inside the
+        // scrolling element and showed full width even with nothing to
+        // scroll.)
         div()
+            .id("tab-strip")
+            .debug_selector(|| "tab-strip".to_owned())
+            .flex_none()
+            .w_full()
             .flex()
             .gap(px(2.))
             .px(px(8.))
@@ -5081,6 +5125,8 @@ impl MainWindow {
             .bg(t.panel)
             .border_b_1()
             .border_color(t.border)
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
             .child(tab(None, "Home".into(), None, self.active.is_none()))
             .children(self.tabs.iter().enumerate().map(|(i, vm)| {
                 tab(
