@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        17
+Version:        18
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Sat Dec 26 2026 virt-oxide contributors - 18-1
+- Deleting a VM whose ZFS volume has ZFS snapshots no longer half-fails: the Delete dialog shows that volume unticked and kept, Delete Anyway removes the VM and leaves the volume and its snapshots, and an error names the snapshots that kept a disk.
+
 * Sat Dec 26 2026 virt-oxide contributors - 17-1
 - Network changes saved in VM Settings now reach a running VM: Connected, and moving between NAT, virtual networks and bridges. The Network adapter page marks settings that change while the VM runs in orange and those that wait for the next power on in blue.
 

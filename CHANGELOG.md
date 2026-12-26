@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v18
+
+- Deleting a VM whose ZFS volume has ZFS snapshots no longer half-fails: the Delete dialog shows that volume unticked and kept, Delete Anyway removes the VM and leaves the volume and its snapshots, and an error names the snapshots that kept a disk.
+
 ## v17
 
 - Network changes saved in VM Settings now reach a running VM: Connected, and moving between NAT, virtual networks and bridges. The Network adapter page marks settings that change while the VM runs in orange and those that wait for the next power on in blue.
