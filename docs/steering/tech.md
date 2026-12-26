@@ -6,7 +6,8 @@ inclusion: always
 
 - Rust (see `rust-toolchain.toml`), GPUI for the UI, libvirt through the
   `virt` crate, own VNC and SPICE clients.
-- Linux is the main platform. CI also builds macOS and Windows.
+- Linux is the main platform. CI builds only the AppImage for now; the macOS,
+  Windows and RPM scripts in `packaging/` are kept but not run in CI.
 - Checks before every push:
 
   ```
