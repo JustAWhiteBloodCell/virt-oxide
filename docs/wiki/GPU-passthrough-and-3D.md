@@ -11,7 +11,9 @@ A VM can get graphics acceleration two ways, both under
 ![Display and GPU settings](https://raw.githubusercontent.com/justawhitebloodcell/virt-oxide/main/crates/vo-ui/tests/snapshots/settings_display_page.png)
 
 The guide's [Display and GPU](https://github.com/justawhitebloodcell/virt-oxide/blob/main/docs/guide.md#display-and-gpu) section covers the
-settings themselves. This page is about getting the host and guest ready.
+settings themselves. This page is about getting the host and guest ready;
+[Set Up 3D Acceleration](Set-Up-3D-Acceleration) gets a host ready for virgl
+and Venus for you.
 
 ## virgl and Venus
 

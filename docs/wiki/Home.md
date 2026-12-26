@@ -16,6 +16,7 @@ the user guide.
 | Find where VMware's features went | [Coming from VMware Workstation](Coming-from-VMware-Workstation) |
 | Pass a GPU through, or give a VM 3D | [GPU passthrough and 3D](GPU-passthrough-and-3D) |
 | Know what Venus costs in security | [Venus and the QEMU sandbox](Venus-and-the-QEMU-sandbox) |
+| Get a host ready for virgl and Venus, or run the setup by hand | [Set Up 3D Acceleration](Set-Up-3D-Acceleration) |
 | Fix something that isn't working | [Troubleshooting](Troubleshooting) |
 | Quick answers | [FAQ](FAQ) |
 | Fix or add a page here | [Editing this wiki](Editing-this-wiki) |

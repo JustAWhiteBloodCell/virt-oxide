@@ -102,6 +102,7 @@ impl Host3dDialog {
     /// The fix ran: on success, what the host has now.
     pub fn set_applied(&mut self, result: Result<Probe, String>, cx: &mut Context<Self>) {
         self.applying = false;
+        self.copied = false;
         self.page = Host3dPage::Done;
         match result {
             Ok(p) => {
@@ -293,7 +294,7 @@ impl Host3dDialog {
         let how = if self.local {
             "These commands run as root on this computer: you'll be asked for your password."
         } else {
-            "These commands run as root on the host, with sudo over ssh. If sudo there wants a password, copy them and run them on the host."
+            "These commands run as root on the host, with sudo over ssh. sudo can't ask for a password over ssh: if it wants one, Set Up stops and says how to run them in a terminal instead."
         };
         let body = div()
             .flex_1()
@@ -326,23 +327,7 @@ impl Host3dDialog {
                 .active(|s| s.opacity(0.75))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go(Host3dPage::Check, cx)))
                 .into_any_element(),
-            button(
-                &t,
-                if self.copied {
-                    "Copied"
-                } else {
-                    "Copy Commands"
-                },
-            )
-            .id("host3d-copy")
-            .debug_selector(|| "host3d-copy".into())
-            .active(|s| s.opacity(0.75))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                this.copied = true;
-                cx.notify();
-            }))
-            .into_any_element(),
+            self.copy_button(copy, cx).into_any_element(),
             primary_button(
                 &t,
                 if self.applying {
@@ -413,7 +398,8 @@ impl Host3dDialog {
                     .into_any_element()
             }
         };
-        let buttons = vec![
+        let failed = matches!(self.applied, Some(Err(_)));
+        let mut buttons = vec![
             button(&t, "Back")
                 .id("host3d-back")
                 .debug_selector(|| "host3d-back".into())
@@ -423,14 +409,53 @@ impl Host3dDialog {
                     this.go(Host3dPage::Check, cx)
                 }))
                 .into_any_element(),
+        ];
+        if failed {
+            let copy = self.script().unwrap_or_default();
+            buttons.push(self.copy_button(copy, cx).into_any_element());
+            buttons.push(
+                button(&t, "Check Again")
+                    .id("host3d-recheck")
+                    .debug_selector(|| "host3d-recheck".into())
+                    .active(|s| s.opacity(0.75))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.applied = None;
+                        this.probe = None;
+                        this.go(Host3dPage::Check, cx);
+                        cx.emit(Host3dEvent::Recheck);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        buttons.push(
             primary_button(&t, "Close")
                 .id("host3d-close")
                 .debug_selector(|| "host3d-close".into())
                 .active(|s| s.opacity(0.75))
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Host3dEvent::Close)))
                 .into_any_element(),
-        ];
+        );
         (body, buttons)
+    }
+
+    /// Copy Commands: puts `script` on the clipboard.
+    fn copy_button(&self, script: String, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        button(
+            &self.theme,
+            if self.copied {
+                "Copied"
+            } else {
+                "Copy Commands"
+            },
+        )
+        .id("host3d-copy")
+        .debug_selector(|| "host3d-copy".into())
+        .active(|s| s.opacity(0.75))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(script.clone()));
+            this.copied = true;
+            cx.notify();
+        }))
     }
 }
 
@@ -523,6 +548,19 @@ impl Render for Host3dDialog {
                 },
             )
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-            .child(div().flex().justify_end().gap(px(8.)).children(buttons))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        button(&t, "Help")
+                            .id("host3d-help")
+                            .debug_selector(|| "host3d-help".into())
+                            .active(|s| s.opacity(0.75))
+                            .on_click(|_, _, cx| cx.open_url(vo_core::host_3d::SETUP_DOCS_URL)),
+                    )
+                    .child(div().flex_1())
+                    .children(buttons),
+            )
     }
 }

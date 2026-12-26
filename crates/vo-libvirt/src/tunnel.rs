@@ -78,7 +78,8 @@ impl SshTarget {
         })
     }
 
-    fn destination(&self) -> String {
+    /// `user@host`, or `host` when the URI names no user.
+    pub fn destination(&self) -> String {
         match &self.user {
             Some(u) => format!("{u}@{}", self.host),
             None => self.host.clone(),

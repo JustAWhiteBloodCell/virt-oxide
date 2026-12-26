@@ -178,6 +178,11 @@ fn a_setup_that_fails_says_why_and_can_go_back(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("host3d-failed").is_some());
+    assert!(
+        cx.debug_bounds("host3d-copy").is_some(),
+        "the commands can be copied to run by hand"
+    );
+    assert!(cx.debug_bounds("host3d-recheck").is_some());
     click(cx, "host3d-back");
     let d = dialog(&view, cx);
     assert_eq!(d.read_with(cx, |d, _| d.page()), Host3dPage::Check);
@@ -341,4 +346,79 @@ fn powering_on_a_venus_vm_without_the_current_wrapper_opens_3d_setup(cx: &mut Te
             .borrow()
             .contains(&HostCommand::Start("arch-gpu".into()))
     );
+}
+
+/// Will: "it should have documentation around it and the 3d setup wizard
+/// should link the wiki". Help, on every page, opens the wiki's page.
+#[gpui::test]
+fn every_page_of_3d_setup_has_help(cx: &mut TestAppContext) {
+    let (view, cx, _sent) = window(cx);
+    view.update(cx, |w, cx| {
+        w.open_host_3d(0, None, cx);
+        w.apply(0, HostEvent::Host3d(Ok(fresh_fedora())), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("host3d-help").is_some(), "on Check");
+    click(cx, "host3d-next");
+    assert!(cx.debug_bounds("host3d-help").is_some(), "on Review");
+    click(cx, "host3d-apply");
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Host3dApplied(Err("sudo wants a password.".into())),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("host3d-help").is_some(), "on Done");
+    click(cx, "host3d-help");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some(vo_core::host_3d::SETUP_DOCS_URL)
+    );
+}
+
+/// After running it by hand, Check Again on the failed Done page reads the
+/// host again.
+#[gpui::test]
+fn check_again_after_a_failed_setup_reads_the_host_again(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    view.update(cx, |w, cx| {
+        w.open_host_3d(0, None, cx);
+        w.apply(0, HostEvent::Host3d(Ok(fresh_fedora())), cx);
+    });
+    click(cx, "host3d-next");
+    click(cx, "host3d-apply");
+    view.update(cx, |w, cx| {
+        w.apply(
+            0,
+            HostEvent::Host3dApplied(Err("sudo wants a password.".into())),
+            cx,
+        )
+    });
+    sent.0.borrow_mut().clear();
+    click(cx, "host3d-recheck");
+    let d = dialog(&view, cx);
+    assert_eq!(d.read_with(cx, |d, _| d.page()), Host3dPage::Check);
+    assert_eq!(*sent.0.borrow(), [HostCommand::Probe3d]);
+}
+
+/// Set Up stopped because sudo on a remote host wants a password: the
+/// steps to run it by hand, with Copy Commands and Check Again beside them.
+#[test]
+fn host_3d_needs_a_password() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(760.), px(600.)), move |_, cx| {
+        let mut d = Host3dDialog::new("vm-host (qemu+ssh)".into(), false, None);
+        d.set_probe(Ok(fresh_fedora()), cx);
+        d.set_applied(
+            Err(vo_core::host_3d::by_hand_steps(
+                "qemu+ssh://will@vm-host/system",
+                "sudo on this host wants a password, which virt-oxide can't type over ssh.",
+            )),
+            cx,
+        );
+        d
+    });
+    assert_snapshot!("host_3d_needs_a_password", image);
 }

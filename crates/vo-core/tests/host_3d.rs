@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use vo_core::host_3d::{
-    Fix, PROBE_SCRIPT, Probe, RenderNode, State, Step, StepId, apparmor_rules, fix_script,
-    is_3d_start_error, qemu_wrapper, steps,
+    Fix, PROBE_MARK, PROBE_SCRIPT, Probe, RenderNode, State, Step, StepId, apparmor_rules,
+    by_hand_command, by_hand_steps, fix_script, is_3d_start_error, qemu_wrapper, steps,
+    sudo_wants_password,
 };
 
 /// A scratch directory for one test, empty.
@@ -285,7 +286,18 @@ fn an_ubuntu_with_venus_needs_apparmor_rules_and_the_qemu_wrapper() {
 /// commands that change the system (dnf, apt-get, usermod, semodule,
 /// systemctl) logging what they were asked instead.
 fn run_fix(root: &Path, script: &str) -> (String, String) {
+    run_fix_with(root, script, &["-s"])
+}
+
+/// [`run_fix`], with `sh` given `args` (the script still on its stdin) and
+/// `sudo` stubbed to log and run its command.
+fn run_fix_with(root: &Path, script: &str, args: &[&str]) -> (String, String) {
     let bin = root.join("stub-bin");
+    executable(
+        root,
+        "/stub-bin/sudo",
+        "#!/bin/sh\necho \"sudo $*\" >> \"$ROOT/log\"\nif [ \"$1\" = -v ]; then exit 0; fi\nexec \"$@\"\n",
+    );
     for cmd in ["dnf", "apt-get", "usermod", "semodule", "systemctl"] {
         executable(
             root,
@@ -294,7 +306,7 @@ fn run_fix(root: &Path, script: &str) -> (String, String) {
         );
     }
     let mut child = Command::new("sh")
-        .arg("-s")
+        .args(args)
         .env("ROOT", root)
         .env(
             "PATH",
@@ -758,4 +770,56 @@ fn a_changed_qemu_wrapper_is_installed_again() {
         (2, 0x8e9b_32aa_01b4_f390),
         "the wrapper changed: raise WRAPPER_VERSION, then this hash"
     );
+}
+
+/// sudo -n's complaint when it wants a password: classic sudo's, and
+/// sudo-rs's (Ubuntu's default), which Will's host printed raw.
+#[test]
+fn sudo_wanting_a_password_is_recognised_in_both_wordings() {
+    assert!(sudo_wants_password("sudo: a password is required\n"));
+    assert!(sudo_wants_password(
+        "sudo: interactive authentication is required\n"
+    ));
+    assert!(sudo_wants_password(
+        "sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper\n"
+    ));
+    assert!(!sudo_wants_password(
+        "E: Unable to locate package qemu-system-modules-opengl\n"
+    ));
+}
+
+#[test]
+fn the_by_hand_command_logs_in_as_the_connection_does() {
+    assert_eq!(
+        by_hand_command("qemu+ssh://will@vm-host:2222/system?keyfile=/home/will/.ssh/id_ed25519"),
+        r#"ssh -t -p 2222 -i '/home/will/.ssh/id_ed25519' will@vm-host 'sudo -v && sudo sh -c "$(cat)"'"#
+    );
+    assert_eq!(
+        by_hand_command("qemu+ssh://vm-host/system"),
+        r#"ssh -t vm-host 'sudo -v && sudo sh -c "$(cat)"'"#
+    );
+    assert_eq!(
+        by_hand_command("qemu:///system"),
+        r#"sudo -v && sudo sh -c "$(cat)""#
+    );
+    let steps = by_hand_steps("qemu+ssh://vm-host/system", "sudo wants a password.");
+    assert!(steps.starts_with("sudo wants a password. "), "{steps}");
+    assert!(steps.contains("Copy Commands"), "{steps}");
+    assert!(steps.contains(&by_hand_command("qemu+ssh://vm-host/system")));
+    assert!(steps.contains("Ctrl+D"), "{steps}");
+    assert!(steps.contains("Check Again"), "{steps}");
+}
+
+/// The by-hand command, given Copy Commands' script as it would be pasted,
+/// runs it as root the way Set Up does, probe and all.
+#[test]
+fn the_by_hand_command_runs_the_pasted_script() {
+    let (root, qemu) = fedora("fedora-by-hand");
+    let p = run_probe(&root, &qemu);
+    let script = fix_script(&p);
+    let cmd = by_hand_command("qemu:///system");
+    let (out, log) = run_fix_with(&root, &script, &["-c", &cmd]);
+    assert!(log.starts_with("sudo -v\nsudo sh -c "), "{log}");
+    assert!(log.contains("dnf install -y"), "{log}");
+    assert!(out.contains(PROBE_MARK), "{out}");
 }

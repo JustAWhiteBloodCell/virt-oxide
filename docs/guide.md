@@ -390,7 +390,10 @@ Edit > Set Up 3D Acceleration…, and it opens by itself when a VM's 3D stops
 it powering on) checks the host and fixes what it can, in three steps:
 Check, Review (the commands, which run as root through a password prompt, or
 `sudo` over ssh for a remote host; Copy Commands to run them yourself) and
-Done (the host read again). It sees to:
+Done (the host read again). **Help** opens the wiki's
+[Set Up 3D Acceleration](https://github.com/justawhitebloodcell/virt-oxide/wiki/Set-Up-3D-Acceleration)
+page, which also covers running it by hand when sudo on a remote host wants
+a password. It sees to:
 
 - QEMU's OpenGL display devices (`virtio-vga-gl`), a package of their own
   (`qemu-device-display-*-gl` on Fedora, `qemu-system-modules-opengl` on

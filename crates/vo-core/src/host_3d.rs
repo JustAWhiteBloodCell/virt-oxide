@@ -896,6 +896,55 @@ pub fn fix_script(p: &Probe) -> String {
     out
 }
 
+/// The wiki's page on Set Up 3D Acceleration (`docs/wiki/Set-Up-3D-Acceleration.md`):
+/// what it changes, how it gets root, and running it by hand.
+pub const SETUP_DOCS_URL: &str =
+    "https://github.com/justawhitebloodcell/virt-oxide/wiki/Set-Up-3D-Acceleration";
+
+/// Whether `sudo -n` stopped because it wanted a password it couldn't ask
+/// for: classic sudo says "a password is required", sudo-rs (Ubuntu's
+/// default since 25.10) "interactive authentication is required".
+pub fn sudo_wants_password(stderr: &str) -> bool {
+    let e = stderr.to_lowercase();
+    [
+        "password is required",
+        "interactive authentication is required",
+        "interaction is required",
+        "a terminal is required",
+    ]
+    .iter()
+    .any(|m| e.contains(m))
+}
+
+/// The command that runs the setup by hand in a terminal on this computer:
+/// sudo on the host asks for the password, then reads the commands pasted
+/// after it until Ctrl+D and runs them as one script.
+pub fn by_hand_command(uri: &str) -> String {
+    const ROOT_SH: &str = r#"sudo -v && sudo sh -c "$(cat)""#;
+    match vo_libvirt::tunnel::SshTarget::from_uri(uri).filter(|_| !crate::host::is_local(uri)) {
+        Some(t) => {
+            let mut cmd = String::from("ssh -t");
+            if let Some(p) = t.port {
+                let _ = write!(cmd, " -p {p}");
+            }
+            if let Some(k) = &t.keyfile {
+                let _ = write!(cmd, " -i {}", quote(k));
+            }
+            let _ = write!(cmd, " {} {}", t.destination(), quote(ROOT_SH));
+            cmd
+        }
+        None => ROOT_SH.to_owned(),
+    }
+}
+
+/// How to run the setup by hand, after `why` (a sentence) stopped it.
+pub fn by_hand_steps(uri: &str, why: &str) -> String {
+    format!(
+        "{why} Run the setup in a terminal on this computer instead:\n\n1. Click Copy Commands.\n2. Run: {}\n3. Type your password when sudo asks for it, paste the commands, and press Ctrl+D.\n4. Click Check Again.",
+        by_hand_command(uri)
+    )
+}
+
 /// Runs `script` with `sh` on the host behind `uri`: here, or over the
 /// connection's ssh. `root`: as root, through pkexec here (which asks for
 /// the password) or `sudo -n` over ssh (which can't ask). Returns what it
@@ -953,11 +1002,15 @@ pub fn run(uri: &str, script: &str, env: &[(&str, &str)], root: bool) -> Result<
         Some(0) => Ok(stdout),
         // pkexec: the password dialog was dismissed, or not allowed.
         Some(126 | 127) if root && crate::host::is_local(uri) && !stdout.contains("== ") => {
-            Err("Setup needs an administrator's password, and none was given.".into())
+            Err(by_hand_steps(
+                uri,
+                "Setup needs an administrator's password, and none was given.",
+            ))
         }
-        _ if root && stderr.contains("password is required") => Err(
-            "sudo on this host asks for a password, which virt-oxide can't type over ssh. Run the commands on the host yourself.".into(),
-        ),
+        _ if root && sudo_wants_password(&stderr) => Err(by_hand_steps(
+            uri,
+            "sudo on this host wants a password, which virt-oxide can't type over ssh.",
+        )),
         _ => {
             let mut msg = String::from("Setup stopped with an error.");
             for part in [stdout.trim(), stderr.trim()] {
