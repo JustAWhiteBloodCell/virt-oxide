@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        19
+Version:        20
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Sat Dec 26 2026 virt-oxide contributors - 20-1
+- Ctrl+Tab and Ctrl+Shift+Tab move to the next and previous tab, and in full screen Ctrl+Alt+Right and Ctrl+Alt+Left switch between powered-on VMs, as in VMware Workstation. All four can be changed in Preferences > Hot Keys.
+
 * Sat Dec 26 2026 virt-oxide contributors - 19-1
 - Esc closes VM Settings and the other dialogs as Cancel would, so nothing changed is saved; an open list or form inside a dialog closes first, and menus close too. A console that has the keyboard still gets Esc.
 

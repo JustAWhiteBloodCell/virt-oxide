@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v20
+
+- Ctrl+Tab and Ctrl+Shift+Tab move to the next and previous tab, and in full screen Ctrl+Alt+Right and Ctrl+Alt+Left switch between powered-on VMs, as in VMware Workstation. All four can be changed in Preferences > Hot Keys.
+
 ## v19
 
 - Esc closes VM Settings and the other dialogs as Cancel would, so nothing changed is saved; an open list or form inside a dialog closes first, and menus close too. A console that has the keyboard still gets Esc.
