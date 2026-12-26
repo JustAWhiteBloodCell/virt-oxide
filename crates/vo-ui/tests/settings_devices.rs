@@ -3,7 +3,7 @@
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use vo_model::{DiskBus, Domain, FolderDriver, NetSource};
 use vo_snap::{SnapContext, assert_snapshot};
-use vo_ui::settings::{SettingsDialog, SettingsPage};
+use vo_ui::settings::{SettingsDialog, SettingsEvent, SettingsPage};
 use vo_ui::{fixtures, theme::UI_FONT};
 
 fn dialog(cx: &mut TestAppContext) -> (Entity<SettingsDialog>, &mut VisualTestContext) {
@@ -451,6 +451,84 @@ fn a_folder_is_named_when_it_is_added(cx: &mut TestAppContext) {
     assert_eq!(saved(&view, cx).shared_folders()[1].tag, "media");
 }
 
+/// What OK sent, newest last.
+fn events(
+    view: &Entity<SettingsDialog>,
+    cx: &mut VisualTestContext,
+) -> std::rc::Rc<std::cell::RefCell<Vec<SettingsEvent>>> {
+    let events = std::rc::Rc::<std::cell::RefCell<Vec<SettingsEvent>>>::default();
+    let seen = events.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(view, move |_, ev: &SettingsEvent, _| {
+            seen.borrow_mut().push(ev.clone())
+        })
+        .detach()
+    });
+    events
+}
+
+/// A folder typed but never added isn't lost without a word: OK goes to
+/// the Shared folders page and says it hasn't been added, and saves
+/// nothing until it's added or the boxes are cleared.
+#[gpui::test]
+fn ok_with_a_folder_typed_but_not_added_says_to_add_it(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    let sent = events(&view, cx);
+    click(cx, "hardware-folders");
+    view.update(cx, |d, cx| d.set_new_folder("/home/will/projects", cx));
+    click(cx, "hardware-memory");
+    click(cx, "settings-ok");
+    assert!(
+        sent.borrow().is_empty(),
+        "OK doesn't close: {:?}",
+        sent.borrow()
+    );
+    assert_eq!(view.read_with(cx, |d, _| d.page()), SettingsPage::Folders);
+    assert!(cx.debug_bounds("folder-not-added").is_some());
+    // Added, the warning goes and OK saves the folder.
+    click(cx, "folder-add");
+    assert!(cx.debug_bounds("folder-not-added").is_none());
+    click(cx, "settings-ok");
+    assert!(
+        matches!(sent.borrow().last(), Some(SettingsEvent::Save { .. })),
+        "{:?}",
+        sent.borrow()
+    );
+}
+
+/// A name typed with no folder warns too; clearing it lets OK through.
+#[gpui::test]
+fn ok_with_only_a_folder_name_typed_warns_until_it_is_cleared(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    let sent = events(&view, cx);
+    click(cx, "hardware-folders");
+    view.update(cx, |d, cx| d.set_new_folder_name("work", cx));
+    click(cx, "settings-ok");
+    assert!(sent.borrow().is_empty());
+    assert!(cx.debug_bounds("folder-not-added").is_some());
+    view.update(cx, |d, cx| d.set_new_folder_name("  ", cx));
+    assert!(cx.debug_bounds("folder-not-added").is_none());
+    click(cx, "settings-ok");
+    assert!(matches!(sent.borrow().last(), Some(SettingsEvent::Close)));
+}
+
+/// A folder typed without its full path can't be added as it is, so the
+/// warning doesn't just say to click Add.
+#[gpui::test]
+fn ok_with_a_folder_that_isnt_a_full_path_says_it_needs_one(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    let sent = events(&view, cx);
+    click(cx, "hardware-folders");
+    view.update(cx, |d, cx| d.set_new_folder("projects", cx));
+    click(cx, "settings-ok");
+    assert!(sent.borrow().is_empty());
+    assert!(cx.debug_bounds("folder-not-added").is_some());
+    let text = view
+        .read_with(cx, |d, _| d.folder_not_added_text())
+        .expect("a warning");
+    assert!(text.contains("starting with /"), "{text}");
+}
+
 /// A shared folder's name can be changed afterwards, from its row.
 #[gpui::test]
 fn a_shared_folder_is_renamed_from_its_row(cx: &mut TestAppContext) {
@@ -560,6 +638,20 @@ fn settings_folders_page() {
         d
     });
     assert_snapshot!("settings_folders_page", image);
+}
+
+/// OK pressed with a folder typed but not added.
+#[test]
+fn settings_folders_not_added() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx);
+        d.set_new_folder("/home/will/projects", cx);
+        d.ok(cx);
+        d
+    });
+    assert_snapshot!("settings_folders_not_added", image);
 }
 
 #[test]

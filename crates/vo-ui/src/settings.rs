@@ -140,6 +140,8 @@ pub struct SettingsDialog {
     renaming_folder: Option<(String, String)>,
     /// Why the name typed there can't be used.
     folder_problem: Option<String>,
+    /// OK was pressed with a folder typed there but not added.
+    folder_not_added: bool,
     /// An ISO picked with Browse…, put in the field at the next draw.
     chosen_media: Option<String>,
     resources: HostResources,
@@ -231,6 +233,7 @@ impl SettingsDialog {
             new_folder_driver: folder_drivers(&caps)[0],
             new_folder_name: String::new(),
             shared_memory_fixed: false,
+            folder_not_added: false,
             renaming_folder: None,
             folder_problem: None,
             resources: HostResources::default(),
@@ -431,6 +434,7 @@ impl SettingsDialog {
             self.text.clear();
             self.renaming_folder = None;
             self.folder_problem = None;
+            self.folder_not_added = false;
         }
         self.page = page;
         // Only an existing hard disk has an image whose format to check.
@@ -1063,6 +1067,13 @@ impl SettingsDialog {
             // Show why rather than save a disk that can't be opened.
             self.xml_mode = false;
             self.show(SettingsPage::Disk(i), cx);
+            return;
+        }
+        if self.folder_typed() {
+            // A folder typed but not added would be left out without a word.
+            self.xml_mode = false;
+            self.show(SettingsPage::Folders, cx);
+            self.folder_not_added = true;
             return;
         }
         let rename = self.new_name();
@@ -3178,9 +3189,38 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    /// Something is typed in the Shared folders page's boxes for a new
+    /// folder.
+    fn folder_typed(&self) -> bool {
+        !self.new_folder.trim().is_empty() || !self.new_folder_name.trim().is_empty()
+    }
+
+    /// Why OK stopped on the Shared folders page, while it still holds.
+    pub fn folder_not_added_text(&self) -> Option<&'static str> {
+        if !self.folder_not_added || !self.folder_typed() {
+            None
+        } else if !self.new_folder.trim().is_empty() && !self.new_folder.trim().starts_with('/') {
+            Some(
+                "This folder hasn't been added. It needs its full path on the host, starting \
+                 with /, before Add can share it. Or clear the boxes to leave it out.",
+            )
+        } else if self.new_folder.trim().is_empty() {
+            Some(
+                "No folder has been added under this name. Type the folder on the host and click \
+                 Add, or clear the name.",
+            )
+        } else {
+            Some(
+                "This folder hasn't been added yet. Click Add to share it, or clear the boxes \
+                 to leave it out.",
+            )
+        }
+    }
+
     /// What the Shared folders page's path field holds.
     pub fn set_new_folder(&mut self, path: &str, cx: &mut Context<Self>) {
         self.new_folder = path.to_owned();
+        self.folder_not_added &= self.folder_typed();
         self.forget_field("folder-new");
         cx.notify();
     }
@@ -3190,6 +3230,7 @@ impl SettingsDialog {
     pub fn set_new_folder_name(&mut self, name: &str, cx: &mut Context<Self>) {
         self.new_folder_name = name.to_owned();
         self.folder_problem = None;
+        self.folder_not_added &= self.folder_typed();
         self.forget_field("folder-new-name");
         cx.notify();
     }
@@ -3272,6 +3313,7 @@ impl SettingsDialog {
             self.edited
                 .add_shared_folder(&path, &name, self.new_folder_driver);
             self.new_folder.clear();
+            self.folder_not_added = false;
             self.new_folder_name.clear();
             self.folder_problem = None;
             self.forget_field("folder-new");
@@ -3293,6 +3335,7 @@ impl SettingsDialog {
         self.edited
             .add_shared_folder(&path, &tag, self.new_folder_driver);
         self.new_folder.clear();
+        self.folder_not_added = false;
         self.folder_problem = None;
         // The field empties: remake it.
         self.forget_field("folder-new");
@@ -3309,6 +3352,7 @@ impl SettingsDialog {
             "/path/on/the/host",
             |this, text, cx| {
                 this.new_folder = text;
+                this.folder_not_added &= this.folder_typed();
                 cx.notify();
             },
             window,
@@ -3322,6 +3366,7 @@ impl SettingsDialog {
             |this, text, cx| {
                 this.new_folder_name = text;
                 this.folder_problem = None;
+                this.folder_not_added &= this.folder_typed();
                 cx.notify();
             },
             window,
@@ -3515,6 +3560,20 @@ impl SettingsDialog {
             .when_some(problem.filter(|_| rename_input.is_none()), |d, p| {
                 d.child(folder_problem(&t, p))
             })
+            .children(self.folder_not_added_text().map(|text| {
+                div()
+                    .debug_selector(|| "folder-not-added".into())
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .bg(t.warn_bg)
+                    .border_color(t.warn_border)
+                    .text_color(t.warn_text)
+                    .line_height(px(19.))
+                    .min_w_0()
+                    .child(text)
+            }))
     }
 
     /// While a virtiofs folder is shared: that shared memory is on for it,
