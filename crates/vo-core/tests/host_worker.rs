@@ -1829,3 +1829,89 @@ fn a_lost_host_reconnects_by_itself_when_it_comes_back() {
     }
     assert!(matches!(next(&rx), HostEvent::Domains(_)));
 }
+
+/// A running VM with one NAT adapter that libvirt gave a MAC address.
+const NIC_VM: &str = "<domain type='kvm'><name>web</name><memory unit='KiB'>1048576</memory>\
+<vcpu>1</vcpu><os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+<interface type='network'><mac address='52:54:00:12:34:56'/><source network='default'/>\
+<model type='virtio'/></interface></devices></domain>";
+
+fn edit_nic(xml: &str, f: impl FnOnce(&mut vo_model::Interface)) -> String {
+    let mut d = vo_model::Domain::parse(xml).unwrap();
+    let mut nic = d.interfaces()[0].clone();
+    f(&mut nic);
+    d.set_interface(0, &nic).unwrap();
+    d.to_xml()
+}
+
+fn live_nic(h: &FakeHypervisor) -> vo_model::Interface {
+    let xml = h.live_xml("web").expect("web runs");
+    vo_model::Domain::parse(&xml).unwrap().interfaces()[0].clone()
+}
+
+#[test]
+fn saving_a_running_vms_network_change_changes_the_running_vm() {
+    let h = FakeHypervisor::new("qemu:///system").with_domain(NIC_VM, PowerState::Running);
+    let (w, rx) = spawn(h.clone());
+    next(&rx);
+    next(&rx);
+    let bridged = edit_nic(NIC_VM, |n| {
+        n.source = vo_model::NetSource::Bridge("br0".into());
+        n.link_up = false;
+    });
+    w.send(HostCommand::define(bridged.clone()));
+    assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    let nic = live_nic(&h);
+    assert_eq!(nic.source, vo_model::NetSource::Bridge("br0".into()));
+    assert!(!nic.link_up, "disconnected now, not at the next power on");
+
+    // libvirt can't change a running adapter's model: the change is saved
+    // and the user is told it waits for the next power on.
+    w.send(HostCommand::define(edit_nic(&bridged, |n| {
+        n.model = Some("e1000e".into())
+    })));
+    let HostEvent::Xml { xml, .. } = next(&rx) else {
+        panic!("expected the stored XML")
+    };
+    assert_eq!(
+        vo_model::Domain::parse(&xml).unwrap().interfaces()[0]
+            .model
+            .as_deref(),
+        Some("e1000e")
+    );
+    let HostEvent::Failed { action, error, .. } = next(&rx) else {
+        panic!("expected the refusal")
+    };
+    assert_eq!(action, vo_core::host::CHANGE_RUNNING_NETWORK);
+    assert!(error.contains("next power on"), "{error}");
+    assert_eq!(live_nic(&h).model.as_deref(), Some("virtio"));
+
+    // With that model waiting for the next power on, connecting the adapter
+    // again sends only that, so libvirt takes it.
+    w.send(HostCommand::define(edit_nic(&xml, |n| n.link_up = true)));
+    assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "nothing refused"
+    );
+    let nic = live_nic(&h);
+    assert!(nic.link_up);
+    assert_eq!(nic.model.as_deref(), Some("virtio"));
+}
+
+#[test]
+fn saving_a_stopped_vms_network_change_only_saves_it() {
+    let h = FakeHypervisor::new("qemu:///system").with_domain(NIC_VM, PowerState::ShutOff);
+    let (w, rx) = spawn(h.clone());
+    next(&rx);
+    next(&rx);
+    w.send(HostCommand::define(edit_nic(NIC_VM, |n| {
+        n.model = Some("e1000e".into())
+    })));
+    assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    assert!(h.live_xml("web").is_none());
+    assert!(
+        rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "nothing to refuse"
+    );
+}

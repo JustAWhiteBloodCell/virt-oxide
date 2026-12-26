@@ -92,3 +92,29 @@ fn main_window_palette_light() {
     });
     assert_snapshot!("main_window_palette_light", image);
 }
+
+#[test]
+fn settings_network_page_running_light() {
+    let mut s = snap();
+    let image = s.render_view(size(px(1040.), px(760.)), |_, cx| {
+        vo_ui::init_components(cx);
+        set_appearance(Appearance::Light, cx);
+        let mut vm = fixtures::arch_gpu();
+        vm.replace_device_xml(
+            "interface",
+            0,
+            "<interface type='network'><mac address='52:54:00:12:34:56'/>\
+             <source network='default'/><model type='virtio'/></interface>",
+        )
+        .unwrap();
+        let mut d = SettingsDialog::new(vm, fixtures::modern_caps(), cx).running(true);
+        d.show(SettingsPage::Network(0), cx);
+        let nic = vo_model::Interface {
+            source: vo_model::NetSource::Bridge("br0".into()),
+            ..d.interfaces()[0].clone()
+        };
+        d.set_interface(nic, cx);
+        d
+    });
+    assert_snapshot!("settings_network_page_running_light", image);
+}

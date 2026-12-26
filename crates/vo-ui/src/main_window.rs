@@ -1921,10 +1921,15 @@ impl MainWindow {
             .map(|v| v.name.clone())
             .collect();
         let old_name = self.tabs[i].name.clone();
+        let running = matches!(
+            self.vm_state(host, &self.tabs[i].name),
+            Some(PowerState::Running | PowerState::Paused)
+        );
         let dialog = cx.new(|cx| {
             SettingsDialog::new(domain, caps, cx)
                 .with_resources(resources)
                 .with_rename(off, taken)
+                .running(running)
                 .modal()
         });
         let sub = cx.subscribe(&dialog, move |this, _, ev: &SettingsEvent, cx| {

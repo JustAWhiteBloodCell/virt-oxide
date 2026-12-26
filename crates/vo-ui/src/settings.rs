@@ -119,6 +119,9 @@ pub struct SettingsDialog {
     can_rename: bool,
     /// `domain` with the disk and network edits made so far.
     edited: Domain,
+    /// The VM is running (or paused), so network adapter changes go to it
+    /// as well as to its definition.
+    running: bool,
     /// The page's text fields, newest last.
     text: Vec<TextField>,
     /// The adapter model list is open.
@@ -183,6 +186,14 @@ pub struct SettingsDialog {
     xml: Option<XmlEditor>,
 }
 
+/// Whether QEMU can move a running adapter from `was` to `to`: between
+/// virtual networks and bridges (or nowhere), never to or from user mode
+/// or macvtap.
+fn live_source(was: &NetSource, to: &NetSource) -> bool {
+    let bridged = |s: &NetSource| matches!(s, NetSource::Network(_) | NetSource::Bridge(_));
+    was == to || (bridged(was) && bridged(to))
+}
+
 impl EventEmitter<SettingsEvent> for SettingsDialog {}
 
 impl SettingsDialog {
@@ -211,6 +222,7 @@ impl SettingsDialog {
             taken: Vec::new(),
             can_rename: false,
             edited: domain.clone(),
+            running: false,
             text: Vec::new(),
             nic_menu: false,
             chosen_media: None,
@@ -255,6 +267,12 @@ impl SettingsDialog {
         self.new_name()?;
         let taken: Vec<&str> = self.taken.iter().map(String::as_str).collect();
         rename_problem(self.domain.name(), &self.name, &taken)
+    }
+
+    /// The VM is running or paused.
+    pub fn running(mut self, running: bool) -> Self {
+        self.running = running;
+        self
     }
 
     /// The host's networks and storage pools, for the pickers.
@@ -1813,6 +1831,7 @@ impl SettingsDialog {
             return div().into_any_element();
         };
         let t = self.theme;
+        let was = self.live_nic(&nic);
         let kind = |s: &NetSource| match s {
             NetSource::Network(n) if n == "default" => "nat",
             NetSource::Network(_) => "network",
@@ -1873,6 +1892,9 @@ impl SettingsDialog {
             let id = format!("net-{slug}");
             let sel = id.clone();
             let nic2 = nic.clone();
+            let mark = was
+                .as_ref()
+                .map(|w| self.swap_mark(id.clone(), live_source(&w.source, &source)));
             radios = radios.child(
                 div()
                     .id(SharedString::from(id))
@@ -1883,6 +1905,7 @@ impl SettingsDialog {
                     .items_center()
                     .gap(px(10.))
                     .h(px(30.))
+                    .children(mark)
                     .child(radio(&t, current == slug))
                     .child(div().child(label))
                     .child(
@@ -2010,42 +2033,66 @@ impl SettingsDialog {
             .gap(px(14.))
             .child(page_title("Network adapter"))
             .child(
-                div()
-                    .id("nic-connected")
-                    .group(crate::widgets::CHOICE)
-                    .cursor_pointer()
-                    .debug_selector(|| "nic-connected".into())
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .h(px(30.))
-                    .child(checkbox(&t, connected))
-                    .child("Connected")
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.set_interface(
-                            Interface {
-                                link_up: !connected,
-                                ..nic3.clone()
-                            },
-                            cx,
-                        )
-                    })),
+                self.marked(
+                    was.as_ref().map(|_| ("nic-connected".to_owned(), true)),
+                    div()
+                        .id("nic-connected")
+                        .group(crate::widgets::CHOICE)
+                        .cursor_pointer()
+                        .debug_selector(|| "nic-connected".into())
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .h(px(30.))
+                        .child(checkbox(&t, connected))
+                        .child("Connected")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.set_interface(
+                                Interface {
+                                    link_up: !connected,
+                                    ..nic3.clone()
+                                },
+                                cx,
+                            )
+                        })),
+                ),
             )
             .child(div().text_color(t.text_muted).child("Network connection"))
             .child(radios)
             .children(picker)
-            .children(name_field)
-            .child(self.field_row("Adapter model", model_menu))
+            .children(name_field.map(|f| {
+                let hot = |w: &Interface| {
+                    live_source(&w.source, &nic.source)
+                        && matches!(nic.source, NetSource::Network(_) | NetSource::Bridge(_))
+                };
+                self.marked(was.as_ref().map(|w| ("nic-name".to_owned(), hot(w))), f)
+            }))
+            .child(self.marked(
+                was.as_ref().map(|_| ("nic-model".to_owned(), false)),
+                self.field_row("Adapter model", model_menu),
+            ))
             .child(
-                self.info_row(
-                    "MAC address",
-                    nic.mac
-                        .clone()
-                        .unwrap_or_else(|| "assigned by libvirt on save".into()),
+                // Lined up with the marked rows above it.
+                div().when(was.is_some(), |d| d.pl(px(13.))).child(
+                    self.info_row(
+                        "MAC address",
+                        nic.mac
+                            .clone()
+                            .unwrap_or_else(|| "assigned by libvirt on save".into()),
+                    ),
                 ),
             )
             .child(self.remove_button(cx))
-            .children(self.next_boot_note(changed))
+            .children(was.is_some().then(|| self.swap_legend()))
+            .children(if self.nic_changes_live(&nic) {
+                self.note(
+                    changed,
+                    "live-note",
+                    "Applied to the running VM when you click OK.",
+                )
+            } else {
+                self.next_boot_note(changed)
+            })
             .into_any_element()
     }
 
@@ -2143,19 +2190,100 @@ impl SettingsDialog {
             .into_any_element()
     }
 
-    fn next_boot_note(&self, changed: bool) -> Option<impl IntoElement> {
+    fn next_boot_note(&self, changed: bool) -> Option<gpui::Div> {
+        self.note(
+            changed,
+            "next-boot-note",
+            "Saved to the VM's definition when you click OK. A running guest sees the change at its next power on.",
+        )
+    }
+
+    /// The adapter `nic` was when the dialog opened, if the host can
+    /// change it in a running VM: QEMU, and an adapter libvirt already
+    /// has (found by MAC address). Its page then marks which settings
+    /// change while the VM runs.
+    fn live_nic(&self, nic: &Interface) -> Option<Interface> {
+        if self.caps.driver != Driver::Qemu {
+            return None;
+        }
+        let mac = nic.mac.as_ref()?;
+        self.domain
+            .interfaces()
+            .into_iter()
+            .find(|n| n.mac.as_ref() == Some(mac))
+    }
+
+    /// Whether QEMU makes the change to adapter `nic` in the running VM:
+    /// the same model, moved between networks and bridges or connected
+    /// and disconnected. libvirt refuses the rest until the next power on.
+    fn nic_changes_live(&self, nic: &Interface) -> bool {
+        self.running
+            && self
+                .live_nic(nic)
+                .is_some_and(|was| was.model == nic.model && live_source(&was.source, &nic.source))
+    }
+
+    /// A short bar before a setting: orange if a running VM takes it at
+    /// once, blue if only at its next power on.
+    fn swap_mark(&self, id: String, hot: bool) -> gpui::Div {
+        div()
+            .debug_selector(move || format!("{id}-{}", if hot { "hot" } else { "cold" }))
+            .flex_none()
+            .w(px(3.))
+            .h(px(16.))
+            .rounded(px(2.))
+            .bg(if hot { self.theme.hot } else { self.theme.cold })
+    }
+
+    /// `el` after its mark, when the page has marks.
+    fn marked(&self, mark: Option<(String, bool)>, el: impl IntoElement) -> gpui::Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .children(mark.map(|(id, hot)| self.swap_mark(id, hot)))
+            .child(div().flex_1().child(el))
+    }
+
+    /// What the two marks mean.
+    fn swap_legend(&self) -> gpui::Div {
         let t = &self.theme;
+        let item = |hot: bool, text: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(self.swap_mark("legend".into(), hot))
+                .child(text)
+        };
+        div()
+            .flex()
+            .gap(px(18.))
+            .text_size(text_xs())
+            .text_color(t.text_muted)
+            .child(item(true, "Changes while the VM runs"))
+            .child(item(false, "Changes at the next power on"))
+    }
+
+    fn note(&self, changed: bool, selector: &'static str, text: &'static str) -> Option<gpui::Div> {
+        let t = &self.theme;
+        let (bg, border, color) = if selector == "live-note" {
+            (t.hot_bg, t.hot_border, t.hot_text)
+        } else {
+            (t.info_bg, t.info_border, t.info_text)
+        };
         changed.then(|| {
             div()
+                .debug_selector(move || selector.into())
                 .px(px(16.))
                 .py(px(12.))
                 .rounded(px(10.))
-                .bg(t.info_bg)
+                .bg(bg)
                 .border_1()
-                .border_color(t.info_border)
-                .text_color(t.info_text)
+                .border_color(border)
+                .text_color(color)
                 .line_height(px(19.))
-                .child("Saved to the VM's definition when you click OK. A running guest sees the change at its next power on.")
+                .child(text)
         })
     }
 

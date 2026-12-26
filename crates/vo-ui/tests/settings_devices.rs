@@ -906,3 +906,101 @@ fn a_disk_added_on_zfs_is_a_raw_block_device(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |d, _| d.new_volumes()[0].clone()), qcow2);
     assert!(!saved(&view, cx).to_xml().contains("/dev/zvol"));
 }
+
+/// arch-gpu with the MAC address libvirt gave its NAT adapter.
+fn vm_with_mac() -> Domain {
+    let mut vm = fixtures::arch_gpu();
+    vm.replace_device_xml(
+        "interface",
+        0,
+        "<interface type='network'><mac address='52:54:00:12:34:56'/>\
+         <source network='default'/><model type='virtio'/></interface>",
+    )
+    .unwrap();
+    vm
+}
+
+/// A running VM with one NAT adapter that libvirt gave a MAC address.
+fn running_dialog(cx: &mut TestAppContext) -> (Entity<SettingsDialog>, &mut VisualTestContext) {
+    cx.update(vo_ui::init_components);
+    let vm = vm_with_mac();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(vm, fixtures::modern_caps(), cx).running(true)
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// Moving a running VM's adapter to another network, or disconnecting it,
+/// goes to the running VM; a new adapter model waits for the next power on.
+#[gpui::test]
+fn a_running_vms_network_change_says_it_applies_now(cx: &mut TestAppContext) {
+    let (_view, cx) = running_dialog(cx);
+    click(cx, "hardware-network-0");
+    click(cx, "net-bridge");
+    assert!(cx.debug_bounds("live-note").is_some());
+    assert!(cx.debug_bounds("next-boot-note").is_none());
+    click(cx, "nic-connected");
+    assert!(cx.debug_bounds("live-note").is_some());
+    pick(cx, "nic-model", "nic-model-e1000e");
+    assert!(cx.debug_bounds("live-note").is_none());
+    assert!(cx.debug_bounds("next-boot-note").is_some());
+}
+
+/// A VM that's off has nothing running to change.
+#[gpui::test]
+fn a_stopped_vms_network_change_waits_for_power_on(cx: &mut TestAppContext) {
+    let (_view, cx) = dialog(cx);
+    click(cx, "hardware-network-0");
+    click(cx, "net-bridge");
+    assert!(cx.debug_bounds("live-note").is_none());
+    assert!(cx.debug_bounds("next-boot-note").is_some());
+}
+
+/// Settings a running VM takes at once are marked orange, those it takes
+/// at its next power on blue: Connected, NAT, Bridged and Virtual network
+/// and the bridge's name, against Direct, User mode and the adapter model.
+#[gpui::test]
+fn the_network_page_marks_what_changes_while_the_vm_runs(cx: &mut TestAppContext) {
+    let (_view, cx) = running_dialog(cx);
+    click(cx, "hardware-network-0");
+    for hot in [
+        "nic-connected-hot",
+        "net-nat-hot",
+        "net-bridge-hot",
+        "net-network-hot",
+    ] {
+        assert!(cx.debug_bounds(hot).is_some(), "{hot}");
+    }
+    for cold in ["net-direct-cold", "net-user-cold", "nic-model-cold"] {
+        assert!(cx.debug_bounds(cold).is_some(), "{cold}");
+    }
+    click(cx, "net-bridge");
+    assert!(cx.debug_bounds("nic-name-hot").is_some());
+}
+
+/// A new adapter has nothing running to change yet: no marks.
+#[gpui::test]
+fn adapters_nothing_running_can_change_have_no_marks(cx: &mut TestAppContext) {
+    let (_view, cx) = running_dialog(cx);
+    click(cx, "add-network");
+    assert!(cx.debug_bounds("nic-connected-hot").is_none());
+    assert!(cx.debug_bounds("nic-model-cold").is_none());
+}
+
+#[test]
+fn settings_network_page_running() {
+    let mut s = snap();
+    let image = s.render_view(size(px(1040.), px(760.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(vm_with_mac(), fixtures::modern_caps(), cx).running(true);
+        d.show(SettingsPage::Network(0), cx);
+        let nic = vo_model::Interface {
+            source: NetSource::Bridge("br0".into()),
+            ..d.interfaces()[0].clone()
+        };
+        d.set_interface(nic, cx);
+        d
+    });
+    assert_snapshot!("settings_network_page_running", image);
+}

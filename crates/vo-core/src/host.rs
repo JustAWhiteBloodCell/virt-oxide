@@ -1042,6 +1042,7 @@ where
                 } else {
                     "Created"
                 };
+                let old = before.clone();
                 keep(self.history.as_ref(), before, "Original");
                 snapshot_before(hv.as_mut(), &name, snapshot_first.as_deref())
                     .and_then(|()| {
@@ -1061,7 +1062,30 @@ where
                         self.gpu.remove(&name);
                         let stored = hv.domain_xml(&name)?;
                         keep(self.history.as_ref(), Some(stored.clone()), reason);
-                        (self.emit)(HostEvent::Xml { name, xml: stored });
+                        let running = matches!(
+                            hv.state(&name),
+                            Ok(PowerState::Running | PowerState::Paused)
+                        );
+                        let refused = match &old {
+                            Some(old) if running => {
+                                change_nics_live(hv.as_mut(), &name, old, &stored)
+                            }
+                            _ => Vec::new(),
+                        };
+                        (self.emit)(HostEvent::Xml {
+                            name: name.clone(),
+                            xml: stored,
+                        });
+                        if !refused.is_empty() {
+                            (self.emit)(HostEvent::Failed {
+                                name,
+                                action: CHANGE_RUNNING_NETWORK,
+                                error: format!(
+                                    "{}. The change is saved and the VM gets it at its next power on.",
+                                    refused.join("; ")
+                                ),
+                            });
+                        }
                         Ok(())
                     })
             }
@@ -1383,6 +1407,74 @@ fn apply_storage(hv: &mut dyn Hypervisor, op: &StorageOp) -> Result<()> {
 /// Adds `xml` to the history. "Original" is only the first version kept:
 /// a definition that changed since the last one we saved was changed
 /// outside virt-oxide.
+/// The action of the [`HostEvent::Failed`] sent when a saved network
+/// adapter change couldn't be made to the running VM.
+pub const CHANGE_RUNNING_NETWORK: &str = "change the running network of";
+
+/// Makes each network adapter change from `old` to `new` (the definition
+/// just saved) in the running VM too. Adapters are matched by MAC address;
+/// added and removed ones wait for the next power on. Only what this save
+/// changed is sent, onto the adapter as it runs, so a change saved earlier
+/// for the next power on isn't sent again. Returns what libvirt refused,
+/// one line per adapter.
+fn change_nics_live(hv: &mut dyn Hypervisor, name: &str, old: &str, new: &str) -> Vec<String> {
+    let (Ok(old), Ok(new)) = (Domain::parse(old), Domain::parse(new)) else {
+        return Vec::new();
+    };
+    let before = old.interfaces();
+    let changed = new
+        .interfaces()
+        .iter()
+        .any(|n| n.mac.is_some() && before.iter().any(|b| b.mac == n.mac && b != n));
+    if !changed {
+        return Vec::new();
+    }
+    let mut live = match hv
+        .live_domain_xml(name)
+        .map_err(|e| e.to_string())
+        .and_then(|x| Domain::parse(&x).map_err(|e| e.to_string()))
+    {
+        Ok(live) => live,
+        Err(e) => return vec![format!("the running VM's definition couldn't be read: {e}")],
+    };
+    let mut refused = Vec::new();
+    for nic in new.interfaces() {
+        let Some(mac) = &nic.mac else { continue };
+        let Some(was) = before.iter().find(|b| b.mac.as_ref() == Some(mac)) else {
+            continue;
+        };
+        if *was == nic {
+            continue;
+        }
+        let Some((i, mut running)) = live
+            .interfaces()
+            .into_iter()
+            .enumerate()
+            .find(|(_, n)| n.mac.as_ref() == Some(mac))
+        else {
+            continue;
+        };
+        if was.source != nic.source {
+            running.source = nic.source.clone();
+        }
+        if was.model != nic.model {
+            running.model = nic.model.clone();
+        }
+        if was.link_up != nic.link_up {
+            running.link_up = nic.link_up;
+        }
+        let xml = live
+            .set_interface(i, &running)
+            .ok()
+            .and_then(|()| live.device_xml("interface", i));
+        let Some(xml) = xml else { continue };
+        if let Err(e) = hv.update_device_live(name, &xml) {
+            refused.push(format!("network adapter {mac}: {e}"));
+        }
+    }
+    refused
+}
+
 fn keep(history: Option<&HostXmlHistory>, xml: Option<String>, reason: &str) {
     let (Some(h), Some(xml)) = (history, xml) else {
         return;

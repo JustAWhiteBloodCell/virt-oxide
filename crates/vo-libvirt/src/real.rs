@@ -359,6 +359,16 @@ impl Hypervisor for LibvirtHypervisor {
         Ok(s)
     }
 
+    fn live_domain_xml(&self, name: &str) -> Result<String> {
+        self.lookup(name)?.xml_desc(0).map_err(lv)
+    }
+
+    fn update_device_live(&mut self, name: &str, xml: &str) -> Result<()> {
+        self.lookup(name)?
+            .update_device_flags(xml, virt::sys::VIR_DOMAIN_AFFECT_LIVE)
+            .map_err(lv)
+    }
+
     fn set_usb_hostdev(&mut self, name: &str, vendor: u16, product: u16, on: bool) -> Result<()> {
         let d = self.lookup(name)?;
         let xml = format!(

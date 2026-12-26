@@ -653,6 +653,16 @@ pub trait Hypervisor: Send {
     fn stats(&self, _name: &str) -> Result<DomainStats> {
         Err(unsupported("read usage counters"))
     }
+    /// The running VM's live definition: what it runs with now, which can
+    /// differ from [`Self::domain_xml`] until its next power on.
+    fn live_domain_xml(&self, name: &str) -> Result<String> {
+        self.domain_xml(name)
+    }
+    /// Changes one device of the running VM to `xml` (an `<interface>`,
+    /// found by its MAC address), leaving its definition alone.
+    fn update_device_live(&mut self, _name: &str, _xml: &str) -> Result<()> {
+        Err(unsupported("change a running VM's devices"))
+    }
     /// Plugs host USB device `vendor:product` into the VM, or unplugs it:
     /// now if it runs, and in its definition.
     fn set_usb_hostdev(
@@ -885,6 +895,9 @@ pub struct FakeHypervisor {
     /// What SPICE consoles sent, by VM name.
     spice_logs: Arc<Mutex<BTreeMap<String, SpiceLog>>>,
     restarts: Arc<Mutex<Vec<(String, &'static str)>>>,
+    /// Each running VM's live definition: what it was started with, plus
+    /// live device changes. Shared by clones of the fake.
+    live: Arc<Mutex<BTreeMap<String, String>>>,
     autostart: BTreeSet<String>,
     stat_reads: Arc<std::sync::atomic::AtomicU64>,
     usb: Vec<UsbDevice>,
@@ -1128,8 +1141,19 @@ impl FakeHypervisor {
             .expect("fixture XML must parse")
             .name()
             .to_owned();
+        if matches!(state, PowerState::Running | PowerState::Paused) {
+            self.live
+                .lock()
+                .expect("live")
+                .insert(name.clone(), xml.to_owned());
+        }
         self.domains.insert(name, (xml.to_owned(), state));
         self
+    }
+
+    /// The running VM's live definition, or `None` when it isn't running.
+    pub fn live_xml(&self, name: &str) -> Option<String> {
+        self.live.lock().expect("live").get(name).cloned()
     }
 
     /// Every restart and reset asked of a VM, as (VM, "reboot" or "reset").
@@ -1197,6 +1221,12 @@ impl FakeHypervisor {
             .get_mut(name)
             .ok_or_else(|| HypervisorError::NoSuchDomain(name.to_owned()))?;
         entry.1 = state;
+        let mut live = self.live.lock().expect("live");
+        if state == PowerState::ShutOff {
+            live.remove(name);
+        } else if !live.contains_key(name) {
+            live.insert(name.to_owned(), entry.0.clone());
+        }
         Ok(())
     }
 }
@@ -1362,6 +1392,57 @@ impl Hypervisor for FakeHypervisor {
             net_rx: tick * (192 << 10),
             net_tx: tick * (64 << 10),
         })
+    }
+
+    fn live_domain_xml(&self, name: &str) -> Result<String> {
+        match self.live_xml(name) {
+            Some(xml) => Ok(xml),
+            None => self.domain_xml(name),
+        }
+    }
+
+    /// Changes an `<interface>` as QEMU does: its connection between
+    /// networks and bridges and its link state, never its model or a
+    /// user-mode or macvtap connection.
+    fn update_device_live(&mut self, name: &str, xml: &str) -> Result<()> {
+        let mut live = self.live.lock().expect("live");
+        let current = live
+            .get(name)
+            .ok_or_else(|| HypervisorError::Libvirt("domain is not running".into()))?;
+        let mut d = Domain::parse(current).map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+        let wrapped = format!("<domain type='kvm'><name>x</name><devices>{xml}</devices></domain>");
+        let new = Domain::parse(&wrapped)
+            .ok()
+            .and_then(|w| w.interfaces().into_iter().next())
+            .ok_or_else(|| HypervisorError::InvalidXml("not an <interface>".into()))?;
+        let (i, old) = d
+            .interfaces()
+            .into_iter()
+            .enumerate()
+            .find(|(_, n)| n.mac.is_some() && n.mac == new.mac)
+            .ok_or_else(|| {
+                HypervisorError::Libvirt("matching network device was not found".into())
+            })?;
+        if old.model != new.model {
+            return Err(HypervisorError::Libvirt(
+                "Operation not supported: cannot modify network device model".into(),
+            ));
+        }
+        let bridged = |s: &vo_model::NetSource| {
+            matches!(
+                s,
+                vo_model::NetSource::Network(_) | vo_model::NetSource::Bridge(_)
+            )
+        };
+        if old.source != new.source && !(bridged(&old.source) && bridged(&new.source)) {
+            return Err(HypervisorError::Libvirt(
+                "Operation not supported: unable to change config on this network type".into(),
+            ));
+        }
+        d.replace_device_xml("interface", i, xml)
+            .map_err(|e| HypervisorError::InvalidXml(e.to_string()))?;
+        live.insert(name.to_owned(), d.to_xml());
+        Ok(())
     }
 
     fn set_usb_hostdev(&mut self, name: &str, vendor: u16, product: u16, on: bool) -> Result<()> {

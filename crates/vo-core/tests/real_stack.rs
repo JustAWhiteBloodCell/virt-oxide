@@ -1157,3 +1157,103 @@ fn libvirt_reads_an_images_format_from_its_contents_and_takes_the_switch() {
     let _ = hv.delete_volume(&name, "mislabelled.qcow2");
     let _ = hv.delete_volume(&name, "real.qcow2");
 }
+
+/// `virsh` on the test's libvirt, its output.
+fn virsh(args: &[&str]) -> String {
+    let uri = std::env::var("VO_REAL_LIBVIRT").unwrap();
+    let out = std::process::Command::new("virsh")
+        .args(["-c", &uri])
+        .args(args)
+        .output()
+        .expect("virsh runs");
+    assert!(out.status.success(), "virsh {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A network adapter change saved in Settings while the VM runs reaches
+/// the running VM: disconnected and moved from NAT to a bridge at once.
+/// A new adapter model is one QEMU can't take live; it's saved, and the
+/// app says it waits for the next power on.
+#[test]
+fn a_running_vms_network_change_from_settings_reaches_the_running_vm() {
+    let mut hv = real_or_skip!();
+    let ty = domain_type(&hv);
+    let base = format!(
+        "<domain type='{ty}'><name>vo-real-live-nic</name><memory unit='MiB'>64</memory>\
+         <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+         <interface type='network'><source network='default'/><model type='virtio'/></interface>\
+         </devices></domain>"
+    );
+    let bridge = vo_model::network::Network::parse(&virsh(&["net-dumpxml", "default"]))
+        .expect("the default network parses")
+        .bridge()
+        .expect("the default network has a bridge")
+        .to_owned();
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(&base).expect("the starting point is valid");
+    c.0.start("vo-real-live-nic").expect("starts");
+    let stored = c.0.domain_xml("vo-real-live-nic").unwrap();
+
+    let uri = std::env::var("VO_REAL_LIBVIRT").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let worker = vo_core::host::HostWorker::spawn(
+        move || {
+            LibvirtHypervisor::open(&uri).map(|h| Box::new(h) as Box<dyn vo_libvirt::Hypervisor>)
+        },
+        None,
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    // What the worker says after a save: the stored XML, then a refusal if any.
+    let save = |xml: String| {
+        worker.send(vo_core::host::HostCommand::define(xml));
+        let mut refused = None;
+        let mut saved = false;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(vo_core::host::HostEvent::Xml { name, .. }) if name == "vo-real-live-nic" => {
+                    saved = true
+                }
+                Ok(vo_core::host::HostEvent::Failed { action, error, .. }) => {
+                    refused = Some((action, error))
+                }
+                Ok(_) => {}
+                Err(_) if saved => break,
+                Err(_) => {}
+            }
+        }
+        assert!(saved, "the save went through");
+        refused
+    };
+    let live_nic = || {
+        let xml = virsh(&["dumpxml", "vo-real-live-nic"]);
+        Domain::parse(&xml).unwrap().interfaces()[0].clone()
+    };
+
+    let mut d = Domain::parse(&stored).unwrap();
+    let mut nic = d.interfaces()[0].clone();
+    nic.source = vo_model::NetSource::Bridge(bridge.clone());
+    nic.link_up = false;
+    d.set_interface(0, &nic).unwrap();
+    assert_eq!(save(d.to_xml()), None, "libvirt took it live");
+    let live = live_nic();
+    assert_eq!(live.source, vo_model::NetSource::Bridge(bridge));
+    assert!(!live.link_up);
+
+    nic.model = Some("e1000e".into());
+    d.set_interface(0, &nic).unwrap();
+    let (action, error) = save(d.to_xml()).expect("QEMU can't change the model live");
+    assert_eq!(action, vo_core::host::CHANGE_RUNNING_NETWORK);
+    assert!(error.contains("next power on"), "{error}");
+    assert_eq!(live_nic().model.as_deref(), Some("virtio"));
+    let kept = Domain::parse(&c.0.domain_xml("vo-real-live-nic").unwrap()).unwrap();
+    assert_eq!(kept.interfaces()[0].model.as_deref(), Some("e1000e"));
+
+    // With the model waiting, connecting it again is still taken live.
+    nic.link_up = true;
+    d.set_interface(0, &nic).unwrap();
+    assert_eq!(save(d.to_xml()), None, "only the link went to the VM");
+    assert!(live_nic().link_up);
+}
