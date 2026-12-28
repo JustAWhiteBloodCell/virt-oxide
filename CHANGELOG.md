@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v23
+
+- VM Settings can tint the Network adapter page's settings orange if a running VM takes them at once and blue if they wait for its next power on; turn it on in Preferences > Workspace.
+
 ## v22
 
 - Pressing OK in VM Settings with a shared folder typed but not added goes to the Shared folders page and warns that it hasn't been added, instead of saving without it.
