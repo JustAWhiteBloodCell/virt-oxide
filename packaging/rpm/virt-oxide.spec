@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        25
+Version:        26
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Mon Dec 28 2026 virt-oxide contributors - 26-1
+- VM Settings color codes only while the VM is on: a powered-off VM's Network adapter page is no longer tinted, and the colors come and go as the VM starts and stops with Settings open.
+
 * Mon Dec 28 2026 virt-oxide contributors - 25-1
 - VM Settings' color coding is tidier: no doubled tints, nothing cut off at the sides, radios with one tint share a panel, and cards take the tint themselves.
 
