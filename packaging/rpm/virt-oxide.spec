@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        23
+Version:        24
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Mon Dec 28 2026 virt-oxide contributors - 24-1
+- VM Settings color codes every page when Color code hotpluggable settings is ticked in Preferences, and OK now changes a running VM at once where libvirt can: CD/DVD media, USB devices, disks and network adapters added or removed, and less memory.
+
 * Mon Dec 28 2026 virt-oxide contributors - 23-1
 - VM Settings can tint the Network adapter page's settings orange if a running VM takes them at once and blue if they wait for its next power on; turn it on in Preferences > Workspace.
 

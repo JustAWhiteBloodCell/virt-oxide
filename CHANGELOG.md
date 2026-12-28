@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v24
+
+- VM Settings color codes every page when Color code hotpluggable settings is ticked in Preferences, and OK now changes a running VM at once where libvirt can: CD/DVD media, USB devices, disks and network adapters added or removed, and less memory.
+
 ## v23
 
 - VM Settings can tint the Network adapter page's settings orange if a running VM takes them at once and blue if they wait for its next power on; turn it on in Preferences > Workspace.
