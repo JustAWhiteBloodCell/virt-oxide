@@ -357,14 +357,14 @@ impl Preferences {
                 section(&t, "VM SETTINGS").child(
                     choice_row(&t, "prefs-settings-tints".into(), "prefs-settings-tints".into())
                         .child(checkbox(&t, tints))
-                        .child("Tint network adapter settings by when a running VM takes them")
+                        .child("Color code hotpluggable settings")
                         .tab_ring()
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.values.settings_tints = !this.values.settings_tints;
                             cx.notify();
                         })),
                 )
-                .child(hint(&t, "Orange: at once. Blue: at its next power on.")),
+                .child(hint(&t, "In VM Settings, orange settings change a running VM at once; blue ones at its next power on.")),
             )
     }
 

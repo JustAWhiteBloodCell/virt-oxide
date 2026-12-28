@@ -120,3 +120,18 @@ fn settings_network_page_running_light() {
     });
     assert_snapshot!("settings_network_page_running_light", image);
 }
+
+#[test]
+fn settings_memory_page_running_light() {
+    let mut s = snap();
+    let image = s.render_view(size(px(1040.), px(760.)), |_, cx| {
+        vo_ui::init_components(cx);
+        set_appearance(Appearance::Light, cx);
+        let mut d = SettingsDialog::new(fixtures::arch_gpu(), fixtures::modern_caps(), cx)
+            .running(true)
+            .tints(true);
+        d.show(SettingsPage::Memory, cx);
+        d
+    });
+    assert_snapshot!("settings_memory_page_running_light", image);
+}

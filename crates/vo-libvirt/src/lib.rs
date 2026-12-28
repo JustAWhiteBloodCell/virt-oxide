@@ -683,6 +683,21 @@ pub trait Hypervisor: Send {
     fn update_device_live(&mut self, _name: &str, _xml: &str) -> Result<()> {
         Err(unsupported("change a running VM's devices"))
     }
+    /// Plugs device `xml` (a `<disk>`, `<interface>` or `<hostdev>`) into
+    /// the running VM, leaving its definition alone.
+    fn attach_device_live(&mut self, _name: &str, _xml: &str) -> Result<()> {
+        Err(unsupported("plug devices into a running VM"))
+    }
+    /// Unplugs device `xml` from the running VM, leaving its definition
+    /// alone.
+    fn detach_device_live(&mut self, _name: &str, _xml: &str) -> Result<()> {
+        Err(unsupported("unplug devices from a running VM"))
+    }
+    /// Gives the running VM `kib` of memory through its balloon: no more
+    /// than the `<memory>` it started with.
+    fn set_memory_live(&mut self, _name: &str, _kib: u64) -> Result<()> {
+        Err(unsupported("change a running VM's memory"))
+    }
     /// Plugs host USB device `vendor:product` into the VM, or unplugs it:
     /// now if it runs, and in its definition.
     fn set_usb_hostdev(
@@ -1472,17 +1487,41 @@ impl Hypervisor for FakeHypervisor {
 
     /// Changes an `<interface>` as QEMU does: its connection between
     /// networks and bridges and its link state, never its model or a
-    /// user-mode or macvtap connection.
+    /// user-mode or macvtap connection. Changes the media in a CD/DVD or
+    /// floppy drive, never a hard disk's image.
     fn update_device_live(&mut self, name: &str, xml: &str) -> Result<()> {
         let mut live = self.live.lock().expect("live");
         let current = live
             .get(name)
             .ok_or_else(|| HypervisorError::Libvirt("domain is not running".into()))?;
         let mut d = Domain::parse(current).map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
-        let wrapped = format!("<domain type='kvm'><name>x</name><devices>{xml}</devices></domain>");
-        let new = Domain::parse(&wrapped)
-            .ok()
-            .and_then(|w| w.interfaces().into_iter().next())
+        let wrapped = fake_device(xml)?;
+        if let Some(disk) = wrapped.disks().into_iter().next() {
+            let (i, old) = d
+                .disks()
+                .into_iter()
+                .enumerate()
+                .find(|(_, x)| x.target == disk.target)
+                .ok_or_else(|| HypervisorError::Libvirt("target disk not found".into()))?;
+            if old.device != disk.device
+                || !matches!(
+                    disk.device,
+                    vo_model::DiskDevice::Cdrom | vo_model::DiskDevice::Floppy
+                )
+            {
+                return Err(HypervisorError::Libvirt(
+                    "Operation not supported: disk device type 'disk' cannot be updated".into(),
+                ));
+            }
+            d.replace_device_xml("disk", i, xml)
+                .map_err(|e| HypervisorError::InvalidXml(e.to_string()))?;
+            live.insert(name.to_owned(), d.to_xml());
+            return Ok(());
+        }
+        let new = wrapped
+            .interfaces()
+            .into_iter()
+            .next()
             .ok_or_else(|| HypervisorError::InvalidXml("not an <interface>".into()))?;
         let (i, old) = d
             .interfaces()
@@ -1510,6 +1549,82 @@ impl Hypervisor for FakeHypervisor {
         }
         d.replace_device_xml("interface", i, xml)
             .map_err(|e| HypervisorError::InvalidXml(e.to_string()))?;
+        live.insert(name.to_owned(), d.to_xml());
+        Ok(())
+    }
+
+    /// Plugs in a disk (on a bus that takes one while running), a network
+    /// adapter or a USB device.
+    fn attach_device_live(&mut self, name: &str, xml: &str) -> Result<()> {
+        let mut live = self.live.lock().expect("live");
+        let current = live
+            .get(name)
+            .ok_or_else(|| HypervisorError::Libvirt("domain is not running".into()))?;
+        let mut d = Domain::parse(current).map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+        let new = fake_device(xml)?;
+        if let Some(disk) = new.disks().into_iter().next() {
+            fake_hotplug_bus(&disk)?;
+            if d.disks().iter().any(|x| x.target == disk.target) {
+                return Err(HypervisorError::Libvirt(format!(
+                    "target {} already exists",
+                    disk.target
+                )));
+            }
+        }
+        d.add_device_xml(xml.trim());
+        live.insert(name.to_owned(), d.to_xml());
+        Ok(())
+    }
+
+    /// Unplugs a disk (from a bus that lets go of one while running), a
+    /// network adapter (by MAC) or a USB device (by its ids).
+    fn detach_device_live(&mut self, name: &str, xml: &str) -> Result<()> {
+        let mut live = self.live.lock().expect("live");
+        let current = live
+            .get(name)
+            .ok_or_else(|| HypervisorError::Libvirt("domain is not running".into()))?;
+        let mut d = Domain::parse(current).map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+        let gone = fake_device(xml)?;
+        let missing = || HypervisorError::Libvirt("device not found".into());
+        if let Some(disk) = gone.disks().into_iter().next() {
+            let was = d
+                .disks()
+                .into_iter()
+                .find(|x| x.target == disk.target)
+                .ok_or_else(missing)?;
+            fake_hotplug_bus(&was)?;
+            d.remove_disk(&disk.target).map_err(|_| missing())?;
+        } else if let Some(nic) = gone.interfaces().into_iter().next() {
+            let i = d
+                .interfaces()
+                .iter()
+                .position(|n| n.mac.is_some() && n.mac == nic.mac)
+                .ok_or_else(missing)?;
+            d.remove_interface(i).map_err(|_| missing())?;
+        } else if let Some((v, p)) = gone.usb_hostdevs().into_iter().next() {
+            if !d.usb_hostdevs().contains(&(v, p)) {
+                return Err(missing());
+            }
+            d.remove_usb_hostdev(v, p);
+        } else {
+            return Err(missing());
+        }
+        live.insert(name.to_owned(), d.to_xml());
+        Ok(())
+    }
+
+    fn set_memory_live(&mut self, name: &str, kib: u64) -> Result<()> {
+        let mut live = self.live.lock().expect("live");
+        let current = live
+            .get(name)
+            .ok_or_else(|| HypervisorError::Libvirt("domain is not running".into()))?;
+        let mut d = Domain::parse(current).map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
+        if kib > d.memory_kib() {
+            return Err(HypervisorError::Libvirt(
+                "invalid argument: cannot set memory higher than max memory".into(),
+            ));
+        }
+        d.set_current_memory_kib(kib);
         live.insert(name.to_owned(), d.to_xml());
         Ok(())
     }
@@ -2046,5 +2161,25 @@ impl Hypervisor for FakeHypervisor {
         }
         self.device_watchers.lock().expect("watchers").push(notify);
         true
+    }
+}
+
+/// Device `xml` alone in a domain, to read it with [`Domain`].
+fn fake_device(xml: &str) -> Result<Domain> {
+    Domain::parse(&format!(
+        "<domain type='kvm'><name>x</name><devices>{xml}</devices></domain>"
+    ))
+    .map_err(|e| HypervisorError::InvalidXml(e.to_string()))
+}
+
+/// QEMU plugs and unplugs disks only on VirtIO, SCSI and USB.
+fn fake_hotplug_bus(disk: &vo_model::Disk) -> Result<()> {
+    use vo_model::DiskBus;
+    match disk.bus {
+        DiskBus::Virtio | DiskBus::Scsi | DiskBus::Usb => Ok(()),
+        ref other => Err(HypervisorError::Libvirt(format!(
+            "Operation not supported: disk bus '{}' cannot be hotplugged.",
+            other.as_str()
+        ))),
     }
 }

@@ -369,6 +369,25 @@ impl Hypervisor for LibvirtHypervisor {
             .map_err(lv)
     }
 
+    fn attach_device_live(&mut self, name: &str, xml: &str) -> Result<()> {
+        self.lookup(name)?
+            .attach_device_flags(xml, virt::sys::VIR_DOMAIN_AFFECT_LIVE)
+            .map_err(lv)
+    }
+
+    fn detach_device_live(&mut self, name: &str, xml: &str) -> Result<()> {
+        self.lookup(name)?
+            .detach_device_flags(xml, virt::sys::VIR_DOMAIN_AFFECT_LIVE)
+            .map_err(lv)
+    }
+
+    fn set_memory_live(&mut self, name: &str, kib: u64) -> Result<()> {
+        self.lookup(name)?
+            .set_memory_flags(kib, virt::sys::VIR_DOMAIN_MEM_LIVE)
+            .map(|_| ())
+            .map_err(lv)
+    }
+
     fn set_usb_hostdev(&mut self, name: &str, vendor: u16, product: u16, on: bool) -> Result<()> {
         let d = self.lookup(name)?;
         let xml = format!(

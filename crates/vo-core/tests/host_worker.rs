@@ -2032,7 +2032,7 @@ fn saving_a_running_vms_network_change_changes_the_running_vm() {
     let HostEvent::Failed { action, error, .. } = next(&rx) else {
         panic!("expected the refusal")
     };
-    assert_eq!(action, vo_core::host::CHANGE_RUNNING_NETWORK);
+    assert_eq!(action, vo_core::host::CHANGE_RUNNING_VM);
     assert!(error.contains("next power on"), "{error}");
     assert_eq!(live_nic(&h).model.as_deref(), Some("virtio"));
 
@@ -2063,5 +2063,120 @@ fn saving_a_stopped_vms_network_change_only_saves_it() {
     assert!(
         rx.recv_timeout(Duration::from_millis(300)).is_err(),
         "nothing to refuse"
+    );
+}
+
+/// A running VM with a CD/DVD drive on SATA, a VirtIO disk, a SATA disk
+/// and one adapter.
+const HOT_VM: &str = "<domain type='kvm'><name>web</name>\
+<memory unit='KiB'>4194304</memory><currentMemory unit='KiB'>4194304</currentMemory>\
+<vcpu>2</vcpu><os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+<disk type='file' device='cdrom'><driver name='qemu' type='raw'/>\
+<source file='/isos/a.iso'/><target dev='sda' bus='sata'/><readonly/></disk>\
+<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+<source file='/images/b.qcow2'/><target dev='vdb' bus='virtio'/></disk>\
+<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+<source file='/images/c.qcow2'/><target dev='sdc' bus='sata'/></disk>\
+<interface type='network'><mac address='52:54:00:12:34:56'/><source network='default'/>\
+<model type='virtio'/></interface></devices></domain>";
+
+fn live_domain(h: &FakeHypervisor) -> vo_model::Domain {
+    vo_model::Domain::parse(&h.live_xml("web").expect("web runs")).unwrap()
+}
+
+#[test]
+fn saving_a_running_vms_hotpluggable_changes_changes_the_running_vm() {
+    let h = FakeHypervisor::new("qemu:///system").with_domain(HOT_VM, PowerState::Running);
+    let (w, rx) = spawn(h.clone());
+    next(&rx);
+    next(&rx);
+    let mut d = vo_model::Domain::parse(HOT_VM).unwrap();
+    d.set_media("sda", Some("/isos/b.iso")).unwrap();
+    d.remove_disk("vdb").unwrap();
+    d.add_device_xml(
+        "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+         <source file='/images/d.qcow2'/><target dev='vdd' bus='virtio'/></disk>",
+    );
+    d.add_usb_hostdev(0x046d, 0xc52b);
+    // libvirt gives an adapter added in Settings its MAC address.
+    d.add_device_xml(
+        "<interface type='network'><mac address='52:54:00:ab:cd:ef'/>\
+         <source network='default'/><model type='virtio'/></interface>",
+    );
+    d.set_memory_kib(2 * 1024 * 1024);
+    w.send(HostCommand::define(d.to_xml()));
+    assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "nothing refused"
+    );
+    let live = live_domain(&h);
+    let disks = live.disks();
+    let cd = disks.iter().find(|d| d.target == "sda").unwrap();
+    assert_eq!(
+        cd.source.as_deref(),
+        Some("/isos/b.iso"),
+        "media swapped now"
+    );
+    assert!(
+        !disks.iter().any(|d| d.target == "vdb"),
+        "VirtIO disk unplugged"
+    );
+    assert!(
+        disks.iter().any(|d| d.target == "vdd"),
+        "VirtIO disk plugged in"
+    );
+    assert_eq!(live.usb_hostdevs(), vec![(0x046d, 0xc52b)]);
+    assert_eq!(live.interfaces().len(), 2, "adapter plugged in");
+    assert_eq!(live.current_memory_kib(), 2 * 1024 * 1024, "ballooned down");
+    assert_eq!(live.memory_kib(), 4 * 1024 * 1024, "started with 4 GiB");
+
+    // Past what it started with, memory waits for the next power on
+    // without a fuss. QEMU can't unplug a SATA disk: that's refused,
+    // saved, and said.
+    d.set_memory_kib(8 * 1024 * 1024);
+    d.remove_disk("sdc").unwrap();
+    d.remove_usb_hostdev(0x046d, 0xc52b);
+    let nic = d.interfaces().len() - 1;
+    d.remove_interface(nic).unwrap();
+    w.send(HostCommand::define(d.to_xml()));
+    assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    let HostEvent::Failed { action, error, .. } = next(&rx) else {
+        panic!("expected the refusal")
+    };
+    assert_eq!(action, vo_core::host::CHANGE_RUNNING_VM);
+    assert!(error.starts_with("disk sdc:"), "{error}");
+    assert!(error.contains("next power on"), "{error}");
+    assert!(!error.contains("memory"), "{error}");
+    let live = live_domain(&h);
+    assert!(live.disks().iter().any(|d| d.target == "sdc"));
+    assert_eq!(live.current_memory_kib(), 2 * 1024 * 1024);
+    assert!(live.usb_hostdevs().is_empty(), "USB device unplugged");
+    assert_eq!(live.interfaces().len(), 1, "adapter unplugged");
+
+    // Moving the VirtIO disk to SATA renames it: it stays plugged in as
+    // it is, and moves at the next power on.
+    d.set_disk_bus("vdd", vo_model::DiskBus::Sata).unwrap();
+    w.send(HostCommand::define(d.to_xml()));
+    assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "nothing tried"
+    );
+    let live = live_domain(&h);
+    assert!(live.disks().iter().any(|d| d.target == "vdd"));
+    assert_eq!(live.disks().len(), 3);
+
+    // 8 GiB is saved but it started with 4: 6 is less than was saved, so
+    // Settings showed it as taken at once. It can't be, and that's said.
+    d.set_memory_kib(6 * 1024 * 1024);
+    w.send(HostCommand::define(d.to_xml()));
+    assert!(matches!(next(&rx), HostEvent::Xml { .. }));
+    let HostEvent::Failed { error, .. } = next(&rx) else {
+        panic!("expected the refusal")
+    };
+    assert!(
+        error.contains("memory: the running VM started with 4096 MiB"),
+        "{error}"
     );
 }

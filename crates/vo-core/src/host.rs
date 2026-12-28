@@ -1096,7 +1096,7 @@ where
                         );
                         let refused = match &old {
                             Some(old) if running => {
-                                change_nics_live(hv.as_mut(), &name, old, &stored)
+                                change_live(hv.as_mut(), &name, old, &stored)
                             }
                             _ => Vec::new(),
                         };
@@ -1107,7 +1107,7 @@ where
                         if !refused.is_empty() {
                             (self.emit)(HostEvent::Failed {
                                 name,
-                                action: CHANGE_RUNNING_NETWORK,
+                                action: CHANGE_RUNNING_VM,
                                 error: format!(
                                     "{}. The change is saved and the VM gets it at its next power on.",
                                     refused.join("; ")
@@ -1435,29 +1435,30 @@ fn apply_storage(hv: &mut dyn Hypervisor, op: &StorageOp) -> Result<()> {
 /// Adds `xml` to the history. "Original" is only the first version kept:
 /// a definition that changed since the last one we saved was changed
 /// outside virt-oxide.
-/// The action of the [`HostEvent::Failed`] sent when a saved network
-/// adapter change couldn't be made to the running VM.
-pub const CHANGE_RUNNING_NETWORK: &str = "change the running network of";
+/// The action of the [`HostEvent::Failed`] sent when a saved change
+/// couldn't be made to the running VM.
+pub const CHANGE_RUNNING_VM: &str = "change the running VM";
 
-/// Makes each network adapter change from `old` to `new` (the definition
-/// just saved) in the running VM too. Adapters are matched by MAC address;
-/// added and removed ones wait for the next power on. Only what this save
-/// changed is sent, onto the adapter as it runs, so a change saved earlier
-/// for the next power on isn't sent again. Returns what libvirt refused,
-/// one line per adapter.
-fn change_nics_live(hv: &mut dyn Hypervisor, name: &str, old: &str, new: &str) -> Vec<String> {
+/// Makes what changed from `old` to `new` (the definition just saved) in
+/// the running VM too, where libvirt can: network adapters changed (only
+/// what this save changed, onto the adapter as it runs, so a change saved
+/// earlier for the next power on isn't sent again), added or removed (by
+/// MAC address); disks added or removed and CD/DVD media changed (by
+/// target); USB devices passed through or not; less memory than was saved,
+/// down from or back up to what the VM started with.
+/// Returns what libvirt refused, one line each.
+fn change_live(hv: &mut dyn Hypervisor, name: &str, old: &str, new: &str) -> Vec<String> {
     let (Ok(old), Ok(new)) = (Domain::parse(old), Domain::parse(new)) else {
         return Vec::new();
     };
-    let before = old.interfaces();
-    let changed = new
-        .interfaces()
-        .iter()
-        .any(|n| n.mac.is_some() && before.iter().any(|b| b.mac == n.mac && b != n));
-    if !changed {
+    let differs = old.interfaces() != new.interfaces()
+        || old.disks() != new.disks()
+        || old.usb_hostdevs() != new.usb_hostdevs()
+        || old.memory_kib() != new.memory_kib();
+    if !differs {
         return Vec::new();
     }
-    let mut live = match hv
+    let live = match hv
         .live_domain_xml(name)
         .map_err(|e| e.to_string())
         .and_then(|x| Domain::parse(&x).map_err(|e| e.to_string()))
@@ -1465,13 +1466,65 @@ fn change_nics_live(hv: &mut dyn Hypervisor, name: &str, old: &str, new: &str) -
         Ok(live) => live,
         Err(e) => return vec![format!("the running VM's definition couldn't be read: {e}")],
     };
+    let mut refused = change_nics_live(hv, name, &old, &new, live.clone());
+    refused.extend(change_disks_live(hv, name, &old, &new, &live));
+    let (was, now) = (old.usb_hostdevs(), new.usb_hostdevs());
+    for &(v, p) in now.iter().filter(|d| !was.contains(d)) {
+        if let Err(e) = hv.attach_device_live(name, &usb_hostdev_xml(v, p)) {
+            refused.push(format!("USB device {v:04x}:{p:04x}: {e}"));
+        }
+    }
+    for &(v, p) in was.iter().filter(|d| !now.contains(d)) {
+        if let Err(e) = hv.detach_device_live(name, &usb_hostdev_xml(v, p)) {
+            refused.push(format!("USB device {v:04x}:{p:04x}: {e}"));
+        }
+    }
+    // Settings marks memory up to what was saved as taken at once, and
+    // more as waiting for the next power on. The VM may have started
+    // with less than was saved: past that, it's refused and said.
+    if old.memory_kib() != new.memory_kib() && new.memory_kib() <= old.memory_kib() {
+        if new.memory_kib() > live.memory_kib() {
+            refused.push(format!(
+                "memory: the running VM started with {} MiB and can't have more",
+                live.memory_kib() / 1024
+            ));
+        } else if let Err(e) = hv.set_memory_live(name, new.memory_kib()) {
+            refused.push(format!("memory: {e}"));
+        }
+    }
+    refused
+}
+
+fn usb_hostdev_xml(vendor: u16, product: u16) -> String {
+    format!(
+        "<hostdev mode='subsystem' type='usb' managed='yes'><source>\
+         <vendor id='0x{vendor:04x}'/><product id='0x{product:04x}'/></source></hostdev>"
+    )
+}
+
+/// Network adapters: changed, added and removed, matched by MAC address.
+fn change_nics_live(
+    hv: &mut dyn Hypervisor,
+    name: &str,
+    old: &Domain,
+    new: &Domain,
+    mut live: Domain,
+) -> Vec<String> {
+    let before = old.interfaces();
+    let after = new.interfaces();
     let mut refused = Vec::new();
-    for nic in new.interfaces() {
+    for (i, nic) in after.iter().enumerate() {
         let Some(mac) = &nic.mac else { continue };
         let Some(was) = before.iter().find(|b| b.mac.as_ref() == Some(mac)) else {
+            let Some(xml) = new.device_xml_to_plug("interface", i) else {
+                continue;
+            };
+            if let Err(e) = hv.attach_device_live(name, &xml) {
+                refused.push(format!("network adapter {mac}: {e}"));
+            }
             continue;
         };
-        if *was == nic {
+        if was == nic {
             continue;
         }
         let Some((i, mut running)) = live
@@ -1500,7 +1553,84 @@ fn change_nics_live(hv: &mut dyn Hypervisor, name: &str, old: &str, new: &str) -
             refused.push(format!("network adapter {mac}: {e}"));
         }
     }
+    for was in &before {
+        let Some(mac) = &was.mac else { continue };
+        if after.iter().any(|n| n.mac.as_ref() == Some(mac)) {
+            continue;
+        }
+        let xml = live
+            .interfaces()
+            .iter()
+            .position(|n| n.mac.as_ref() == Some(mac))
+            .and_then(|i| live.device_xml("interface", i));
+        let Some(xml) = xml else { continue };
+        if let Err(e) = hv.detach_device_live(name, &xml) {
+            refused.push(format!("network adapter {mac}: {e}"));
+        }
+    }
     refused
+}
+
+/// Disks, matched by target: added, removed, and media put in or taken
+/// out of a CD/DVD or floppy drive.
+fn change_disks_live(
+    hv: &mut dyn Hypervisor,
+    name: &str,
+    old: &Domain,
+    new: &Domain,
+    live: &Domain,
+) -> Vec<String> {
+    use vo_model::DiskDevice;
+    let before = old.disks();
+    let after = new.disks();
+    let running = live.disks();
+    let mut refused = Vec::new();
+    for (i, disk) in after.iter().enumerate() {
+        let target = &disk.target;
+        let was = before.iter().find(|d| d.target == *target);
+        let removable = matches!(disk.device, DiskDevice::Cdrom | DiskDevice::Floppy);
+        let result = match was {
+            // A disk moved to another bus gets another target: it isn't
+            // new, and waits for the next power on.
+            None if before.iter().any(|b| same_image(b, disk)) => None,
+            None => new
+                .device_xml_to_plug("disk", i)
+                .map(|xml| hv.attach_device_live(name, &xml)),
+            Some(was)
+                if removable
+                    && was.device == disk.device
+                    && was.source != disk.source
+                    && running.iter().any(|d| d.target == *target) =>
+            {
+                new.device_xml("disk", i)
+                    .map(|xml| hv.update_device_live(name, &xml))
+            }
+            Some(_) => None,
+        };
+        if let Some(Err(e)) = result {
+            refused.push(format!("disk {target}: {e}"));
+        }
+    }
+    for was in before.iter().filter(|b| {
+        !after
+            .iter()
+            .any(|d| d.target == b.target || same_image(b, d))
+    }) {
+        let xml = running
+            .iter()
+            .position(|d| d.target == was.target)
+            .and_then(|i| live.device_xml("disk", i));
+        let Some(xml) = xml else { continue };
+        if let Err(e) = hv.detach_device_live(name, &xml) {
+            refused.push(format!("disk {}: {e}", was.target));
+        }
+    }
+    refused
+}
+
+/// Two disks with the same image: one disk, its target renamed.
+fn same_image(a: &vo_model::Disk, b: &vo_model::Disk) -> bool {
+    a.source.is_some() && a.source == b.source && a.device == b.device
 }
 
 fn keep(history: Option<&HostXmlHistory>, xml: Option<String>, reason: &str) {

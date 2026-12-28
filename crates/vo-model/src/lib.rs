@@ -381,6 +381,30 @@ impl Domain {
         }
     }
 
+    /// `<currentMemory>`: what the guest has now, below `<memory>` while
+    /// the balloon holds some back. `<memory>` without one.
+    pub fn current_memory_kib(&self) -> u64 {
+        let Some(mem) = self.root.get_child("currentMemory") else {
+            return self.memory_kib();
+        };
+        let value: u64 = text_of(mem)
+            .and_then(|t| t.trim().parse().ok())
+            .unwrap_or(0);
+        let unit = mem
+            .attributes
+            .get("unit")
+            .map(String::as_str)
+            .unwrap_or("KiB");
+        to_kib(value, unit)
+    }
+
+    /// Sets `<currentMemory>` alone, as a running VM's balloon does.
+    pub fn set_current_memory_kib(&mut self, kib: u64) {
+        let el = child_or_insert(&mut self.root, "currentMemory");
+        el.attributes.insert("unit".into(), "KiB".into());
+        set_text(el, &kib.to_string());
+    }
+
     /// The machine type, such as `pc-q35-10.1`.
     pub fn machine(&self) -> Option<&str> {
         self.path(&["os", "type"])
@@ -747,6 +771,24 @@ impl Domain {
         // xmltree copies onto every element.
         let mut el = el.clone();
         strip_namespaces(&mut el);
+        Some(element_xml(&el))
+    }
+
+    /// The `index`th `<kind>` device's XML without its `<address>`, to
+    /// plug into a running VM: the slot the definition gives it may not
+    /// be there until the next power on, so libvirt picks a free one.
+    pub fn device_xml_to_plug(&self, kind: &str, index: usize) -> Option<String> {
+        let el = self
+            .root
+            .get_child("devices")?
+            .children
+            .iter()
+            .filter_map(XMLNode::as_element)
+            .filter(|e| e.name == kind)
+            .nth(index)?;
+        let mut el = el.clone();
+        strip_namespaces(&mut el);
+        remove_children(&mut el, "address");
         Some(element_xml(&el))
     }
 

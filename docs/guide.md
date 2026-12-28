@@ -306,6 +306,13 @@ through the host's worker.
 8. **XML** edits the VM's libvirt XML directly.
 9. **OK** saves.
 
+On a running VM, OK also changes it at once where libvirt can: CD/DVD media,
+USB devices, disks (VirtIO or SCSI) and network adapters added or removed, a
+network adapter's connection, the clipboard, and less memory. The rest waits
+for its next power on. With **Color code
+hotpluggable settings** ticked in Preferences > Workspace, a running VM's
+settings are tinted orange if they change it at once and blue if they wait.
+
 Pages:
 
 - **Name**: rename the VM. libvirt renames only a powered-off VM; its disk
@@ -326,10 +333,8 @@ Pages:
 - **Network adapters** on NAT, a virtual network, a bridge or macvtap.
 - **USB devices**: lists what's plugged into the host, and keeps up as
   devices are plugged in and pulled out. Tick a device to pass it through.
-  It's matched by vendor and product, so it follows the device to any port,
-  and takes effect at the next power on. To plug a device into a running VM
-  right away (and keep it in its definition), use the USB button in the
-  toolbar.
+  It's matched by vendor and product, so it follows the device to any port.
+  On a running VM, OK plugs it in or unplugs it at once as well.
 - **Guest integration**: the USB tablet (it fixes a drifting pointer), the
   QEMU and SPICE agent channels, a virtio RNG and a sound card. **Share the
   clipboard** (VMware's *Enable copy and paste*) stops copy and paste between

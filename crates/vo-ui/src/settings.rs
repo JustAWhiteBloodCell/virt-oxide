@@ -1367,6 +1367,19 @@ impl SettingsDialog {
         current: &T,
         on_pick: fn(&mut Self, T, &mut Context<Self>),
         cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let row = self.untinted_chips(slug, label, options, current, on_pick, cx);
+        self.auto_tint(slug, row)
+    }
+
+    fn untinted_chips<T: Clone + PartialEq + 'static>(
+        &self,
+        slug: &'static str,
+        label: &'static str,
+        options: Vec<(T, String, bool)>,
+        current: &T,
+        on_pick: fn(&mut Self, T, &mut Context<Self>),
+        cx: &mut Context<Self>,
     ) -> impl IntoElement + use<T> {
         let t = self.theme;
         div()
@@ -1482,7 +1495,12 @@ impl SettingsDialog {
             .child(control)
     }
 
-    fn field(
+    fn field(&self, id: &'static str, label: &'static str, input: Entity<InputState>) -> gpui::Div {
+        let row = self.untinted_field(id, label, input);
+        self.auto_tint(id, row)
+    }
+
+    fn untinted_field(
         &self,
         id: &'static str,
         label: &'static str,
@@ -1603,18 +1621,23 @@ impl SettingsDialog {
                 input.update(cx, |i, cx| i.set_value(p, window, cx));
             }
             let bhyve = self.edited.is_bhyve();
+            let image = self.untinted_field("disk-image", "Image", input);
             page = page
-                .child(self.field("disk-image", "Image", input))
                 .child(
-                    div().ml(px(176.)).flex().gap(px(8.)).child(
-                        button(&self.theme, "Browse…")
-                            .id("disk-browse")
-                            .active(|s| s.opacity(0.75))
-                            .debug_selector(|| "disk-browse".into())
-                            .tab_ring()
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                                cx.emit(SettingsEvent::BrowseDisk)
-                            })),
+                    self.auto_tint(
+                        "disk-image",
+                        div().flex().flex_col().gap(px(14.)).child(image).child(
+                            div().ml(px(176.)).flex().gap(px(8.)).child(
+                                button(&self.theme, "Browse…")
+                                    .id("disk-browse")
+                                    .active(|s| s.opacity(0.75))
+                                    .debug_selector(|| "disk-browse".into())
+                                    .tab_ring()
+                                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                        cx.emit(SettingsEvent::BrowseDisk)
+                                    })),
+                            ),
+                        ),
                     ),
                 )
                 .child(self.gated_chips(
@@ -1763,42 +1786,46 @@ impl SettingsDialog {
             if let Some(p) = self.chosen_media.take() {
                 input.update(cx, |i, cx| i.set_value(p, window, cx));
             }
-            page = page
-                .child(self.field(
+            let iso = self.untinted_field(
+                "cd-iso",
+                if floppy { "Floppy image" } else { "ISO image" },
+                input,
+            );
+            page = page.child(
+                self.auto_tint(
                     "cd-iso",
-                    if floppy { "Floppy image" } else { "ISO image" },
-                    input,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(
-                            button(&self.theme, "Browse…")
-                                .id("cd-browse")
-                                .active(|s| s.opacity(0.75))
-                                .debug_selector(|| "cd-browse".into())
-                                .tab_ring()
-                                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                                    cx.emit(SettingsEvent::BrowseIso)
-                                })),
-                        )
-                        .child(
-                            button(&self.theme, "Eject")
-                                .id("cd-eject")
-                                .active(|s| s.opacity(0.75))
-                                .debug_selector(|| "cd-eject".into())
-                                .tab_ring()
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.set_media(None, cx);
-                                    if let Some(f) =
-                                        this.text.iter().find(|f| f.key.starts_with("media-"))
-                                    {
-                                        f.input.update(cx, |i, cx| i.set_value("", window, cx));
-                                    }
-                                })),
-                        ),
-                );
+                    div().flex().flex_col().gap(px(14.)).child(iso).child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                button(&self.theme, "Browse…")
+                                    .id("cd-browse")
+                                    .active(|s| s.opacity(0.75))
+                                    .debug_selector(|| "cd-browse".into())
+                                    .tab_ring()
+                                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                        cx.emit(SettingsEvent::BrowseIso)
+                                    })),
+                            )
+                            .child(
+                                button(&self.theme, "Eject")
+                                    .id("cd-eject")
+                                    .active(|s| s.opacity(0.75))
+                                    .debug_selector(|| "cd-eject".into())
+                                    .tab_ring()
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.set_media(None, cx);
+                                        if let Some(f) =
+                                            this.text.iter().find(|f| f.key.starts_with("media-"))
+                                        {
+                                            f.input.update(cx, |i, cx| i.set_value("", window, cx));
+                                        }
+                                    })),
+                            ),
+                    ),
+                ),
+            );
         } else {
             let new = self
                 .new_volumes
@@ -1861,8 +1888,25 @@ impl SettingsDialog {
                     ));
             }
         }
-        page.child(self.remove_button(cx))
-            .children(self.next_boot_note(changed))
+        let media_only =
+            cd && self.domain.disks().iter().any(|d| {
+                d.target == disk.target
+                    && d.bus == disk.bus
+                    && d.device == disk.device
+                    && d.source != disk.source
+            }) && self.edited.disk_format(&disk.target) == self.domain.disk_format(&disk.target);
+        // A disk moved to another bus has another target but the same image.
+        let added = !self.domain.disks().iter().any(|d| {
+            d.target == disk.target
+                || (d.source.is_some() && d.source == disk.source && d.device == disk.device)
+        });
+        let note = if added && self.hotplug("device-remove") && self.running {
+            self.plug_note()
+        } else {
+            self.change_note(changed, media_only)
+        };
+        page.child(self.auto_tint("device-remove", self.remove_button(cx)))
+            .children(note)
             .into_any_element()
     }
 
@@ -2125,24 +2169,28 @@ impl SettingsDialog {
                 self.field_row("Adapter model", model_menu),
             ))
             .child(
-                // Lined up with the marked rows above it.
-                div().when(was.is_some(), |d| d.pl(px(10.))).child(
-                    self.info_row(
-                        "MAC address",
-                        nic.mac
-                            .clone()
-                            .unwrap_or_else(|| "assigned by libvirt on save".into()),
-                    ),
+                self.info_row(
+                    "MAC address",
+                    nic.mac
+                        .clone()
+                        .unwrap_or_else(|| "assigned by libvirt on save".into()),
                 ),
             )
-            .child(self.remove_button(cx))
-            .children(was.is_some().then(|| self.swap_legend()))
+            .child(self.marked(
+                was.as_ref().map(|_| ("nic-remove".to_owned(), true)),
+                self.remove_button(cx),
+            ))
             .children(if self.nic_changes_live(&nic) {
                 self.note(
                     changed,
                     "live-note",
                     "Applied to the running VM when you click OK.",
                 )
+            } else if self.running
+                && self.caps.driver == Driver::Qemu
+                && self.live_nic(&nic).is_none()
+            {
+                self.plug_note()
             } else {
                 self.next_boot_note(changed)
             })
@@ -2152,6 +2200,22 @@ impl SettingsDialog {
     /// A row of `−  value  +` and preset chips, shared by Memory and Processors.
     #[allow(clippy::too_many_arguments)]
     fn stepper(
+        &self,
+        slug: &'static str,
+        label: &'static str,
+        value: gpui::AnyElement,
+        presets: &[(u64, &'static str)],
+        current: u64,
+        on_set: fn(&mut Self, u64, &mut Context<Self>),
+        step: (u64, u64),
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let row = self.untinted_stepper(slug, label, value, presets, current, on_set, step, cx);
+        self.auto_tint(slug, row)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn untinted_stepper(
         &self,
         slug: &'static str,
         label: &'static str,
@@ -2289,14 +2353,92 @@ impl SettingsDialog {
     fn marked(&self, mark: Option<(String, bool)>, el: impl IntoElement) -> gpui::Div {
         let row = div().child(el);
         match mark {
+            // The tint reaches past the row's sides, so what's on it stays
+            // lined up with rows that have none.
             Some((id, hot)) => row
                 .debug_selector(move || format!("{id}-{}", if hot { "hot" } else { "cold" }))
+                .mx(px(-10.))
                 .px(px(10.))
                 .py(px(2.))
                 .rounded(px(6.))
                 .bg(self.swap_tint(hot)),
             None => row,
         }
+    }
+
+    /// A setting's row on its tint, when Preferences asks for tints. The
+    /// Network adapter page tints its own rows, adapter by adapter.
+    fn auto_tint(&self, id: impl Into<String>, el: impl IntoElement) -> gpui::Div {
+        let id = id.into();
+        let mark =
+            (self.shows_tints() && !matches!(self.page, SettingsPage::Network(_))).then(|| {
+                let hot = self.hotplug(&id);
+                (id, hot)
+            });
+        self.marked(mark, el)
+    }
+
+    /// Whether a running VM takes setting `id` when you click OK: CD/DVD
+    /// and floppy media, USB devices, removing a disk from a bus QEMU
+    /// unplugs from, and memory up to what the VM started with. The rest
+    /// waits for its next power on. (Network adapters: see
+    /// [`Self::nic_changes_live`].)
+    fn hotplug(&self, id: &str) -> bool {
+        if self.caps.driver != Driver::Qemu {
+            return false;
+        }
+        match id {
+            "memory" => self.memory_kib <= self.domain.memory_kib(),
+            // A drive the VM already has; one just added can't take media
+            // until it's there.
+            "cd-iso" => match self.page {
+                SettingsPage::Disk(i) => self
+                    .disks()
+                    .get(i)
+                    .is_some_and(|d| self.domain.disks().iter().any(|x| x.target == d.target)),
+                _ => false,
+            },
+            // Copy and paste stop at once in this console.
+            "clipboard" => self.edited.can_share_clipboard(),
+            "device-remove" => match self.page {
+                SettingsPage::Disk(i) => self.disks().get(i).is_some_and(|d| {
+                    matches!(d.bus, DiskBus::Virtio | DiskBus::Scsi | DiskBus::Usb)
+                }),
+                _ => false,
+            },
+            _ => id.starts_with("settings-usb-"),
+        }
+    }
+
+    /// The note on a device added to a running VM: libvirt plugs it in
+    /// when there's a free slot for it.
+    fn plug_note(&self) -> Option<gpui::Div> {
+        self.note(
+            true,
+            "live-note",
+            "Plugged into the running VM when you click OK, if it has a free slot for it; \
+             otherwise it's there from its next power on.",
+        )
+    }
+
+    /// The note under a page's changes: applied at once when `live` and
+    /// the VM runs, else at its next power on.
+    fn change_note(&self, changed: bool, live: bool) -> Option<gpui::Div> {
+        if live && self.running && self.caps.driver == Driver::Qemu {
+            self.note(
+                changed,
+                "live-note",
+                "Applied to the running VM when you click OK.",
+            )
+        } else {
+            self.next_boot_note(changed)
+        }
+    }
+
+    /// Preferences asks for tints and the VM is running, so a setting can
+    /// change it at once or wait for its next power on.
+    fn shows_tints(&self) -> bool {
+        self.tints && self.running
     }
 
     /// What the two tints mean.
@@ -2311,7 +2453,9 @@ impl SettingsDialog {
                 .child(text)
         };
         div()
+            .debug_selector(|| "swap-legend".into())
             .flex()
+            .flex_none()
             .gap(px(8.))
             .text_size(text_xs())
             .text_color(t.text_muted)
@@ -2450,8 +2594,8 @@ impl SettingsDialog {
                     .filter(|_| !wrong)
                     .map(|w| note("memory-warning", w, t.warn_bg, t.warn_border, t.warn_text)),
             )
-            .child(self.shared_memory_box(cx))
-            .children(self.next_boot_note(kib != self.domain.memory_kib()))
+            .child(self.auto_tint("memory-shared", self.shared_memory_box(cx)))
+            .children(self.change_note(kib != self.domain.memory_kib(), self.hotplug("memory")))
     }
 
     /// "Shared memory": ticked, the guest's memory can be reached by
@@ -2532,7 +2676,9 @@ impl SettingsDialog {
                     .child(note)
             }))
             .child(self.cpu_advanced_toggle(cx))
-            .when(self.cpu_advanced, |d| d.child(self.cpu_topology(cx)))
+            .when(self.cpu_advanced, |d| {
+                d.child(self.auto_tint("cpu-topology", self.cpu_topology(cx)))
+            })
             .children(self.next_boot_note(
                 self.vcpus != self.domain.vcpus() || self.topology != self.domain.topology(),
             ))
@@ -2941,10 +3087,11 @@ impl SettingsDialog {
             .child(page_title("Guest integration"))
             .children(Extra::ALL.into_iter().map(|e| {
                 let (slug, title, detail) = about(e);
+                let tint = format!("settings-extra-{slug}");
                 let on = self.edited.has_extra(e);
                 let id = format!("settings-extra-{slug}");
                 let sel = id.clone();
-                div()
+                let row = div()
                     .id(SharedString::from(id))
                     .group(crate::widgets::CHOICE)
                     .cursor_pointer()
@@ -2976,9 +3123,10 @@ impl SettingsDialog {
                         let on = this.edited.has_extra(e);
                         this.edited.set_extra(e, !on);
                         cx.notify();
-                    }))
+                    }));
+                self.auto_tint(tint, row)
             }))
-            .child(self.clipboard_row(cx))
+            .child(self.auto_tint("clipboard", self.clipboard_row(cx)))
     }
 
     /// VMware's "Enable copy and paste" (Options > Guest Isolation): on a
@@ -3098,7 +3246,7 @@ impl SettingsDialog {
                     .text_color(t.text_muted)
                     .child("The VM tries the ticked devices from the top down."),
             )
-            .children(order.into_iter().enumerate().map(|(i, b)| {
+            .child(self.auto_tint("boot-order", div().flex().flex_col().gap(px(10.)).children(order.into_iter().enumerate().map(|(i, b)| {
                 let id = b.id.clone();
                 let row = format!("boot-{id}");
                 let sel = row.clone();
@@ -3146,8 +3294,8 @@ impl SettingsDialog {
                             ),
                         )
                     })
-            }))
-            .child(
+            }))))
+            .child(self.auto_tint("boot-menu",
                 div()
                     .id("boot-menu")
                     .group(crate::widgets::CHOICE)
@@ -3173,7 +3321,7 @@ impl SettingsDialog {
                         this.edited.set_boot_menu(!menu);
                         cx.notify();
                     })),
-            )
+            ))
     }
 
     /// The Memory page's "Shared memory" box is ticked.
@@ -3492,7 +3640,7 @@ impl SettingsDialog {
                                 .child(f.driver.to_string()),
                         ),
                 };
-                div()
+                let row = div()
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -3547,29 +3695,33 @@ impl SettingsDialog {
                                 this.edited.remove_shared_folder(&tag);
                                 cx.notify();
                             })),
-                    )
+                    );
+                self.auto_tint(format!("folder-{}", f.tag), row)
             }))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().flex_1().child(input_box(&t, "folder-path", input)))
-                    .child(div().w(px(190.)).flex_none().child(input_box(
-                        &t,
-                        "folder-name",
-                        name_input,
-                    )))
-                    .child(
-                        button(&t, "Add")
-                            .when(!can_add, |d| d.opacity(0.5))
-                            .id("folder-add")
-                            .debug_selector(|| "folder-add".into())
-                            .tab_ring()
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.add_new_folder(cx)),
-                            ),
-                    ),
+                self.auto_tint(
+                    "folder-new",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().child(input_box(&t, "folder-path", input)))
+                        .child(div().w(px(190.)).flex_none().child(input_box(
+                            &t,
+                            "folder-name",
+                            name_input,
+                        )))
+                        .child(
+                            button(&t, "Add")
+                                .when(!can_add, |d| d.opacity(0.5))
+                                .id("folder-add")
+                                .debug_selector(|| "folder-add".into())
+                                .tab_ring()
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.add_new_folder(cx)
+                                })),
+                        ),
+                ),
             )
             .when_some(problem.filter(|_| rename_input.is_none()), |d, p| {
                 d.child(folder_problem(&t, p))
@@ -3737,7 +3889,7 @@ impl SettingsDialog {
             .flex_col()
             .gap(px(14.))
             .child(page_title("Serial console"))
-            .child(
+            .child(self.auto_tint("serial-enabled",
                 div()
                     .id("serial-enabled")
                     .group(crate::widgets::CHOICE)
@@ -3781,7 +3933,7 @@ impl SettingsDialog {
                         }
                         cx.notify();
                     })),
-            )
+            ))
             .when_some(port.filter(|_| can_add), |d, port| {
                 d.child(self.chips(
                     "serial-type",
@@ -3832,55 +3984,56 @@ impl SettingsDialog {
                 ));
             }
         }
-        let list: gpui::AnyElement =
-            if rows.is_empty() {
-                div()
-                    .text_color(t.text_muted)
-                    .child("No USB devices found on this host.")
-                    .into_any_element()
-            } else {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .children(rows.into_iter().map(|(v, p, title, detail, on)| {
-                        let id = format!("settings-usb-{v:04x}-{p:04x}");
-                        let sel = id.clone();
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .px(px(12.))
-                            .py(px(9.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(t.border_strong)
-                            .id(SharedString::from(id))
-                            .group(crate::widgets::CHOICE)
-                            .cursor_pointer()
-                            .debug_selector(move || sel.clone())
-                            .cursor_pointer()
-                            .child(checkbox(&t, on))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                                    .child(mono(detail).text_color(t.text_muted)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(text_xs())
-                                    .text_color(t.text_muted)
-                                    .child(if on { "passed through" } else { "" }),
-                            )
-                            .tab_ring()
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.toggle_usb(v, p, cx)
-                            }))
-                    }))
-                    .into_any_element()
-            };
+        let list: gpui::AnyElement = if rows.is_empty() {
+            div()
+                .text_color(t.text_muted)
+                .child("No USB devices found on this host.")
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(rows.into_iter().map(|(v, p, title, detail, on)| {
+                    let id = format!("settings-usb-{v:04x}-{p:04x}");
+                    let sel = id.clone();
+                    let tint = id.clone();
+                    let row = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .px(px(12.))
+                        .py(px(9.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(t.border_strong)
+                        .id(SharedString::from(id))
+                        .group(crate::widgets::CHOICE)
+                        .cursor_pointer()
+                        .debug_selector(move || sel.clone())
+                        .cursor_pointer()
+                        .child(checkbox(&t, on))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                                .child(mono(detail).text_color(t.text_muted)),
+                        )
+                        .child(
+                            div()
+                                .text_size(text_xs())
+                                .text_color(t.text_muted)
+                                .child(if on { "passed through" } else { "" }),
+                        )
+                        .tab_ring()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.toggle_usb(v, p, cx)
+                        }));
+                    self.auto_tint(tint, row)
+                }))
+                .into_any_element()
+        };
         div()
             .id("settings-usb-page")
             .size_full()
@@ -3894,6 +4047,10 @@ impl SettingsDialog {
                          found by its vendor and product wherever it's plugged in.",
             ))
             .child(list)
+            .children(self.change_note(
+                self.edited.usb_hostdevs() != self.domain.usb_hostdevs(),
+                true,
+            ))
     }
 
     pub fn toggle_passthrough(&mut self, address: &str, cx: &mut Context<Self>) {
@@ -4185,44 +4342,56 @@ impl SettingsDialog {
             .flex_col()
             .gap(px(16.))
             .child(page_title("Display and GPU"))
-            .child(device_box)
+            .child(self.auto_tint("display-device", device_box))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(label("Virtual display (shown in the console tab)"))
-                    .child(accel_row(
-                        "settings-accel-basic",
-                        "Basic 2D",
-                        "",
-                        Accel::Basic,
-                    ))
-                    .child(accel_row(
-                        "settings-accel-virgl",
-                        "Accelerate 3D graphics (virgl, OpenGL)",
-                        "",
-                        Accel::Virgl,
-                    ))
-                    .child(accel_row(
-                        "settings-accel-venus",
-                        "Accelerate 3D graphics (Venus, Vulkan)",
-                        "· needs QEMU 9.2+ and host Vulkan",
-                        Accel::Venus,
-                    )),
+                self.auto_tint(
+                    "settings-accel",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(label("Virtual display (shown in the console tab)"))
+                        .child(accel_row(
+                            "settings-accel-basic",
+                            "Basic 2D",
+                            "",
+                            Accel::Basic,
+                        ))
+                        .child(accel_row(
+                            "settings-accel-virgl",
+                            "Accelerate 3D graphics (virgl, OpenGL)",
+                            "",
+                            Accel::Virgl,
+                        ))
+                        .child(accel_row(
+                            "settings-accel-venus",
+                            "Accelerate 3D graphics (Venus, Vulkan)",
+                            "· needs QEMU 9.2+ and host Vulkan",
+                            Accel::Venus,
+                        )),
+                ),
             )
             .when(d3.accel == Accel::Venus, |d| {
                 d.child(crate::widgets::venus_security_notice(&t, "settings"))
             })
-            .child(render)
-            .when(d3.accel != Accel::Basic, |d| d.child(self.spice_gl_box(cx)))
+            .child(if d3.accel == Accel::Basic {
+                div().child(render)
+            } else {
+                self.auto_tint("settings-render", render)
+            })
+            .when(d3.accel != Accel::Basic, |d| {
+                d.child(self.auto_tint("spice-gl", self.spice_gl_box(cx)))
+            })
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(label("PCI passthrough"))
-                    .child(pci),
+                self.auto_tint(
+                    "settings-pci",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(label("PCI passthrough"))
+                        .child(pci),
+                ),
             )
             .when(!checks.is_empty(), |d| {
                 d.child(
@@ -4504,8 +4673,8 @@ impl Render for SettingsDialog {
                     .flex_col()
                     .gap(px(16.))
                     .child(page_title("Firmware"))
-                    .child(options)
-                    .child(secure_boot_row)
+                    .child(self.auto_tint("firmware", options))
+                    .child(self.auto_tint("secure-boot", secure_boot_row))
                     .children(self.preview())
                     .into_any_element(),
             }
@@ -4532,10 +4701,14 @@ impl Render for SettingsDialog {
                             .px(px(16.))
                             .flex()
                             .items_center()
+                            .justify_between()
+                            .gap(px(12.))
                             .border_b_1()
                             .border_color(t.border)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .when(self.shows_tints() && !self.xml_mode, |d| {
+                                d.child(self.swap_legend())
+                            }),
                     )
                     .child(
                         div()
@@ -4643,7 +4816,7 @@ fn page_help(page: SettingsPage) -> (&'static str, &'static str) {
         ),
         SettingsPage::Memory => (
             "Memory",
-            "How much of the host's memory the VM gets. The guest sees this as its installed RAM. Leave enough for the host and its other VMs; changes apply the next time the VM starts.\n\nType an amount like 4 GiB, 1536 MiB or 1.5 TiB. MB, GB and TB mean the same as MiB, GiB and TiB here, as they do on a stick of RAM, and a number on its own is MiB. A VM needs at least 256 MiB; going past the host's memory gets a caution, not a refusal.",
+            "How much of the host's memory the VM gets. The guest sees this as its installed RAM. Leave enough for the host and its other VMs. Less than was saved goes to a running VM at once, down from or back up to what it started with; more waits for the next time it starts.\n\nType an amount like 4 GiB, 1536 MiB or 1.5 TiB. MB, GB and TB mean the same as MiB, GiB and TiB here, as they do on a stick of RAM, and a number on its own is MiB. A VM needs at least 256 MiB; going past the host's memory gets a caution, not a refusal.",
         ),
         SettingsPage::Processors => (
             "Processors",

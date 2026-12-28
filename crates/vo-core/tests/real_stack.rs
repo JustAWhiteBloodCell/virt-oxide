@@ -1265,7 +1265,7 @@ fn a_running_vms_network_change_from_settings_reaches_the_running_vm() {
     nic.model = Some("e1000e".into());
     d.set_interface(0, &nic).unwrap();
     let (action, error) = save(d.to_xml()).expect("QEMU can't change the model live");
-    assert_eq!(action, vo_core::host::CHANGE_RUNNING_NETWORK);
+    assert_eq!(action, vo_core::host::CHANGE_RUNNING_VM);
     assert!(error.contains("next power on"), "{error}");
     assert_eq!(live_nic().model.as_deref(), Some("virtio"));
     let kept = Domain::parse(&c.0.domain_xml("vo-real-live-nic").unwrap()).unwrap();
@@ -1276,6 +1276,107 @@ fn a_running_vms_network_change_from_settings_reaches_the_running_vm() {
     d.set_interface(0, &nic).unwrap();
     assert_eq!(save(d.to_xml()), None, "only the link went to the VM");
     assert!(live_nic().link_up);
+}
+
+/// Saved from Settings, new media in a running VM's CD/DVD drive, less
+/// memory, and a VirtIO disk and an adapter added (with free PCIe slots)
+/// reach it at once; more memory than was saved waits for the next power
+/// on without a refusal. (Unplugging needs a guest that lets go.)
+#[test]
+fn a_running_vms_media_and_memory_from_settings_reach_the_running_vm() {
+    let mut hv = real_or_skip!();
+    let ty = domain_type(&hv);
+    let pool = format!("vo-test-live-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&pool);
+    let _pool = PoolCleanup(pool.clone());
+    hv.ensure_dir_pool(&pool, dir.to_str().unwrap())
+        .expect("pool");
+    let iso = hv
+        .create_volume(&pool, "vo-real-live.iso", 1 << 20, "raw")
+        .expect("media");
+    let extra = hv
+        .create_volume(&pool, "vo-real-live.qcow2", 1 << 20, "qcow2")
+        .expect("disk");
+    let name = "vo-real-live-media";
+    let base = format!(
+        "<domain type='{ty}'><name>{name}</name><memory unit='MiB'>256</memory>\
+         <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+         <disk type='file' device='cdrom'><target dev='sda' bus='sata'/><readonly/></disk>\
+         <controller type='pci' index='0' model='pcie-root'/>\
+         <controller type='pci' index='1' model='pcie-root-port'/>\
+         <controller type='pci' index='2' model='pcie-root-port'/>\
+         <controller type='pci' index='3' model='pcie-root-port'/>\
+         <controller type='pci' index='4' model='pcie-root-port'/>\
+         <controller type='pci' index='5' model='pcie-root-port'/>\
+         <controller type='pci' index='6' model='pcie-root-port'/>\
+         <controller type='pci' index='7' model='pcie-root-port'/>\
+         <controller type='pci' index='8' model='pcie-root-port'/>\
+         <memballoon model='virtio'/></devices></domain>"
+    );
+    let mut c = Cleanup(&mut hv, Vec::new());
+    c.define(&base).expect("the starting point is valid");
+    c.0.start(name).expect("starts");
+    let stored = c.0.domain_xml(name).unwrap();
+
+    let uri = std::env::var("VO_REAL_LIBVIRT").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let worker = vo_core::host::HostWorker::spawn(
+        move || {
+            LibvirtHypervisor::open(&uri).map(|h| Box::new(h) as Box<dyn vo_libvirt::Hypervisor>)
+        },
+        None,
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    let save = |xml: String| {
+        worker.send(vo_core::host::HostCommand::define(xml));
+        let mut refused = None;
+        let mut saved = false;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(vo_core::host::HostEvent::Xml { name: n, .. }) if n == name => saved = true,
+                Ok(vo_core::host::HostEvent::Failed { action, error, .. }) => {
+                    refused = Some((action, error))
+                }
+                Ok(_) => {}
+                Err(_) if saved => break,
+                Err(_) => {}
+            }
+        }
+        assert!(saved, "the save went through");
+        refused
+    };
+    let live = || Domain::parse(&virsh(&["dumpxml", name])).unwrap();
+
+    let mut d = Domain::parse(&stored).unwrap();
+    d.set_media("sda", Some(&iso)).unwrap();
+    d.set_memory_kib(128 * 1024);
+    assert_eq!(save(d.to_xml()), None, "libvirt took it live");
+    let now = live();
+    assert_eq!(now.disks()[0].source.as_deref(), Some(iso.as_str()));
+    assert_eq!(now.memory_kib(), 256 * 1024, "it started with 256 MiB");
+
+    d.set_media("sda", None).unwrap();
+    d.set_memory_kib(512 * 1024);
+    assert_eq!(save(d.to_xml()), None, "more memory just waits");
+    assert_eq!(live().disks()[0].source, None, "ejected at once");
+
+    d.add_device_xml(&format!(
+        "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>\
+         <source file='{extra}'/><target dev='vdb' bus='virtio'/></disk>"
+    ));
+    d.add_device_xml(
+        "<interface type='user'><mac address='52:54:00:7e:57:01'/>\
+         <model type='virtio'/></interface>",
+    );
+    assert_eq!(save(d.to_xml()), None, "plugged in");
+    let now = live();
+    assert!(now.disks().iter().any(|x| x.target == "vdb"));
+    assert_eq!(now.interfaces().len(), 1);
+    let kept = Domain::parse(&c.0.domain_xml(name).unwrap()).unwrap();
+    assert_eq!(kept.memory_kib(), 512 * 1024);
 }
 
 /// Runs `zfs` here, as root through `sudo -n` when the user can't.

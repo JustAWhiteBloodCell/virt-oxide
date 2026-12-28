@@ -1063,6 +1063,7 @@ fn the_network_page_marks_what_changes_while_the_vm_runs(cx: &mut TestAppContext
         "net-nat-hot",
         "net-bridge-hot",
         "net-network-hot",
+        "nic-remove-hot",
     ] {
         assert!(cx.debug_bounds(hot).is_some(), "{hot}");
     }
@@ -1071,6 +1072,21 @@ fn the_network_page_marks_what_changes_while_the_vm_runs(cx: &mut TestAppContext
     }
     click(cx, "net-bridge");
     assert!(cx.debug_bounds("nic-name-hot").is_some());
+}
+
+/// Without the tints, an adapter the VM has still says when its change
+/// lands: a new model waits for the next power on.
+#[gpui::test]
+fn without_tints_a_running_adapters_model_change_waits(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (_view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(vm_with_mac(), fixtures::modern_caps(), cx).running(true)
+    });
+    cx.run_until_parked();
+    click(cx, "hardware-network-0");
+    pick(cx, "nic-model", "nic-model-e1000e");
+    assert!(cx.debug_bounds("live-note").is_none());
+    assert!(cx.debug_bounds("next-boot-note").is_some());
 }
 
 /// Without the tints chosen in Preferences, the page has none.
@@ -1100,6 +1116,77 @@ fn adapters_nothing_running_can_change_have_no_marks(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("nic-model-cold").is_none());
 }
 
+/// Every page is tinted: orange for what a running VM takes at once
+/// (memory up to what it started with, CD/DVD media, USB devices,
+/// removing a VirtIO disk), blue for the rest.
+#[gpui::test]
+fn every_settings_page_marks_what_changes_while_the_vm_runs(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (_view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(vm_with_mac(), fixtures::modern_caps(), cx)
+            .with_resources(fixtures::local_resources())
+            .running(true)
+            .tints(true)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("swap-legend").is_some());
+    // arch-gpu has 16 GiB: less is taken at once, more waits.
+    click(cx, "hardware-memory");
+    assert!(cx.debug_bounds("memory-hot").is_some());
+    assert!(cx.debug_bounds("memory-shared-cold").is_some());
+    click(cx, "memory-preset-8");
+    assert!(cx.debug_bounds("live-note").is_some());
+    click(cx, "memory-preset-32");
+    assert!(cx.debug_bounds("memory-cold").is_some());
+    assert!(cx.debug_bounds("next-boot-note").is_some());
+    assert!(cx.debug_bounds("live-note").is_none());
+
+    // The VirtIO disk unplugs; its bus and image wait.
+    click(cx, "hardware-disk-0");
+    for id in ["device-remove-hot", "disk-bus-cold", "disk-image-cold"] {
+        assert!(cx.debug_bounds(id).is_some(), "{id}");
+    }
+    // Moved to SATA, it's the same disk: that waits for the next power on.
+    click(cx, "disk-bus-sata");
+    assert!(cx.debug_bounds("live-note").is_none());
+    assert!(cx.debug_bounds("next-boot-note").is_some());
+    // An IDE CD drive changes media at once but doesn't unplug.
+    click(cx, "hardware-disk-1");
+    assert!(cx.debug_bounds("cd-iso-hot").is_some());
+    assert!(cx.debug_bounds("device-remove-cold").is_some());
+    click(cx, "cd-eject");
+    assert!(cx.debug_bounds("live-note").is_some());
+
+    click(cx, "hardware-usb");
+    assert!(cx.debug_bounds("settings-usb-046d-c52b-hot").is_some());
+    click(cx, "settings-usb-046d-c52b");
+    assert!(cx.debug_bounds("live-note").is_some());
+
+    click(cx, "hardware-processors");
+    assert!(cx.debug_bounds("cpu-cold").is_some());
+    click(cx, "hardware-boot");
+    assert!(cx.debug_bounds("boot-order-cold").is_some());
+    assert!(cx.debug_bounds("boot-menu-cold").is_some());
+    // An adapter added is plugged in when there's a slot for it.
+    click(cx, "add-network");
+    assert!(cx.debug_bounds("live-note").is_some());
+    assert!(cx.debug_bounds("next-boot-note").is_none());
+}
+
+/// A VM that's off takes everything at its next power on: no tints.
+#[gpui::test]
+fn a_stopped_vms_settings_have_no_tints(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (_view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(vm_with_mac(), fixtures::modern_caps(), cx).tints(true)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("swap-legend").is_none());
+    click(cx, "hardware-memory");
+    assert!(cx.debug_bounds("memory-hot").is_none());
+    assert!(cx.debug_bounds("memory-cold").is_none());
+}
+
 #[test]
 fn settings_network_page_running() {
     let mut s = snap();
@@ -1117,4 +1204,28 @@ fn settings_network_page_running() {
         d
     });
     assert_snapshot!("settings_network_page_running", image);
+}
+
+/// A running VM's pages with the tints on: memory, the CD/DVD drive, the
+/// hard disk and USB devices.
+#[test]
+fn settings_pages_running_tinted() {
+    for (name, page) in [
+        ("settings_memory_page_running", SettingsPage::Memory),
+        ("settings_cd_page_running", SettingsPage::Disk(1)),
+        ("settings_disk_page_running", SettingsPage::Disk(0)),
+        ("settings_usb_page_running", SettingsPage::Usb),
+    ] {
+        let mut s = snap();
+        let image = s.render_view(size(px(1040.), px(760.)), move |_, cx| {
+            vo_ui::init_components(cx);
+            let mut d = SettingsDialog::new(vm_with_mac(), fixtures::modern_caps(), cx)
+                .with_resources(fixtures::local_resources())
+                .running(true)
+                .tints(true);
+            d.show(page, cx);
+            d
+        });
+        assert_snapshot!(name, image);
+    }
 }
