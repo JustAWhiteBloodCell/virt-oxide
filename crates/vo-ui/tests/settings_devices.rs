@@ -1215,6 +1215,14 @@ fn settings_pages_running_tinted() {
         ("settings_cd_page_running", SettingsPage::Disk(1)),
         ("settings_disk_page_running", SettingsPage::Disk(0)),
         ("settings_usb_page_running", SettingsPage::Usb),
+        ("settings_display_page_running", SettingsPage::Display),
+        (
+            "settings_integration_page_running",
+            SettingsPage::Integration,
+        ),
+        ("settings_boot_page_running", SettingsPage::Boot),
+        ("settings_folders_page_running", SettingsPage::Folders),
+        ("settings_serial_page_running", SettingsPage::Serial),
     ] {
         let mut s = snap();
         let image = s.render_view(size(px(1040.), px(760.)), move |_, cx| {
@@ -1228,4 +1236,18 @@ fn settings_pages_running_tinted() {
         });
         assert_snapshot!(name, image);
     }
+    // 3D on, so the render GPUs and SPICE OpenGL are drawn tinted.
+    let mut s = snap();
+    let image = s.render_view(size(px(1040.), px(900.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut d = SettingsDialog::new(vm_with_mac(), fixtures::modern_caps(), cx)
+            .with_resources(fixtures::local_resources())
+            .running(true)
+            .tints(true);
+        d.show(SettingsPage::Display, cx);
+        d.set_accel(vo_model::Accel::Virgl, cx);
+        d
+    });
+    assert_snapshot!("settings_display_page_3d_running", image);
+    {}
 }

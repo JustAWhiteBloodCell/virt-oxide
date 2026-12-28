@@ -1977,52 +1977,73 @@ impl SettingsDialog {
             ),
         ];
         choices.retain(|c| c.0 != "direct" || driver.has_macvtap());
-        let mut radios = div()
-            .flex()
-            .flex_col()
-            .gap(px(if was.is_some() { 4. } else { 2. }));
+        // Radios next to each other with the same tint share one panel.
+        let mut rows: Vec<(Option<bool>, gpui::AnyElement)> = Vec::new();
         for (slug, label, hint, source) in choices {
             let id = format!("net-{slug}");
             let sel = id.clone();
             let nic2 = nic.clone();
-            let mark = was
-                .as_ref()
-                .map(|w| (id.clone(), live_source(&w.source, &source)));
-            radios = radios.child(
-                self.marked(
-                    mark,
-                    div()
-                        .id(SharedString::from(id))
-                        .group(crate::widgets::CHOICE)
-                        .cursor_pointer()
-                        .debug_selector(move || sel.clone())
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .h(px(30.))
-                        .child(radio(&t, current == slug))
-                        .child(div().child(label))
-                        .child(
-                            div()
-                                .text_size(text_xs())
-                                .text_color(t.text_muted)
-                                .child(hint),
-                        )
-                        .tab_ring()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if kind(&nic2.source) != slug {
-                                this.set_interface(
-                                    Interface {
-                                        source: source.clone(),
-                                        ..nic2.clone()
-                                    },
-                                    cx,
-                                );
-                            }
-                        })),
-                ),
-            );
+            let hot = was.as_ref().map(|w| live_source(&w.source, &source));
+            let mark_id = format!("{id}-{}", if hot == Some(true) { "hot" } else { "cold" });
+            rows.push((
+                hot,
+                div()
+                    .when(hot.is_some(), |d| d.debug_selector(move || mark_id))
+                    .child(
+                        div()
+                            .id(SharedString::from(id))
+                            .group(crate::widgets::CHOICE)
+                            .cursor_pointer()
+                            .debug_selector(move || sel.clone())
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .h(px(30.))
+                            .child(radio(&t, current == slug))
+                            .child(div().child(label))
+                            .child(
+                                div()
+                                    .text_size(text_xs())
+                                    .text_color(t.text_muted)
+                                    .child(hint),
+                            )
+                            .tab_ring()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if kind(&nic2.source) != slug {
+                                    this.set_interface(
+                                        Interface {
+                                            source: source.clone(),
+                                            ..nic2.clone()
+                                        },
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+                    .into_any_element(),
+            ));
         }
+        let mut radios = div().flex().flex_col().gap(px(6.));
+        let mut run: Vec<gpui::AnyElement> = Vec::new();
+        let mut run_hot: Option<bool> = None;
+        let flush = |radios: gpui::Div, hot: Option<bool>, run: &mut Vec<gpui::AnyElement>| {
+            if run.is_empty() {
+                return radios;
+            }
+            let group = div().flex().flex_col().gap(px(2.)).children(run.drain(..));
+            radios.child(match hot {
+                Some(hot) => self.tint_panel(hot, group),
+                None => group,
+            })
+        };
+        for (hot, row) in rows {
+            if hot != run_hot {
+                radios = flush(radios, run_hot, &mut run);
+                run_hot = hot;
+            }
+            run.push(row);
+        }
+        radios = flush(radios, run_hot, &mut run);
         let picker = match &nic.source {
             NetSource::Network(n) if n != "default" && !host_networks.is_empty() => {
                 let mut names = host_networks.clone();
@@ -2351,19 +2372,53 @@ impl SettingsDialog {
 
     /// `el` on its tint, when the page has tints.
     fn marked(&self, mark: Option<(String, bool)>, el: impl IntoElement) -> gpui::Div {
-        let row = div().child(el);
         match mark {
             // The tint reaches past the row's sides, so what's on it stays
             // lined up with rows that have none.
-            Some((id, hot)) => row
-                .debug_selector(move || format!("{id}-{}", if hot { "hot" } else { "cold" }))
-                .mx(px(-10.))
-                .px(px(10.))
-                .py(px(2.))
-                .rounded(px(6.))
-                .bg(self.swap_tint(hot)),
-            None => row,
+            Some((id, hot)) => self
+                .tint_panel(hot, el)
+                .debug_selector(move || format!("{id}-{}", if hot { "hot" } else { "cold" })),
+            None => div().child(el),
         }
+    }
+
+    /// `el` on a panel of one tint, out past the sides like a marked row.
+    fn tint_panel(&self, hot: bool, el: impl IntoElement) -> gpui::Div {
+        div()
+            .mx(px(-10.))
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(self.swap_edge(hot))
+            .bg(self.swap_tint(hot))
+            .child(el)
+    }
+
+    /// The edge of a tint: the same hue, a little stronger.
+    fn swap_edge(&self, hot: bool) -> gpui::Hsla {
+        let t = &self.theme;
+        if hot {
+            t.hot.alpha(0.35)
+        } else {
+            t.cold.alpha(0.3)
+        }
+    }
+
+    /// A bordered card on its tint: the card keeps its own edge and takes
+    /// the tint as its background, so it isn't a box in a box.
+    fn card_tint(&self, id: impl Into<String>, el: impl IntoElement) -> gpui::Div {
+        let id = id.into();
+        let card = div().child(el);
+        if !self.shows_tints() || matches!(self.page, SettingsPage::Network(_)) {
+            return card;
+        }
+        let hot = self.hotplug(&id);
+        // Out to the same edges as the tinted rows.
+        card.debug_selector(move || format!("{id}-{}", if hot { "hot" } else { "cold" }))
+            .mx(px(-10.))
+            .rounded(px(8.))
+            .bg(self.swap_tint(hot))
     }
 
     /// A setting's row on its tint, when Preferences asks for tints. The
@@ -2449,6 +2504,8 @@ impl SettingsDialog {
                 .px(px(10.))
                 .py(px(3.))
                 .rounded(px(6.))
+                .border_1()
+                .border_color(self.swap_edge(hot))
                 .bg(self.swap_tint(hot))
                 .child(text)
         };
@@ -2594,7 +2651,7 @@ impl SettingsDialog {
                     .filter(|_| !wrong)
                     .map(|w| note("memory-warning", w, t.warn_bg, t.warn_border, t.warn_text)),
             )
-            .child(self.auto_tint("memory-shared", self.shared_memory_box(cx)))
+            .child(self.card_tint("memory-shared", self.shared_memory_box(cx)))
             .children(self.change_note(kib != self.domain.memory_kib(), self.hotplug("memory")))
     }
 
@@ -2896,7 +2953,7 @@ impl SettingsDialog {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(self.gated_chips(
+            .child(self.untinted_chips(
                 "settings-protocol",
                 "Display protocol",
                 vec![
@@ -2919,7 +2976,7 @@ impl SettingsDialog {
                 )
             })
             .child(
-                self.gated_chips(
+                self.untinted_chips(
                     "settings-video",
                     "Video card",
                     self.video_models()
@@ -3081,6 +3138,8 @@ impl SettingsDialog {
             .id("settings-integration-page")
             .size_full()
             .overflow_y_scrollbar()
+            // Room for the tints, which reach past the rows' sides.
+            .when(self.shows_tints(), |d| d.px(px(10.)))
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -3124,9 +3183,9 @@ impl SettingsDialog {
                         this.edited.set_extra(e, !on);
                         cx.notify();
                     }));
-                self.auto_tint(tint, row)
+                self.card_tint(tint, row)
             }))
-            .child(self.auto_tint("clipboard", self.clipboard_row(cx)))
+            .child(self.card_tint("clipboard", self.clipboard_row(cx)))
     }
 
     /// VMware's "Enable copy and paste" (Options > Guest Isolation): on a
@@ -3236,6 +3295,8 @@ impl SettingsDialog {
             .id("settings-boot-page")
             .size_full()
             .overflow_y_scrollbar()
+            // Room for the tints, which reach past the rows' sides.
+            .when(self.shows_tints(), |d| d.px(px(10.)))
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -3246,13 +3307,13 @@ impl SettingsDialog {
                     .text_color(t.text_muted)
                     .child("The VM tries the ticked devices from the top down."),
             )
-            .child(self.auto_tint("boot-order", div().flex().flex_col().gap(px(10.)).children(order.into_iter().enumerate().map(|(i, b)| {
+            .child(div().child(div().flex().flex_col().gap(px(10.)).children(order.into_iter().enumerate().map(|(i, b)| {
                 let id = b.id.clone();
                 let row = format!("boot-{id}");
                 let sel = row.clone();
                 let (up, down) = (id.clone(), id.clone());
                 let toggle = id.clone();
-                div()
+                self.card_tint("boot-order", div()
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -3293,7 +3354,7 @@ impl SettingsDialog {
                                 }),
                             ),
                         )
-                    })
+                    }))
             }))))
             .child(self.auto_tint("boot-menu",
                 div()
@@ -3560,6 +3621,8 @@ impl SettingsDialog {
             .id("settings-folders-page")
             .size_full()
             .overflow_y_scrollbar()
+            // Room for the tints, which reach past the rows' sides.
+            .when(self.shows_tints(), |d| d.px(px(10.)))
             .flex()
             .flex_col()
             .gap(px(16.))
@@ -3696,7 +3759,7 @@ impl SettingsDialog {
                                 cx.notify();
                             })),
                     );
-                self.auto_tint(format!("folder-{}", f.tag), row)
+                self.card_tint(format!("folder-{}", f.tag), row)
             }))
             .child(
                 self.auto_tint(
@@ -3889,7 +3952,7 @@ impl SettingsDialog {
             .flex_col()
             .gap(px(14.))
             .child(page_title("Serial console"))
-            .child(self.auto_tint("serial-enabled",
+            .child(self.card_tint("serial-enabled",
                 div()
                     .id("serial-enabled")
                     .group(crate::widgets::CHOICE)
@@ -4030,7 +4093,7 @@ impl SettingsDialog {
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.toggle_usb(v, p, cx)
                         }));
-                    self.auto_tint(tint, row)
+                    self.card_tint(tint, row)
                 }))
                 .into_any_element()
         };
@@ -4038,6 +4101,8 @@ impl SettingsDialog {
             .id("settings-usb-page")
             .size_full()
             .overflow_y_scrollbar()
+            // Room for the tints, which reach past the rows' sides.
+            .when(self.shows_tints(), |d| d.px(px(10.)))
             .flex()
             .flex_col()
             .gap(px(16.))
@@ -4165,6 +4230,7 @@ impl SettingsDialog {
                 .tab_ring()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_accel(a, cx)))
         };
+        let tinted = self.shows_tints();
         let card = |selected: bool, dim: bool| {
             div()
                 .flex()
@@ -4175,7 +4241,8 @@ impl SettingsDialog {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(if selected { t.accent } else { t.border_strong })
-                .when(selected, |d| d.bg(t.info_bg))
+                // Tinted, the accent border alone marks the pick, over the tint.
+                .when(selected && !tinted, |d| d.bg(t.info_bg))
                 .when(dim, |d| d.opacity(0.55))
         };
         let short = |a: &str| a.strip_prefix("0000:").unwrap_or(a).to_owned();
@@ -4224,34 +4291,39 @@ impl SettingsDialog {
                     };
                     let pick = node.clone();
                     Some(
-                        card(selected, taken)
-                            .id(SharedString::from(id))
-                            .group(crate::widgets::CHOICE)
-                            .cursor_pointer()
-                            .debug_selector(move || sel.clone())
-                            .when(!taken, |d| d.cursor_pointer())
-                            .child(radio(&t, selected))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                                        "{}{}",
-                                        gpu_name(&g.device),
-                                        if g.integrated { " (iGPU)" } else { "" }
-                                    )))
-                                    .child(mono(detail).text_color(t.text_muted)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(text_xs())
-                                    .text_color(t.text_muted)
-                                    .child(note),
-                            )
-                            .tab_ring()
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.set_render_node(&pick, cx)
-                            })),
+                        self.card_tint(
+                            "settings-render",
+                            card(selected, taken)
+                                .id(SharedString::from(id))
+                                .group(crate::widgets::CHOICE)
+                                .cursor_pointer()
+                                .debug_selector(move || sel.clone())
+                                .when(!taken, |d| d.cursor_pointer())
+                                .child(radio(&t, selected))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(div().font_weight(FontWeight::SEMIBOLD).child(
+                                            format!(
+                                                "{}{}",
+                                                gpu_name(&g.device),
+                                                if g.integrated { " (iGPU)" } else { "" }
+                                            ),
+                                        ))
+                                        .child(mono(detail).text_color(t.text_muted)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(text_xs())
+                                        .text_color(t.text_muted)
+                                        .child(note),
+                                )
+                                .tab_ring()
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.set_render_node(&pick, cx)
+                                })),
+                        ),
                     )
                 }))
                 .into_any_element()
@@ -4305,30 +4377,33 @@ impl SettingsDialog {
                 .children(pci_rows.into_iter().map(|(address, title, detail, on)| {
                     let id = format!("settings-pci-{address}");
                     let sel = id.clone();
-                    card(false, false)
-                        .id(SharedString::from(id))
-                        .group(crate::widgets::CHOICE)
-                        .cursor_pointer()
-                        .debug_selector(move || sel.clone())
-                        .cursor_pointer()
-                        .child(checkbox(&t, on))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                                .child(mono(detail).text_color(t.text_muted)),
-                        )
-                        .child(
-                            div()
-                                .text_size(text_xs())
-                                .text_color(t.text_muted)
-                                .child(if on { "passed through" } else { "" }),
-                        )
-                        .tab_ring()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.toggle_passthrough(&address, cx)
-                        }))
+                    self.card_tint(
+                        "settings-pci",
+                        card(false, false)
+                            .id(SharedString::from(id))
+                            .group(crate::widgets::CHOICE)
+                            .cursor_pointer()
+                            .debug_selector(move || sel.clone())
+                            .cursor_pointer()
+                            .child(checkbox(&t, on))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                                    .child(mono(detail).text_color(t.text_muted)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(text_xs())
+                                    .text_color(t.text_muted)
+                                    .child(if on { "passed through" } else { "" }),
+                            )
+                            .tab_ring()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.toggle_passthrough(&address, cx)
+                            })),
+                    )
                 }))
                 .into_any_element()
         };
@@ -4338,10 +4413,13 @@ impl SettingsDialog {
             .id("settings-display-page")
             .size_full()
             .overflow_y_scrollbar()
+            // Room for the tints, which reach past the rows' sides.
+            .when(self.shows_tints(), |d| d.px(px(10.)))
             .flex()
             .flex_col()
             .gap(px(16.))
             .child(page_title("Display and GPU"))
+            // One tint for the display protocol and video card together.
             .child(self.auto_tint("display-device", device_box))
             .child(
                 self.auto_tint(
@@ -4374,24 +4452,17 @@ impl SettingsDialog {
             .when(d3.accel == Accel::Venus, |d| {
                 d.child(crate::widgets::venus_security_notice(&t, "settings"))
             })
-            .child(if d3.accel == Accel::Basic {
-                div().child(render)
-            } else {
-                self.auto_tint("settings-render", render)
-            })
+            .child(div().child(render))
             .when(d3.accel != Accel::Basic, |d| {
-                d.child(self.auto_tint("spice-gl", self.spice_gl_box(cx)))
+                d.child(self.card_tint("spice-gl", self.spice_gl_box(cx)))
             })
             .child(
-                self.auto_tint(
-                    "settings-pci",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(label("PCI passthrough"))
-                        .child(pci),
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(label("PCI passthrough"))
+                    .child(pci),
             )
             .when(!checks.is_empty(), |d| {
                 d.child(
