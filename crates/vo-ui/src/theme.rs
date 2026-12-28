@@ -35,6 +35,10 @@ pub struct Theme {
     pub hot_text: Hsla,
     /// Settings a running VM only takes at its next power on.
     pub cold: Hsla,
+    /// The backgrounds of settings a running VM takes at once, and of
+    /// those it takes at its next power on.
+    pub hot_tint: Hsla,
+    pub cold_tint: Hsla,
     pub ok: Hsla,
     pub paused: Hsla,
     pub off: Hsla,
@@ -76,6 +80,8 @@ impl Theme {
             hot_border: rgb(0x654529).into(),
             hot_text: rgb(0xf1cfae).into(),
             cold: rgb(0x6c9bd2).into(),
+            hot_tint: Hsla::from(rgb(0xec7f2e)).alpha(0.32),
+            cold_tint: Hsla::from(rgb(0x4f8ee8)).alpha(0.26),
             ok: rgb(0x4ade80).into(),
             paused: rgb(0xfbbf24).into(),
             off: rgb(0x6b7280).into(),
@@ -117,6 +123,8 @@ impl Theme {
             hot_border: rgb(0xecc49f).into(),
             hot_text: rgb(0x6b3c14).into(),
             cold: rgb(0x4677b8).into(),
+            hot_tint: Hsla::from(rgb(0xf27f26)).alpha(0.3),
+            cold_tint: Hsla::from(rgb(0x3c7fe0)).alpha(0.24),
             ok: rgb(0x16a34a).into(),
             paused: rgb(0xd28a06).into(),
             off: rgb(0x9aa1ad).into(),

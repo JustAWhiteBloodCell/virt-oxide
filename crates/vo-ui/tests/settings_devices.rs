@@ -1017,7 +1017,9 @@ fn running_dialog(cx: &mut TestAppContext) -> (Entity<SettingsDialog>, &mut Visu
     cx.update(vo_ui::init_components);
     let vm = vm_with_mac();
     let (view, cx) = cx.add_window_view(|_, cx| {
-        SettingsDialog::new(vm, fixtures::modern_caps(), cx).running(true)
+        SettingsDialog::new(vm, fixtures::modern_caps(), cx)
+            .running(true)
+            .tints(true)
     });
     cx.run_until_parked();
     (view, cx)
@@ -1071,6 +1073,24 @@ fn the_network_page_marks_what_changes_while_the_vm_runs(cx: &mut TestAppContext
     assert!(cx.debug_bounds("nic-name-hot").is_some());
 }
 
+/// Without the tints chosen in Preferences, the page has none.
+#[gpui::test]
+fn settings_are_not_tinted_unless_preferences_say(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (_view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(vm_with_mac(), fixtures::modern_caps(), cx).running(true)
+    });
+    cx.run_until_parked();
+    click(cx, "hardware-network-0");
+    assert!(cx.debug_bounds("nic-connected-hot").is_none());
+    assert!(cx.debug_bounds("nic-model-cold").is_none());
+    click(cx, "net-bridge");
+    assert!(
+        cx.debug_bounds("live-note").is_some(),
+        "the note still says so"
+    );
+}
+
 /// A new adapter has nothing running to change yet: no marks.
 #[gpui::test]
 fn adapters_nothing_running_can_change_have_no_marks(cx: &mut TestAppContext) {
@@ -1085,7 +1105,9 @@ fn settings_network_page_running() {
     let mut s = snap();
     let image = s.render_view(size(px(1040.), px(760.)), |_, cx| {
         vo_ui::init_components(cx);
-        let mut d = SettingsDialog::new(vm_with_mac(), fixtures::modern_caps(), cx).running(true);
+        let mut d = SettingsDialog::new(vm_with_mac(), fixtures::modern_caps(), cx)
+            .running(true)
+            .tints(true);
         d.show(SettingsPage::Network(0), cx);
         let nic = vo_model::Interface {
             source: NetSource::Bridge("br0".into()),

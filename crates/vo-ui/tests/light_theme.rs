@@ -107,7 +107,9 @@ fn settings_network_page_running_light() {
              <source network='default'/><model type='virtio'/></interface>",
         )
         .unwrap();
-        let mut d = SettingsDialog::new(vm, fixtures::modern_caps(), cx).running(true);
+        let mut d = SettingsDialog::new(vm, fixtures::modern_caps(), cx)
+            .running(true)
+            .tints(true);
         d.show(SettingsPage::Network(0), cx);
         let nic = vo_model::Interface {
             source: vo_model::NetSource::Bridge("br0".into()),

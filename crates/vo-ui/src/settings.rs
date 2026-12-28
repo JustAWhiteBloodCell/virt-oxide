@@ -123,6 +123,8 @@ pub struct SettingsDialog {
     /// The VM is running (or paused), so network adapter changes go to it
     /// as well as to its definition.
     running: bool,
+    /// Settings are tinted by when a running VM takes them (Preferences).
+    tints: bool,
     /// The page's text fields, newest last.
     text: Vec<TextField>,
     /// The adapter model list is open.
@@ -226,6 +228,7 @@ impl SettingsDialog {
             can_rename: false,
             edited: domain.clone(),
             running: false,
+            tints: false,
             text: Vec::new(),
             nic_menu: false,
             chosen_media: None,
@@ -271,6 +274,12 @@ impl SettingsDialog {
         self.new_name()?;
         let taken: Vec<&str> = self.taken.iter().map(String::as_str).collect();
         rename_problem(self.domain.name(), &self.name, &taken)
+    }
+
+    /// Tints settings by when a running VM takes them.
+    pub fn tints(mut self, on: bool) -> Self {
+        self.tints = on;
+        self
     }
 
     /// The VM is running or paused.
@@ -1867,7 +1876,8 @@ impl SettingsDialog {
             return div().into_any_element();
         };
         let t = self.theme;
-        let was = self.live_nic(&nic);
+        // The adapter as it was, when its settings are tinted.
+        let was = self.live_nic(&nic).filter(|_| self.tints);
         let kind = |s: &NetSource| match s {
             NetSource::Network(n) if n == "default" => "nat",
             NetSource::Network(_) => "network",
@@ -1923,45 +1933,50 @@ impl SettingsDialog {
             ),
         ];
         choices.retain(|c| c.0 != "direct" || driver.has_macvtap());
-        let mut radios = div().flex().flex_col().gap(px(2.));
+        let mut radios = div()
+            .flex()
+            .flex_col()
+            .gap(px(if was.is_some() { 4. } else { 2. }));
         for (slug, label, hint, source) in choices {
             let id = format!("net-{slug}");
             let sel = id.clone();
             let nic2 = nic.clone();
             let mark = was
                 .as_ref()
-                .map(|w| self.swap_mark(id.clone(), live_source(&w.source, &source)));
+                .map(|w| (id.clone(), live_source(&w.source, &source)));
             radios = radios.child(
-                div()
-                    .id(SharedString::from(id))
-                    .group(crate::widgets::CHOICE)
-                    .cursor_pointer()
-                    .debug_selector(move || sel.clone())
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .h(px(30.))
-                    .children(mark)
-                    .child(radio(&t, current == slug))
-                    .child(div().child(label))
-                    .child(
-                        div()
-                            .text_size(text_xs())
-                            .text_color(t.text_muted)
-                            .child(hint),
-                    )
-                    .tab_ring()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if kind(&nic2.source) != slug {
-                            this.set_interface(
-                                Interface {
-                                    source: source.clone(),
-                                    ..nic2.clone()
-                                },
-                                cx,
-                            );
-                        }
-                    })),
+                self.marked(
+                    mark,
+                    div()
+                        .id(SharedString::from(id))
+                        .group(crate::widgets::CHOICE)
+                        .cursor_pointer()
+                        .debug_selector(move || sel.clone())
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .h(px(30.))
+                        .child(radio(&t, current == slug))
+                        .child(div().child(label))
+                        .child(
+                            div()
+                                .text_size(text_xs())
+                                .text_color(t.text_muted)
+                                .child(hint),
+                        )
+                        .tab_ring()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if kind(&nic2.source) != slug {
+                                this.set_interface(
+                                    Interface {
+                                        source: source.clone(),
+                                        ..nic2.clone()
+                                    },
+                                    cx,
+                                );
+                            }
+                        })),
+                ),
             );
         }
         let picker = match &nic.source {
@@ -2111,7 +2126,7 @@ impl SettingsDialog {
             ))
             .child(
                 // Lined up with the marked rows above it.
-                div().when(was.is_some(), |d| d.pl(px(13.))).child(
+                div().when(was.is_some(), |d| d.pl(px(10.))).child(
                     self.info_row(
                         "MAC address",
                         nic.mac
@@ -2263,42 +2278,41 @@ impl SettingsDialog {
                 .is_some_and(|was| was.model == nic.model && live_source(&was.source, &nic.source))
     }
 
-    /// A short bar before a setting: orange if a running VM takes it at
-    /// once, blue if only at its next power on.
-    fn swap_mark(&self, id: String, hot: bool) -> gpui::Div {
-        div()
-            .debug_selector(move || format!("{id}-{}", if hot { "hot" } else { "cold" }))
-            .flex_none()
-            .w(px(3.))
-            .h(px(16.))
-            .rounded(px(2.))
-            .bg(if hot { self.theme.hot } else { self.theme.cold })
+    /// A setting's tint: orange if a running VM takes it at once, blue if
+    /// only at its next power on.
+    fn swap_tint(&self, hot: bool) -> gpui::Hsla {
+        let t = &self.theme;
+        if hot { t.hot_tint } else { t.cold_tint }
     }
 
-    /// `el` after its mark, when the page has marks.
+    /// `el` on its tint, when the page has tints.
     fn marked(&self, mark: Option<(String, bool)>, el: impl IntoElement) -> gpui::Div {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .children(mark.map(|(id, hot)| self.swap_mark(id, hot)))
-            .child(div().flex_1().child(el))
+        let row = div().child(el);
+        match mark {
+            Some((id, hot)) => row
+                .debug_selector(move || format!("{id}-{}", if hot { "hot" } else { "cold" }))
+                .px(px(10.))
+                .py(px(2.))
+                .rounded(px(6.))
+                .bg(self.swap_tint(hot)),
+            None => row,
+        }
     }
 
-    /// What the two marks mean.
+    /// What the two tints mean.
     fn swap_legend(&self) -> gpui::Div {
         let t = &self.theme;
         let item = |hot: bool, text: &'static str| {
             div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(self.swap_mark("legend".into(), hot))
+                .px(px(10.))
+                .py(px(3.))
+                .rounded(px(6.))
+                .bg(self.swap_tint(hot))
                 .child(text)
         };
         div()
             .flex()
-            .gap(px(18.))
+            .gap(px(8.))
             .text_size(text_xs())
             .text_color(t.text_muted)
             .child(item(true, "Changes while the VM runs"))

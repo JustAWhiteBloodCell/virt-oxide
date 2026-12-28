@@ -478,3 +478,40 @@ fn preferences_workspace_no_tray() {
     });
     assert_snapshot!("preferences_workspace_no_tray", image);
 }
+
+/// Tinting VM Settings by when a running VM takes each setting is off
+/// until ticked in Preferences, and kept for the next start.
+#[gpui::test]
+fn settings_tints_are_off_until_ticked_and_remembered(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    let mut f = window(cx, "tints");
+    assert!(!f.view.read_with(f.cx, |w, _| w.settings_tints()));
+    open(&mut f);
+    scroll_down(f.cx, "prefs-toolbar-labels", 600.);
+    click(f.cx, "prefs-settings-tints");
+    click(f.cx, "prefs-ok");
+    assert!(f.view.read_with(f.cx, |w, _| w.settings_tints()));
+    assert_eq!(f.prefs.get("settings_tints").as_deref(), Some("true"));
+    let p = f.prefs.clone();
+    let again = f.cx.new(|cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_prefs(p);
+        w
+    });
+    assert!(again.read_with(f.cx, |w, _| w.settings_tints()));
+}
+
+/// The whole Workspace page, VM Settings' tints ticked.
+#[test]
+fn preferences_workspace_settings_tints() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    s.update(vo_ui::init_components);
+    let image = s.render_view(size(px(820.), px(860.)), |_, cx| {
+        let values = PrefValues {
+            settings_tints: true,
+            ..PrefValues::default()
+        };
+        Preferences::new(values, cx)
+    });
+    assert_snapshot!("preferences_workspace_settings_tints", image);
+}

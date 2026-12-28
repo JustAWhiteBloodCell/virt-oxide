@@ -32,6 +32,8 @@ pub struct PrefValues {
     pub hotkeys: Hotkeys,
     pub tray_icon: TrayIcon,
     pub close_action: CloseAction,
+    /// VM Settings tints each setting by when a running VM takes it.
+    pub settings_tints: bool,
 }
 
 impl Default for PrefValues {
@@ -45,6 +47,7 @@ impl Default for PrefValues {
             hotkeys: Hotkeys::default(),
             tray_icon: TrayIcon::default(),
             close_action: CloseAction::default(),
+            settings_tints: false,
         }
     }
 }
@@ -281,6 +284,7 @@ impl Preferences {
                 }))
         });
         let labels = self.values.toolbar_labels;
+        let tints = self.values.settings_tints;
         let tray = self.tray;
         let icons = TrayIcon::all().into_iter().map(|c| {
             let id = format!("prefs-tray-icon-{}", c.name().replace('_', "-"));
@@ -348,6 +352,19 @@ impl Preferences {
                 section(&t, "CLOSING THE WINDOW")
                     .children(closes)
                     .when(!tray, |d| d.child(hint(&t, "Your desktop doesn't show tray icons."))),
+            )
+            .child(
+                section(&t, "VM SETTINGS").child(
+                    choice_row(&t, "prefs-settings-tints".into(), "prefs-settings-tints".into())
+                        .child(checkbox(&t, tints))
+                        .child("Tint network adapter settings by when a running VM takes them")
+                        .tab_ring()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.values.settings_tints = !this.values.settings_tints;
+                            cx.notify();
+                        })),
+                )
+                .child(hint(&t, "Orange: at once. Blue: at its next power on.")),
             )
     }
 

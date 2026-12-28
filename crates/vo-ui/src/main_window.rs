@@ -202,6 +202,10 @@ pub enum OnClose {
     Quit,
 }
 
+/// The preference that tints VM Settings by when a running VM takes each
+/// setting.
+const SETTINGS_TINTS_PREF: &str = "settings_tints";
+
 pub struct MainWindow {
     theme: Theme,
     /// A VM to open once its host lists it (`virt-oxide --open NAME`).
@@ -266,6 +270,8 @@ pub struct MainWindow {
     library_width: f32,
     /// Toolbar buttons show their names beside their icons.
     toolbar_labels: bool,
+    /// VM Settings tints each setting by when a running VM takes it.
+    settings_tints: bool,
     /// A grabbed console takes the desktop's shortcuts for the guest;
     /// shared with every console.
     system_keys: Rc<Cell<bool>>,
@@ -418,6 +424,7 @@ impl MainWindow {
             browser: None,
             library_open: true,
             toolbar_labels: false,
+            settings_tints: false,
             system_keys: Rc::new(Cell::new(true)),
             release_on_leave: Rc::new(Cell::new(false)),
             covered: Rc::new(Cell::new(None)),
@@ -590,6 +597,7 @@ impl MainWindow {
             self.library_width = w.clamp(LIBRARY_MIN, LIBRARY_MAX);
         }
         self.toolbar_labels = prefs.get("toolbar_labels").as_deref() == Some("true");
+        self.settings_tints = prefs.get(SETTINGS_TINTS_PREF).as_deref() == Some("true");
         self.system_keys
             .set(prefs.get("system_keys").as_deref() != Some("false"));
         self.release_on_leave
@@ -647,6 +655,18 @@ impl MainWindow {
         // popped-out window too.
         for (c, _) in self.consoles.values() {
             c.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
+    }
+
+    pub fn settings_tints(&self) -> bool {
+        self.settings_tints
+    }
+
+    pub fn set_settings_tints(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings_tints = on;
+        if let Some(p) = &self.prefs {
+            p.set(SETTINGS_TINTS_PREF, if on { "true" } else { "false" });
         }
         cx.notify();
     }
@@ -1738,6 +1758,7 @@ impl MainWindow {
             hotkeys: crate::hotkeys::current(cx),
             tray_icon: self.tray_icon,
             close_action: self.close_action,
+            settings_tints: self.settings_tints,
         };
         let tray = self.tray;
         let dialog = cx.new(|cx| {
@@ -1774,6 +1795,9 @@ impl MainWindow {
         }
         if v.toolbar_labels != self.toolbar_labels {
             self.set_toolbar_labels(v.toolbar_labels, cx);
+        }
+        if v.settings_tints != self.settings_tints {
+            self.set_settings_tints(v.settings_tints, cx);
         }
         if v.system_keys != self.system_keys() {
             self.set_system_keys(v.system_keys, cx);
@@ -2080,11 +2104,13 @@ impl MainWindow {
             self.vm_state(host, &self.tabs[i].name),
             Some(PowerState::Running | PowerState::Paused)
         );
+        let tints = self.settings_tints;
         let dialog = cx.new(|cx| {
             SettingsDialog::new(domain, caps, cx)
                 .with_resources(resources)
                 .with_rename(off, taken)
                 .running(running)
+                .tints(tints)
                 .modal()
         });
         let sub = cx.subscribe(&dialog, move |this, _, ev: &SettingsEvent, cx| {
