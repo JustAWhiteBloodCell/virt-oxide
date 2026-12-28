@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v25
+
+- VM Settings' color coding is tidier: no doubled tints, nothing cut off at the sides, radios with one tint share a panel, and cards take the tint themselves.
+
 ## v24
 
 - VM Settings color codes every page when Color code hotpluggable settings is ticked in Preferences, and OK now changes a running VM at once where libvirt can: CD/DVD media, USB devices, disks and network adapters added or removed, and less memory.
