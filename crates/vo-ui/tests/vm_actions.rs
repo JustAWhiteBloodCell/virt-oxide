@@ -802,3 +802,32 @@ fn the_usb_menu_opens_under_its_button_wherever_the_button_is_clicked(cx: &mut T
         "menu {menu:?} button {button:?}"
     );
 }
+
+/// With color coding on, a running VM's Settings are tinted; shut it down
+/// with them open and the tints go, start it and they're back.
+#[gpui::test]
+fn settings_tints_follow_the_vm_starting_and_stopping(cx: &mut TestAppContext) {
+    let (view, cx, _) = window(cx);
+    view.update(cx, |w, cx| {
+        w.set_settings_tints(true, cx);
+        w.open_vm("win11-dev", fixtures::WIN11_XML, cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |w, cx| w.open_settings(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("swap-legend").is_some());
+    let set = |view: &Entity<MainWindow>, cx: &mut VisualTestContext, state: PowerState| {
+        let mut vms: Vec<VmNode> = view.read_with(cx, |w, _| w.hosts()[0].vms.clone());
+        for v in &mut vms {
+            if v.name == "win11-dev" {
+                v.state = state;
+            }
+        }
+        view.update(cx, |w, cx| w.apply(0, HostEvent::Domains(vms), cx));
+        cx.run_until_parked();
+    };
+    set(&view, cx, PowerState::ShutOff);
+    assert!(cx.debug_bounds("swap-legend").is_none());
+    set(&view, cx, PowerState::Running);
+    assert!(cx.debug_bounds("swap-legend").is_some());
+}

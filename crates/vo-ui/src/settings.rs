@@ -288,6 +288,15 @@ impl SettingsDialog {
         self
     }
 
+    /// The VM started or stopped while its settings are open: the tints
+    /// come and go with it.
+    pub fn set_running(&mut self, running: bool, cx: &mut Context<Self>) {
+        if self.running != running {
+            self.running = running;
+            cx.notify();
+        }
+    }
+
     /// The host's networks and storage pools, for the pickers.
     pub fn with_resources(mut self, resources: HostResources) -> Self {
         self.resources = resources;
@@ -1921,7 +1930,7 @@ impl SettingsDialog {
         };
         let t = self.theme;
         // The adapter as it was, when its settings are tinted.
-        let was = self.live_nic(&nic).filter(|_| self.tints);
+        let was = self.live_nic(&nic).filter(|_| self.shows_tints());
         let kind = |s: &NetSource| match s {
             NetSource::Network(n) if n == "default" => "nat",
             NetSource::Network(_) => "network",

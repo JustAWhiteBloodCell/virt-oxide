@@ -3674,6 +3674,15 @@ impl MainWindow {
                     });
                     m.update(cx, |m, cx| m.set_running(running, cx));
                 }
+                if let Some((h, d, _)) = &self.settings
+                    && *h == host
+                {
+                    let running = matches!(
+                        self.vm_state(host, d.read(cx).domain_name()),
+                        Some(PowerState::Running | PowerState::Paused)
+                    );
+                    d.update(cx, |d, cx| d.set_running(running, cx));
+                }
                 self.sync_consoles(cx);
             }
             HostEvent::Console { name, socket } => self.console_opened(host, name, socket, cx),

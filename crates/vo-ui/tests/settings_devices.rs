@@ -1187,6 +1187,46 @@ fn a_stopped_vms_settings_have_no_tints(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("memory-cold").is_none());
 }
 
+const NETWORK_MARKS: [&str; 8] = [
+    "nic-connected-hot",
+    "net-nat-hot",
+    "net-bridge-hot",
+    "net-network-hot",
+    "nic-remove-hot",
+    "net-direct-cold",
+    "net-user-cold",
+    "nic-model-cold",
+];
+
+/// The Network adapter page of a VM that's off has no tints either, and
+/// they come and go as the VM starts and stops with its settings open.
+#[gpui::test]
+fn tints_show_only_while_the_vm_is_on(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(vm_with_mac(), fixtures::modern_caps(), cx)
+            .with_resources(fixtures::local_resources())
+            .tints(true)
+    });
+    cx.run_until_parked();
+    click(cx, "hardware-network-0");
+    for id in NETWORK_MARKS {
+        assert!(cx.debug_bounds(id).is_none(), "{id}");
+    }
+    view.update(cx, |d, cx| d.set_running(true, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("swap-legend").is_some());
+    for id in NETWORK_MARKS {
+        assert!(cx.debug_bounds(id).is_some(), "{id}");
+    }
+    view.update(cx, |d, cx| d.set_running(false, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("swap-legend").is_none());
+    for id in NETWORK_MARKS {
+        assert!(cx.debug_bounds(id).is_none(), "{id}");
+    }
+}
+
 #[test]
 fn settings_network_page_running() {
     let mut s = snap();
