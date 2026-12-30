@@ -429,7 +429,7 @@ impl MainWindow {
             browser: None,
             library_open: true,
             toolbar_labels: false,
-            settings_tints: false,
+            settings_tints: true,
             system_keys: Rc::new(Cell::new(true)),
             console_scaling: Default::default(),
             default_networks: Default::default(),
@@ -604,7 +604,7 @@ impl MainWindow {
             self.library_width = w.clamp(LIBRARY_MIN, LIBRARY_MAX);
         }
         self.toolbar_labels = prefs.get("toolbar_labels").as_deref() == Some("true");
-        self.settings_tints = prefs.get(SETTINGS_TINTS_PREF).as_deref() == Some("true");
+        self.settings_tints = prefs.get(SETTINGS_TINTS_PREF).as_deref() != Some("false");
         self.system_keys
             .set(prefs.get("system_keys").as_deref() != Some("false"));
         if let Some(text) = prefs.get(vo_core::scaling::PREF) {

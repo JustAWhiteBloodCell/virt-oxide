@@ -55,7 +55,7 @@ impl Default for PrefValues {
             hotkeys: Hotkeys::default(),
             tray_icon: TrayIcon::default(),
             close_action: CloseAction::default(),
-            settings_tints: false,
+            settings_tints: true,
             default_networks: PerHost::default(),
         }
     }

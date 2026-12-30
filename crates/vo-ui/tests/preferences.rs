@@ -479,12 +479,35 @@ fn preferences_workspace_no_tray() {
     assert_snapshot!("preferences_workspace_no_tray", image);
 }
 
-/// Tinting VM Settings by when a running VM takes each setting is off
-/// until ticked in Preferences, and kept for the next start.
+/// Tinting VM Settings by when a running VM takes each setting is on
+/// until unticked in Preferences, and kept off for the next start.
+#[gpui::test]
+fn settings_tints_are_on_until_unticked_and_remembered(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    let mut f = window(cx, "tints");
+    assert!(f.view.read_with(f.cx, |w, _| w.settings_tints()));
+    open(&mut f);
+    scroll_down(f.cx, "prefs-toolbar-labels", 600.);
+    click(f.cx, "prefs-settings-tints");
+    click(f.cx, "prefs-ok");
+    assert!(!f.view.read_with(f.cx, |w, _| w.settings_tints()));
+    assert_eq!(f.prefs.get("settings_tints").as_deref(), Some("false"));
+    let p = f.prefs.clone();
+    let again = f.cx.new(|cx| {
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.set_prefs(p);
+        w
+    });
+    assert!(!again.read_with(f.cx, |w, _| w.settings_tints()));
+}
+
+/// Once unticked, tinting is off until ticked again in Preferences, and
+/// kept for the next start.
 #[gpui::test]
 fn settings_tints_are_off_until_ticked_and_remembered(cx: &mut TestAppContext) {
     use gpui::AppContext as _;
-    let mut f = window(cx, "tints");
+    let mut f = window(cx, "tints-off");
+    f.view.update(f.cx, |w, cx| w.set_settings_tints(false, cx));
     assert!(!f.view.read_with(f.cx, |w, _| w.settings_tints()));
     open(&mut f);
     scroll_down(f.cx, "prefs-toolbar-labels", 600.);
@@ -499,6 +522,26 @@ fn settings_tints_are_off_until_ticked_and_remembered(cx: &mut TestAppContext) {
         w
     });
     assert!(again.read_with(f.cx, |w, _| w.settings_tints()));
+}
+
+/// Someone who never touched the box gets the tints, and someone who
+/// ticked it before they were on by default keeps them.
+#[gpui::test]
+fn settings_tints_are_on_for_prefs_that_never_unticked_them(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    let f = window(cx, "tints-default");
+    for kept in [None, Some("true")] {
+        let p = f.prefs.clone();
+        if let Some(v) = kept {
+            p.set("settings_tints", v);
+        }
+        let w = f.cx.new(|cx| {
+            let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+            w.set_prefs(p);
+            w
+        });
+        assert!(w.read_with(f.cx, |w, _| w.settings_tints()), "{kept:?}");
+    }
 }
 
 /// The whole Workspace page, VM Settings' tints ticked.
