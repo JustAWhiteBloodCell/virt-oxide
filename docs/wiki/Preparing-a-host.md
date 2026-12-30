@@ -29,11 +29,16 @@ sudo apt install qemu-system-x86 libvirt-daemon-system ovmf swtpm swtpm-tools \
   osinfo-db virtiofsd
 ```
 
+On an aarch64 (ARM) host, install `edk2-aarch64` instead of `edk2-ovmf` on
+Fedora, and `qemu-system-arm qemu-efi-aarch64` instead of `qemu-system-x86
+ovmf` on Debian and Ubuntu. New VMs there are aarch64 VMs, which boot with
+UEFI only.
+
 What each extra package is for:
 
 | Package | Needed for |
 | --- | --- |
-| `edk2-ovmf` / `ovmf` | UEFI and Secure Boot, which new VMs get by default for OSes that support them |
+| `edk2-ovmf` / `ovmf` (`edk2-aarch64` / `qemu-efi-aarch64` on ARM) | UEFI and Secure Boot, which new VMs get by default for OSes that support them |
 | `swtpm` | TPM 2.0, which Windows 11 needs |
 | `osinfo-db` | Detecting the OS from its ISO (virt-oxide falls back to a short built-in list without it) |
 | `virtiofsd` | Shared folders over virtiofs (9p needs nothing) |

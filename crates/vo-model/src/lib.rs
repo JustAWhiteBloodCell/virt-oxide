@@ -418,6 +418,13 @@ impl Domain {
         ty.attributes.insert("machine".into(), machine.into());
     }
 
+    /// An ARM VM (`<type arch='aarch64'>`), which has no SMM, IDE or ISA.
+    pub fn is_aarch64(&self) -> bool {
+        self.path(&["os", "type"])
+            .and_then(|t| t.attributes.get("arch"))
+            .is_some_and(|a| a == "aarch64")
+    }
+
     /// True when the machine type is a q35 variant.
     pub fn is_q35(&self) -> bool {
         self.machine().is_some_and(|m| m.contains("q35"))
@@ -489,7 +496,9 @@ impl Domain {
             remove_children(&mut self.root, "bootloader_args");
             self.ask_for_stateful_uefi();
         }
-        let wants_smm = matches!(firmware, Firmware::Uefi { secure_boot: true });
+        // SMM guards x86 firmware's variables; ARM has none.
+        let wants_smm =
+            matches!(firmware, Firmware::Uefi { secure_boot: true }) && !self.is_aarch64();
         if wants_smm {
             let features = child_or_insert(&mut self.root, "features");
             let smm = child_or_insert(features, "smm");

@@ -71,6 +71,8 @@ pub struct NewVm {
     pub domain_type: String,
     /// The host can run it under KVM.
     pub kvm_available: bool,
+    /// The host has UEFI firmware for it.
+    pub uefi_available: bool,
     /// `<type arch>`: `x86_64`, or `i686` for QEMU's 32-bit PC
     /// (`qemu-system-i386`).
     pub arch: String,
@@ -122,14 +124,18 @@ impl NewVm {
     /// The OS's defaults, limited to what the host supports, under a name
     /// no existing VM has.
     pub fn new(os: &OsProfile, caps: &FirmwareCaps, existing: &[&str]) -> Self {
+        let aarch64 = caps.is_aarch64();
         let firmware = match os.firmware {
             Firmware::Uefi { secure_boot } if caps.uefi => Firmware::Uefi {
                 secure_boot: secure_boot && caps.secure_boot,
             },
+            // QEMU's aarch64 virt machine has no BIOS.
+            _ if aarch64 => Firmware::Uefi { secure_boot: false },
             _ => Firmware::Bios,
         };
         let bhyve = caps.driver == Driver::Bhyve;
-        let retro = os.retro.filter(|_| !bhyve);
+        // Period PCs are x86.
+        let retro = os.retro.filter(|_| !bhyve && !aarch64);
         let linux = os.family == "linux";
         Self {
             name: unique_name(&os.short_id, existing),
@@ -143,7 +149,11 @@ impl NewVm {
             disk_gib: os.disk_gib,
             existing_disk: None,
             imports: Vec::new(),
-            disk_bus: os.disk_bus.clone(),
+            // The virt machine has no IDE controller.
+            disk_bus: match &os.disk_bus {
+                DiskBus::Ide if aarch64 => DiskBus::Sata,
+                bus => bus.clone(),
+            },
             disk_format: DiskFormat::Qcow2,
             storage: None,
             network: Some(NetSource::Network("default".into())),
@@ -154,10 +164,10 @@ impl NewVm {
             },
             extra_nics: Vec::new(),
             // libvirt resolves `pc` to the host's newest i440fx machine.
-            machine: if os.legacy_pc && !bhyve {
+            machine: if os.legacy_pc && !bhyve && !aarch64 {
                 "pc".into()
             } else {
-                caps.q35_machine.clone()
+                caps.machine.clone()
             },
             // Period PCs run emulated even where KVM could take them.
             domain_type: if retro.is_some() && caps.domain_type() == "kvm" {
@@ -166,12 +176,18 @@ impl NewVm {
                 caps.domain_type().into()
             },
             kvm_available: caps.domain_type() == "kvm",
-            arch: "x86_64".into(),
+            uefi_available: caps.uefi,
+            arch: if aarch64 {
+                caps.arch.clone()
+            } else {
+                "x86_64".into()
+            },
             cpu_model: retro.map(|r| r.cpu_model().into()),
             spice: caps.spice,
             video: match retro {
                 Some(r) => r.video().into(),
-                None if linux => "virtio".into(),
+                // AAVMF draws only on virtio-gpu: VGA stays blank.
+                None if linux || aarch64 => "virtio".into(),
                 None => "vga".into(),
             },
             sounds: if retro.is_some() {
@@ -187,7 +203,14 @@ impl NewVm {
 
     /// DOS, Windows 3.x or 9x, as QEMU runs them (not under bhyve).
     pub fn retro(&self) -> Option<RetroPc> {
-        self.os.retro.filter(|_| !self.is_bhyve())
+        self.os
+            .retro
+            .filter(|_| !self.is_bhyve() && !self.is_aarch64())
+    }
+
+    /// An ARM VM, on QEMU's virt machine.
+    pub fn is_aarch64(&self) -> bool {
+        self.arch == "aarch64"
     }
 
     /// Runs under KVM, or emulated by QEMU (TCG). KVM only where the host
@@ -235,7 +258,7 @@ impl NewVm {
         let has = |kind: &str, model: &str| {
             qemu_device(kind, model).is_none_or(|d| devices.iter().any(|x| x == d))
         };
-        if !has("video", &self.video) {
+        if !has("video", &self.video) && !self.is_aarch64() {
             self.video = "vga".into();
         }
         if !has("sound", "sb16") && self.sounds.iter().any(|s| s == "sb16") {
@@ -301,6 +324,17 @@ impl NewVm {
                 );
             }
             return out;
+        }
+        if self.is_aarch64() && !self.imports.is_empty() {
+            out.push(
+                "This host runs aarch64 VMs: the disks boot only if they come from an ARM VM."
+                    .into(),
+            );
+        }
+        if self.is_aarch64() && !self.uefi_available {
+            out.push(
+                "This host has no UEFI firmware for aarch64, which the VM needs to start: install edk2-aarch64 (qemu-efi-aarch64 on Debian and Ubuntu).".into(),
+            );
         }
         match (self.os.firmware, self.firmware) {
             (Firmware::Uefi { .. }, Firmware::Bios) => out.push(format!(
@@ -396,6 +430,9 @@ impl NewVm {
             Firmware::Uefi {
                 secure_boot: vmx.secure_boot && caps.secure_boot,
             }
+        } else if vm.is_aarch64() {
+            // The virt machine has no BIOS.
+            vm.firmware
         } else {
             Firmware::Bios
         };
@@ -528,11 +565,16 @@ impl NewVm {
             xml += "    <boot dev=\"cdrom\"/>\n";
         }
         xml += "  </os>\n";
+        let aarch64 = self.is_aarch64();
         xml += "  <features>\n";
-        if retro.is_none_or(RetroPc::acpi) {
+        if aarch64 {
+            // The APIC, Hyper-V enlightenments and the PC's timers are x86:
+            // QEMU won't start an ARM VM with Hyper-V.
+            xml += "    <acpi/>\n";
+        } else if retro.is_none_or(RetroPc::acpi) {
             xml += "    <acpi/>\n    <apic/>\n";
         }
-        if windows {
+        if windows && !aarch64 {
             xml += "    <hyperv mode=\"custom\">\n      <relaxed state=\"on\"/>\n      <vapic state=\"on\"/>\n      <spinlocks state=\"on\" retries=\"8191\"/>\n    </hyperv>\n";
         }
         xml += "  </features>\n";
@@ -549,15 +591,21 @@ impl NewVm {
             None => "  <cpu mode=\"maximum\" check=\"none\"/>\n".into(),
         };
         xml += &format!(
-            "  <clock offset=\"{}\">\n    <timer name=\"rtc\" tickpolicy=\"catchup\"/>\n    <timer name=\"pit\" tickpolicy=\"delay\"/>\n    <timer name=\"hpet\" present=\"no\"/>\n",
+            "  <clock offset=\"{}\">\n",
             if windows { "localtime" } else { "utc" }
         );
-        if windows {
+        if !aarch64 {
+            xml += "    <timer name=\"rtc\" tickpolicy=\"catchup\"/>\n    <timer name=\"pit\" tickpolicy=\"delay\"/>\n    <timer name=\"hpet\" present=\"no\"/>\n";
+        }
+        if windows && !aarch64 {
             xml += "    <timer name=\"hypervclock\" present=\"yes\"/>\n";
         }
         xml += "  </clock>\n";
         xml += "  <on_poweroff>destroy</on_poweroff>\n  <on_reboot>restart</on_reboot>\n  <on_crash>destroy</on_crash>\n";
-        xml += "  <pm>\n    <suspend-to-mem enabled=\"no\"/>\n    <suspend-to-disk enabled=\"no\"/>\n  </pm>\n";
+        // libvirt sets ACPI S3 and S4 on x86 only.
+        if !aarch64 {
+            xml += "  <pm>\n    <suspend-to-mem enabled=\"no\"/>\n    <suspend-to-disk enabled=\"no\"/>\n  </pm>\n";
+        }
         xml += "  <devices>\n";
         if self.machine == "pc" || self.machine.starts_with("pc-i440fx") {
             // USB 1: old guests have no USB 3 (xHCI) driver.
@@ -570,11 +618,20 @@ impl NewVm {
         // virtio-serial for the agents.
         if retro.is_none() {
             xml += "    <input type=\"tablet\" bus=\"usb\"/>\n";
+            if aarch64 {
+                // The virt machine has no PS/2 keyboard.
+                xml += "    <input type=\"keyboard\" bus=\"usb\"/>\n";
+            }
             xml += "    <channel type=\"unix\">\n      <target type=\"virtio\" name=\"org.qemu.guest_agent.0\"/>\n    </channel>\n";
         }
         // A serial console on COM1, as virt-manager adds: VM > Serial
         // Console and `virsh console` open it.
-        xml += "    <serial type=\"pty\">\n      <target type=\"isa-serial\" port=\"0\"/>\n    </serial>\n";
+        // aarch64's virt machine has no ISA: its own UART, a PL011.
+        xml += if aarch64 {
+            "    <serial type=\"pty\">\n      <target type=\"system-serial\" port=\"0\"/>\n    </serial>\n"
+        } else {
+            "    <serial type=\"pty\">\n      <target type=\"isa-serial\" port=\"0\"/>\n    </serial>\n"
+        };
         xml += "    <console type=\"pty\">\n      <target type=\"serial\" port=\"0\"/>\n    </console>\n";
         if self.spice {
             // SPICE, as virt-manager does, with the agent's channel for
@@ -594,7 +651,11 @@ impl NewVm {
             xml += &format!("    <sound model=\"{}\"/>\n", esc(model));
         }
         if self.tpm {
-            xml += "    <tpm model=\"tpm-crb\">\n      <backend type=\"emulator\" version=\"2.0\"/>\n    </tpm>\n";
+            // QEMU has the CRB interface on x86 only.
+            let model = if aarch64 { "tpm-tis" } else { "tpm-crb" };
+            xml += &format!(
+                "    <tpm model=\"{model}\">\n      <backend type=\"emulator\" version=\"2.0\"/>\n    </tpm>\n"
+            );
         }
         if linux {
             xml += "    <rng model=\"virtio\">\n      <backend model=\"random\">/dev/urandom</backend>\n    </rng>\n";

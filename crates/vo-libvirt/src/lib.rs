@@ -64,6 +64,26 @@ pub struct SpiceSockets {
     pub render_node: Option<String>,
 }
 
+/// The architecture and machine type to ask domain capabilities about,
+/// from `virConnectGetCapabilities`: the host's own architecture, with q35
+/// on x86 and libvirt's default machine elsewhere (`virt` on aarch64,
+/// where q35 doesn't exist). x86_64 q35 when the host doesn't say.
+pub fn domcaps_target(host_caps: &str) -> (String, Option<&'static str>) {
+    let arch = xmltree::Element::parse(host_caps.as_bytes())
+        .ok()
+        .and_then(|root| {
+            root.get_child("host")?
+                .get_child("cpu")?
+                .get_child("arch")?
+                .get_text()
+                .map(|t| t.trim().to_owned())
+        })
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| "x86_64".into());
+    let machine = matches!(arch.as_str(), "x86_64" | "i686").then_some("q35");
+    (arch, machine)
+}
+
 /// Whether a domain's XML gives it a sound card, so its SPICE display
 /// has a playback channel to open.
 pub fn has_sound_card(xml: &str) -> bool {
@@ -740,7 +760,8 @@ pub trait Hypervisor: Send {
     }
     /// Unfreezes a paused guest.
     fn resume(&mut self, name: &str) -> Result<()>;
-    /// `virConnectGetDomainCapabilities` XML for KVM on x86_64 q35.
+    /// `virConnectGetDomainCapabilities` XML for KVM (else emulation) on
+    /// the host's own architecture: q35 on x86, `virt` on aarch64.
     fn domain_capabilities(&self) -> Result<String>;
     /// Takes a snapshot named `snapshot` of domain `name`.
     fn create_snapshot(&mut self, name: &str, snapshot: &str, description: &str) -> Result<()>;

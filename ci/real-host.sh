@@ -28,16 +28,20 @@ install() {
         for p in qemu-system-modules-spice libvirt-daemon-driver-storage-logical; do
             apt-cache show "$p" >/dev/null 2>&1 && optional="$optional $p"
         done
+        # qemu-system-arm and its UEFI build: what an aarch64 host has,
+        # emulated, for the aarch64 real-stack test.
         # shellcheck disable=SC2086
         apt-get install -y -q --no-install-recommends \
             libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils ovmf \
+            qemu-system-arm qemu-efi-aarch64 \
             swtpm swtpm-tools dnsmasq-base lvm2 \
             zfsutils-linux libvirt-daemon-driver-storage-zfs $optional
     else
         dnf install -y -q --setopt=install_weak_deps=False \
             libvirt-daemon-kvm libvirt-daemon-driver-storage-logical \
             libvirt-daemon-driver-nodedev libvirt-client \
-            qemu-kvm edk2-ovmf swtpm swtpm-tools lvm2
+            qemu-kvm edk2-ovmf swtpm swtpm-tools lvm2 \
+            qemu-system-aarch64 edk2-aarch64
     fi
 }
 

@@ -9,7 +9,8 @@ fn caps() -> FirmwareCaps {
     FirmwareCaps {
         uefi: true,
         secure_boot: true,
-        q35_machine: "pc-q35-10.1".into(),
+        machine: "pc-q35-10.1".into(),
+        arch: "x86_64".into(),
         efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
         efi_vars_template: Some("/usr/share/edk2/x64/OVMF_VARS.4m.fd".into()),
         kvm: true,
@@ -159,7 +160,8 @@ fn caps_from_a_modern_hosts_domain_capabilities() {
         vo_core::firmware::FirmwareCaps {
             uefi: true,
             secure_boot: true,
-            q35_machine: "pc-q35-10.1".into(),
+            machine: "pc-q35-10.1".into(),
+            arch: "x86_64".into(),
             efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
             efi_vars_template: Some("/usr/share/edk2/x64/OVMF_VARS.4m.fd".into()),
             kvm: true,
@@ -179,7 +181,7 @@ fn caps_from_a_host_without_ovmf() {
     .unwrap();
     assert!(!caps.uefi);
     assert!(!caps.secure_boot);
-    assert_eq!(caps.q35_machine, "pc-q35-8.2");
+    assert_eq!(caps.machine, "pc-q35-8.2");
     assert_eq!(caps.efi_code, None);
 }
 
@@ -270,5 +272,118 @@ fn the_firmware_preview_never_names_confidential_builds() {
     assert_eq!(
         caps.efi_vars_template.as_deref(),
         Some("/usr/share/OVMF/OVMF_VARS_4M.fd")
+    );
+}
+
+/// Debian 13's qemu-system-arm with qemu-efi-aarch64, asked the way an
+/// aarch64 host is: its own arch and default machine.
+fn aarch64_caps() -> FirmwareCaps {
+    FirmwareCaps::from_domcaps_xml(include_str!("fixtures/domcaps-debian-aarch64-tcg.xml")).unwrap()
+}
+
+#[test]
+fn an_aarch64_host_has_uefi_from_its_aavmf_build() {
+    let caps = aarch64_caps();
+    assert!(caps.uefi, "AAVMF is UEFI firmware");
+    assert!(caps.is_aarch64());
+    assert_eq!(caps.arch, "aarch64");
+    assert_eq!(caps.machine, "virt-10.0");
+    assert_eq!(
+        caps.efi_code.as_deref(),
+        Some("/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd"),
+        "the build without Secure Boot, not the Microsoft-keys one"
+    );
+    // libvirt's `secure` (SMM) is `no` on aarch64, but Debian ships
+    // Microsoft-keys and Secure Boot builds.
+    assert!(caps.secure_boot);
+    assert_eq!(
+        caps.efi_vars_template.as_deref(),
+        Some("/usr/share/AAVMF/AAVMF_VARS.fd")
+    );
+}
+
+const AARCH64_UEFI: &str = "<domain type='kvm'><name>arm</name><memory>1048576</memory>\
+    <os firmware='efi'><type arch='aarch64' machine='virt-10.0'>hvm</type></os></domain>";
+
+#[test]
+fn an_aarch64_vm_has_no_bios_to_switch_to() {
+    let d = Domain::parse(AARCH64_UEFI).unwrap();
+    let err = plan_firmware_switch(&d, Firmware::Bios, &aarch64_caps()).unwrap_err();
+    assert_eq!(err, PlanError::NoBiosOnAarch64);
+    assert!(err.to_string().contains("UEFI"), "{err}");
+}
+
+#[test]
+fn an_aarch64_host_without_firmware_names_the_aarch64_package() {
+    let mut d = Domain::parse(AARCH64_UEFI).unwrap();
+    d.set_firmware(Firmware::Bios);
+    let caps = FirmwareCaps {
+        uefi: false,
+        efi_code: None,
+        efi_vars_template: None,
+        ..aarch64_caps()
+    };
+    let err = plan_firmware_switch(&d, Firmware::Uefi { secure_boot: false }, &caps).unwrap_err();
+    assert_eq!(err, PlanError::UefiUnavailableOnAarch64);
+    assert!(err.to_string().contains("edk2-aarch64"), "{err}");
+}
+
+/// The parts that matter of what Will's Fedora Asahi laptop reports (KVM,
+/// Fedora's edk2-aarch64 paths, no SMM-style `secure` loader).
+#[test]
+fn a_fedora_aarch64_kvm_host_has_uefi() {
+    let caps = FirmwareCaps::from_domcaps_xml(
+        "<domainCapabilities><path>/usr/bin/qemu-system-aarch64</path><domain>kvm</domain>\
+         <machine>virt-11.1</machine><arch>aarch64</arch><os supported='yes'>\
+         <enum name='firmware'><value>efi</value></enum><loader supported='yes'>\
+         <value>/usr/share/edk2/aarch64/QEMU_EFI-silent-pflash.qcow2</value>\
+         <value>/usr/share/edk2/aarch64/QEMU_EFI-silent-pflash.raw</value>\
+         <value>/usr/share/edk2/aarch64/QEMU_EFI-pflash.qcow2</value>\
+         <value>/usr/share/edk2/aarch64/QEMU_EFI-pflash.raw</value>\
+         <value>/usr/share/edk2/aarch64/QEMU_EFI.qemuvars.fd</value>\
+         <enum name='secure'><value>no</value></enum></loader>\
+         <firmwareFeatures><enum name='secureBoot'><value>yes</value><value>no</value></enum>\
+         </firmwareFeatures></os></domainCapabilities>",
+    )
+    .unwrap();
+    assert!(caps.uefi);
+    assert!(caps.kvm);
+    assert!(caps.is_aarch64());
+    assert_eq!(caps.machine, "virt-11.1");
+    assert_eq!(caps.domain_type(), "kvm");
+    assert!(caps.secure_boot, "secureBoot: yes");
+}
+
+#[test]
+fn secure_boot_on_aarch64_takes_no_smm() {
+    let mut d = Domain::parse(AARCH64_UEFI).unwrap();
+    d.set_firmware(Firmware::Uefi { secure_boot: true });
+    assert!(!d.to_xml().contains("smm"), "{}", d.to_xml());
+}
+
+/// An emulated x86 VM on an aarch64 host still has a BIOS to switch to.
+#[test]
+fn an_x86_vm_on_an_aarch64_host_can_switch_to_bios() {
+    let d = Domain::parse(WIN11_UEFI).unwrap();
+    assert!(plan_firmware_switch(&d, Firmware::Bios, &aarch64_caps()).is_ok());
+}
+
+/// An emulated x86 PC on an aarch64 host goes to UEFI on q35, not the
+/// host's ARM machine and firmware.
+#[test]
+fn an_x86_vm_on_an_aarch64_host_switches_to_uefi_on_q35() {
+    let d = Domain::parse(ARCH_BIOS).unwrap();
+    let plan =
+        plan_firmware_switch(&d, Firmware::Uefi { secure_boot: false }, &aarch64_caps()).unwrap();
+    assert!(
+        plan.changes
+            .iter()
+            .any(|c| matches!(c, Change::MachineType { to, .. } if to == "q35"))
+    );
+    assert!(
+        !plan
+            .changes
+            .iter()
+            .any(|c| matches!(c, Change::Loader { .. } | Change::Nvram { .. }))
     );
 }

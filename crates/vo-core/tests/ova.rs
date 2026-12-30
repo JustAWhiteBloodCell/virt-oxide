@@ -16,7 +16,8 @@ fn caps() -> FirmwareCaps {
     FirmwareCaps {
         uefi: true,
         secure_boot: true,
-        q35_machine: "pc-q35-10.1".into(),
+        machine: "pc-q35-10.1".into(),
+        arch: "x86_64".into(),
         efi_code: None,
         efi_vars_template: None,
         kvm: true,

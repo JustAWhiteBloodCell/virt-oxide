@@ -10,7 +10,8 @@ fn caps() -> FirmwareCaps {
     FirmwareCaps {
         uefi: true,
         secure_boot: true,
-        q35_machine: "pc-q35-10.1".into(),
+        machine: "pc-q35-10.1".into(),
+        arch: "x86_64".into(),
         efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
         efi_vars_template: None,
         kvm: true,
@@ -518,4 +519,86 @@ fn a_new_disk_on_zfs_or_lvm_is_a_raw_block_device() {
         );
         assert!(!xml.contains("qcow2"), "{xml}");
     }
+}
+
+/// Debian 13's qemu-system-arm with qemu-efi-aarch64 (emulated: the test
+/// host is x86), asked the way an aarch64 host is.
+fn aarch64_caps() -> FirmwareCaps {
+    FirmwareCaps::from_domcaps_xml(include_str!("fixtures/domcaps-debian-aarch64-tcg.xml")).unwrap()
+}
+
+#[test]
+fn an_aarch64_host_makes_arm_vms_that_boot_uefi() {
+    let db = OsDb::builtin();
+    let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &aarch64_caps(), &[]);
+    vm.iso = Some("/isos/Fedora-aarch64.iso".into());
+    vm.storage = Some(pool());
+    let xml = vm.to_xml();
+    let dom = Domain::parse(&xml).unwrap();
+    assert!(xml.contains("<type arch=\"aarch64\""), "{xml}");
+    assert_eq!(dom.machine(), Some("virt-10.0"));
+    assert_eq!(dom.firmware(), Firmware::Uefi { secure_boot: false });
+    // AAVMF draws only on virtio-gpu, and virt has no PS/2 keyboard.
+    assert!(xml.contains("<model type=\"virtio\""), "{xml}");
+    assert!(
+        xml.contains("<input type=\"keyboard\" bus=\"usb\""),
+        "{xml}"
+    );
+    // Nothing x86.
+    for x86 in [
+        "<apic",
+        "name=\"pit\"",
+        "name=\"hpet\"",
+        "isa-serial",
+        "<smm",
+    ] {
+        assert!(!xml.contains(x86), "{x86} in {xml}");
+    }
+    assert_eq!(dom.serial_port(), Some(vo_model::SerialPort::System));
+    assert!(
+        vm.warnings().iter().all(|w| !w.contains("UEFI")),
+        "{:?}",
+        vm.warnings()
+    );
+}
+
+#[test]
+fn windows_on_an_aarch64_host_has_secure_boot_a_tis_tpm_and_no_hyper_v() {
+    let db = OsDb::builtin();
+    let mut vm = NewVm::new(&db.profile("win11").unwrap(), &aarch64_caps(), &[]);
+    vm.storage = Some(pool());
+    let xml = vm.to_xml();
+    // QEMU won't start an ARM VM with Hyper-V enlightenments, and has
+    // the CRB TPM on x86 only.
+    assert!(!xml.contains("hyperv"), "{xml}");
+    assert!(xml.contains("<tpm model=\"tpm-tis\">"), "{xml}");
+    // Debian's AAVMF has a Microsoft-keys build; SMM is x86's.
+    assert_eq!(
+        Domain::parse(&xml).unwrap().firmware(),
+        Firmware::Uefi { secure_boot: true }
+    );
+    assert!(!xml.contains("<smm"), "{xml}");
+    assert!(
+        vm.warnings().iter().all(|w| !w.contains("Secure Boot")),
+        "{:?}",
+        vm.warnings()
+    );
+}
+
+#[test]
+fn an_aarch64_host_without_firmware_says_which_package_to_install() {
+    let caps = FirmwareCaps {
+        uefi: false,
+        efi_code: None,
+        efi_vars_template: None,
+        ..aarch64_caps()
+    };
+    let db = OsDb::builtin();
+    let vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps, &[]);
+    assert_eq!(vm.firmware, Firmware::Uefi { secure_boot: false });
+    assert!(
+        vm.warnings().iter().any(|w| w.contains("edk2-aarch64")),
+        "{:?}",
+        vm.warnings()
+    );
 }

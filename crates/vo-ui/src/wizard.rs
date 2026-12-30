@@ -318,7 +318,10 @@ impl NewVmWizard {
         {
             vm.network = Some(vo_model::NetSource::Network(net.name.clone()));
         }
-        if let Some(bus) = &self.picked_bus {
+        // aarch64's virt machine has no IDE.
+        if let Some(bus) = &self.picked_bus
+            && !(vm.is_aarch64() && *bus == vo_model::DiskBus::Ide)
+        {
             vm.disk_bus = bus.clone();
         }
         if let Some(f) = self.picked_format {
@@ -334,11 +337,15 @@ impl NewVmWizard {
         if let Some(kvm) = self.picked_kvm {
             vm.set_kvm(kvm);
         }
-        if let Some(a) = &self.picked_arch {
-            vm.arch = a.clone();
-        }
-        if let Some(c) = &self.picked_cpu {
-            vm.cpu_model = c.clone();
+        // The PCs and CPU models Advanced picks are x86; an aarch64 host's
+        // VMs are its own.
+        if !vm.is_aarch64() {
+            if let Some(a) = &self.picked_arch {
+                vm.arch = a.clone();
+            }
+            if let Some(c) = &self.picked_cpu {
+                vm.cpu_model = c.clone();
+            }
         }
         self.vm = vm;
     }
@@ -1661,7 +1668,8 @@ impl NewVmWizard {
                     .items_center()
                     .gap(px(6.))
                     .child(self.label("Bus"))
-                    .children(buses.map(|(slug, label, bus)| {
+                    // aarch64's virt machine has no IDE.
+                    .children(buses.into_iter().filter(|(_, _, b)| !(self.vm.is_aarch64() && *b == DiskBus::Ide)).map(|(slug, label, bus)| {
                         let on = self.vm.disk_bus == bus;
                         self.chip(format!("disk-bus-{slug}"), label.into(), on)
                             .tab_ring().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1764,7 +1772,12 @@ impl NewVmWizard {
                 vm.os.name
             )
         } else if vm.kvm_available {
-            "KVM runs the guest on the host's CPU at near full speed. Emulated is far slower but can be any PC QEMU knows.".into()
+            if vm.is_aarch64() {
+                "KVM runs the guest on the host's CPU at near full speed. Emulated is far slower."
+                    .into()
+            } else {
+                "KVM runs the guest on the host's CPU at near full speed. Emulated is far slower but can be any PC QEMU knows.".into()
+            }
         } else {
             "This host has no KVM, so QEMU emulates the CPU.".into()
         };
@@ -1775,15 +1788,18 @@ impl NewVmWizard {
             .pl(px(14.))
             .child(engines)
             .child(hint(engine_hint))
-            .child(arch_row)
-            .child(hint(
-                "i686 runs the VM in qemu-system-i386, a 32-bit PC, as DOS and Windows 9x knew."
-                    .into(),
-            ))
-            .child(cpu_row)
-            .child(hint(
-                "An older CPU model hides features old systems choke on.".into(),
-            ))
+            // The PCs and CPU models below are x86.
+            .when(!vm.is_aarch64(), |d| {
+                d.child(arch_row)
+                    .child(hint(
+                        "i686 runs the VM in qemu-system-i386, a 32-bit PC, as DOS and Windows 9x knew."
+                            .into(),
+                    ))
+                    .child(cpu_row)
+                    .child(hint(
+                        "An older CPU model hides features old systems choke on.".into(),
+                    ))
+            })
     }
 
     fn network_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

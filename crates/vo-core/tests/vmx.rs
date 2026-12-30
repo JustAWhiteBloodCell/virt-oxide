@@ -17,7 +17,8 @@ fn caps() -> FirmwareCaps {
     FirmwareCaps {
         uefi: true,
         secure_boot: true,
-        q35_machine: "pc-q35-10.1".into(),
+        machine: "pc-q35-10.1".into(),
+        arch: "x86_64".into(),
         efi_code: None,
         efi_vars_template: None,
         kvm: true,
@@ -152,4 +153,23 @@ fn linux_vm_gets_virtio_and_keeps_every_disk() {
             .all(|n| n.source == NetSource::Network("default".into()))
     );
     assert_eq!(nics[1].model.as_deref(), Some("e1000"));
+}
+
+/// On an aarch64 host the import is an aarch64 virt VM, which has no BIOS,
+/// and the user is told the disks boot only if they're an ARM VM's.
+#[test]
+fn a_bios_vm_imported_on_an_aarch64_host_boots_uefi_and_is_warned() {
+    let db = OsDb::builtin();
+    let caps =
+        FirmwareCaps::from_domcaps_xml(include_str!("fixtures/domcaps-debian-aarch64-tcg.xml"))
+            .unwrap();
+    let c = VmxConfig::parse(&fixture("ubuntu.vmx"), "/vms/Ubuntu").unwrap();
+    let vm = NewVm::from_vmx(&c, &db, &caps, &[]);
+    assert_eq!(vm.arch, "aarch64");
+    assert_eq!(vm.firmware, Firmware::Uefi { secure_boot: false });
+    assert!(
+        vm.warnings().iter().any(|w| w.contains("ARM VM")),
+        "{:?}",
+        vm.warnings()
+    );
 }

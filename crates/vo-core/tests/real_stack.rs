@@ -1435,3 +1435,84 @@ fn a_zvols_zfs_snapshots_are_seen_and_named_when_libvirt_refuses_it() {
         Vec::<String>::new()
     );
 }
+
+/// What an aarch64 host's libvirt says, asked the way the app asks on one
+/// (its own arch, default machine). `None` where this host's libvirt has no
+/// qemu-system-aarch64.
+fn aarch64_caps() -> Option<FirmwareCaps> {
+    let uri = std::env::var("VO_REAL_LIBVIRT").ok()?;
+    let out = std::process::Command::new("virsh")
+        .args(["-c", &uri, "domcapabilities", "--arch", "aarch64"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    FirmwareCaps::from_domcaps_xml(&String::from_utf8_lossy(&out.stdout)).ok()
+}
+
+/// New VM's definitions for an aarch64 host start on the real
+/// qemu-system-aarch64 (emulated here), and the Linux one's console shows
+/// the UEFI firmware's logo: AAVMF draws nothing on a VGA card.
+#[test]
+fn new_vms_for_an_aarch64_host_start_and_show_their_uefi_firmware() {
+    let mut hv = real_or_skip!();
+    let Some(caps) = aarch64_caps() else {
+        eprintln!("no qemu-system-aarch64 on this host: skipped");
+        return;
+    };
+    assert!(caps.uefi, "AAVMF installed with qemu-system-aarch64");
+    let db = OsDb::builtin();
+    let mut c = Cleanup(&mut hv, Vec::new());
+    let mut win = NewVm::new(&db.profile("win11").unwrap(), &caps, &[]);
+    win.name = "vo-real-arm-win11".into();
+    win.memory_mib = 512;
+    win.disk_gib = 0;
+    win.network = None;
+    let xml = win.to_xml();
+    c.define(&xml)
+        .unwrap_or_else(|e| panic!("libvirt refused it: {e}\n{xml}"));
+    let kept = Domain::parse(&c.0.domain_xml(&win.name).unwrap()).unwrap();
+    if caps.secure_boot {
+        assert_eq!(kept.firmware(), Firmware::Uefi { secure_boot: true });
+    }
+    c.0.start(&win.name)
+        .unwrap_or_else(|e| panic!("QEMU didn't start it: {e}\n{xml}"));
+    let _ = c.0.destroy(&win.name);
+
+    let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps, &[]);
+    vm.name = "vo-real-arm".into();
+    vm.memory_mib = 512;
+    vm.vcpus = 1;
+    vm.disk_gib = 0;
+    vm.network = None;
+    let xml = vm.to_xml();
+    c.define(&xml)
+        .unwrap_or_else(|e| panic!("libvirt refused it: {e}\n{xml}"));
+    c.0.start(&vm.name)
+        .unwrap_or_else(|e| panic!("QEMU didn't start it: {e}\n{xml}"));
+    let graphics = c.0.open_graphics(&vm.name).expect("console opens");
+    let (tx, rx) = mpsc::channel();
+    let console = Console::open(graphics, move |e| {
+        let _ = tx.send(e);
+    });
+    // QEMU's own "not initialized" notice is grey; the TianoCore logo
+    // isn't.
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(ConsoleEvent::Frame) => {
+                if let Some(f) = console.take_frame()
+                    && f.bgra.chunks(4).any(|p| {
+                        let (lo, hi) = (p[..3].iter().min().unwrap(), p[..3].iter().max().unwrap());
+                        hi - lo > 60
+                    })
+                {
+                    break;
+                }
+            }
+            Ok(ConsoleEvent::Closed(e)) => panic!("console closed: {e:?}"),
+            Ok(_) => {}
+            Err(_) => panic!("the firmware drew nothing within 180 s\n{xml}"),
+        }
+    }
+}

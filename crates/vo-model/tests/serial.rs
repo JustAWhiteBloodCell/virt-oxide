@@ -77,3 +77,19 @@ fn changing_the_port_type_keeps_its_backend() {
     let xml = d.to_xml();
     assert!(xml.contains("nmdm0A"), "bhyve's nmdm port kept: {xml}");
 }
+
+#[test]
+fn an_aarch64_vms_pl011_is_its_system_serial_port() {
+    let mut d = Domain::parse(
+        "<domain><name>arm</name><devices><serial type='pty'>\
+         <target type='system-serial' port='0'><model name='pl011'/></target>\
+         </serial></devices></domain>",
+    )
+    .unwrap();
+    assert_eq!(d.serial_port(), Some(SerialPort::System));
+    assert_eq!(SerialPort::System.label(), "PL011");
+    d.set_serial_port(Some(SerialPort::Pci));
+    assert_eq!(d.serial_port(), Some(SerialPort::Pci));
+    d.set_serial_port(Some(SerialPort::System));
+    assert_eq!(d.serial_port(), Some(SerialPort::System));
+}

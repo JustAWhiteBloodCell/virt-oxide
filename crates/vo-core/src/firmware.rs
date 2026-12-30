@@ -11,8 +11,12 @@ use crate::connection::Driver;
 pub struct FirmwareCaps {
     pub uefi: bool,
     pub secure_boot: bool,
-    /// Newest q35 machine type, such as `pc-q35-10.1`.
-    pub q35_machine: String,
+    /// Machine type for new VMs: the newest q35 (`pc-q35-10.1`) on x86,
+    /// the newest `virt` (`virt-10.0`) on aarch64.
+    pub machine: String,
+    /// The host's architecture the capabilities are for: `x86_64` or
+    /// `aarch64`.
+    pub arch: String,
     /// Loader libvirt's autoselection will pick, for the preview.
     pub efi_code: Option<String>,
     /// NVRAM template that will be copied for the guest.
@@ -38,7 +42,8 @@ impl FirmwareCaps {
         Self {
             uefi: false,
             secure_boot: false,
-            q35_machine: "q35".into(),
+            machine: "q35".into(),
+            arch: "x86_64".into(),
             efi_code: None,
             efi_vars_template: None,
             kvm: true,
@@ -58,8 +63,14 @@ impl FirmwareCaps {
         }
     }
 
-    /// Reads `virConnectGetDomainCapabilities` output (asked for machine
-    /// `q35`, so `<machine>` is the host's newest q35 type).
+    /// Whether this is an ARM host, whose `virt` machine boots UEFI only.
+    pub fn is_aarch64(&self) -> bool {
+        self.arch == "aarch64"
+    }
+
+    /// Reads `virConnectGetDomainCapabilities` output (asked for q35 on x86
+    /// and the default machine elsewhere, so `<machine>` is the host's
+    /// newest of that type).
     pub fn from_domcaps_xml(xml: &str) -> Result<Self, ModelError> {
         use xmltree::{Element, XMLNode};
         let root = Element::parse(xml.as_bytes()).map_err(|e| ModelError::Xml(e.to_string()))?;
@@ -108,24 +119,51 @@ impl FirmwareCaps {
                 (code, vars)
             }
             Driver::Qemu => {
+                // Debian's aarch64 build without Secure Boot is
+                // `AAVMF_CODE.no-secboot.fd`.
+                let secboot = |p: &str| p.replace("no-secboot", "").contains("secboot");
                 let code = loaders
                     .iter()
-                    .find(|p| !is_confidential(p) && !p.contains("secboot") && !p.contains(".ms."))
+                    .find(|p| !is_confidential(p) && !secboot(p) && !p.contains(".ms."))
                     .or_else(|| loaders.iter().find(|p| !is_confidential(p)))
                     .cloned();
-                let vars = code.as_ref().map(|c| c.replace("OVMF_CODE", "OVMF_VARS"));
+                let vars = code.as_ref().and_then(|c| vars_template(c));
                 (code, vars)
             }
         };
         let uefi = enum_values(os, "firmware").iter().any(|v| v == "efi") || efi_code.is_some();
-        let secure_boot = uefi && enum_values(loader, "secure").iter().any(|v| v == "yes");
+        let arch = root
+            .get_child("arch")
+            .and_then(text)
+            .unwrap_or_else(|| "x86_64".into());
+        // On aarch64 `secure` (SMM, x86's) is always `no`: Secure Boot is a
+        // build with keys, listed by newer libvirt as the secureBoot
+        // firmware feature and by Debian's names (`AAVMF_CODE.ms.fd`).
+        let aarch64_secure_boot = arch == "aarch64"
+            && (os
+                .into_iter()
+                .flat_map(|o| o.children.iter().filter_map(XMLNode::as_element))
+                .flat_map(|c| {
+                    std::iter::once(c).chain(c.children.iter().filter_map(XMLNode::as_element))
+                })
+                .filter(|e| {
+                    e.name == "enum" && e.attributes.get("name").is_some_and(|n| n == "secureBoot")
+                })
+                .any(|e| values(e).iter().any(|v| v == "yes"))
+                || loaders.iter().any(|p| {
+                    let name = file_name(p);
+                    name.contains(".ms.") || name.replace("no-secboot", "").contains("secboot")
+                }));
+        let secure_boot = uefi
+            && (enum_values(loader, "secure").iter().any(|v| v == "yes") || aarch64_secure_boot);
         Ok(Self {
             uefi,
             secure_boot,
-            q35_machine: root
+            machine: root
                 .get_child("machine")
                 .and_then(text)
                 .unwrap_or_else(|| "q35".into()),
+            arch,
             efi_code,
             efi_vars_template,
             kvm: domain.is_none_or(|d| d == "kvm" || d == "bhyve"),
@@ -200,12 +238,18 @@ impl Warning {
 pub enum PlanError {
     #[error("this host has no UEFI firmware for QEMU (install edk2-ovmf)")]
     UefiUnavailable,
+    #[error(
+        "this host has no UEFI firmware for aarch64 QEMU (install edk2-aarch64, or qemu-efi-aarch64 on Debian and Ubuntu)"
+    )]
+    UefiUnavailableOnAarch64,
     #[error("this host's UEFI firmware has no Secure Boot build")]
     SecureBootUnavailable,
     #[error(
         "bhyve VMs boot with UEFI: without it there is no console, only bhyveload or grub-bhyve"
     )]
     NoBiosOnBhyve,
+    #[error("aarch64 VMs boot with UEFI: QEMU's virt machine has no BIOS")]
+    NoBiosOnAarch64,
 }
 
 /// The full set of changes for one firmware switch.
@@ -233,7 +277,20 @@ pub fn plan_firmware_switch(
     if bhyve && target == Firmware::Bios {
         return Err(PlanError::NoBiosOnBhyve);
     }
-    if let Firmware::Uefi { secure_boot } = target {
+    let aarch64 = domain.is_aarch64();
+    if aarch64 && target == Firmware::Bios {
+        return Err(PlanError::NoBiosOnAarch64);
+    }
+    // The host's capabilities are for its own arch; an emulated VM of the
+    // other arch (x86 on an aarch64 host) is left to libvirt's
+    // autoselection.
+    let host_arch = aarch64 == caps.is_aarch64();
+    if let Firmware::Uefi { secure_boot } = target
+        && host_arch
+    {
+        if !caps.uefi && aarch64 {
+            return Err(PlanError::UefiUnavailableOnAarch64);
+        }
         if !caps.uefi {
             return Err(PlanError::UefiUnavailable);
         }
@@ -252,22 +309,27 @@ pub fn plan_firmware_switch(
 
     match (current, target) {
         (Firmware::Bios, Firmware::Uefi { .. }) => {
-            if let Some(path) = &caps.efi_code {
+            if let Some(path) = caps.efi_code.as_ref().filter(|_| host_arch) {
                 plan.changes.push(Change::Loader { path: path.clone() });
             }
-            if let Some(template) = &caps.efi_vars_template {
+            if let Some(template) = caps.efi_vars_template.as_ref().filter(|_| host_arch) {
                 let dir = if bhyve { BHYVE_NVRAM_DIR } else { NVRAM_DIR };
                 plan.changes.push(Change::Nvram {
                     vars: format!("{dir}/{}_VARS.fd", domain.name()),
                     template: template.clone(),
                 });
             }
-            // bhyve has one machine type and no IDE.
-            if !bhyve && !domain.is_q35() {
+            // bhyve has one machine type and no IDE; aarch64's virt
+            // machine boots UEFI already.
+            if !bhyve && !aarch64 && !domain.is_q35() {
                 if let Some(from) = domain.machine() {
                     plan.changes.push(Change::MachineType {
                         from: from.to_owned(),
-                        to: caps.q35_machine.clone(),
+                        to: if host_arch {
+                            caps.machine.clone()
+                        } else {
+                            "q35".into()
+                        },
                     });
                 }
                 // q35 has no IDE controller.
@@ -352,6 +414,24 @@ impl FirmwarePlan {
 fn is_confidential(path: &str) -> bool {
     let name = file_name(path).to_ascii_lowercase();
     name.contains("amdsev") || name.contains("inteltdx") || name.contains(".sev")
+}
+
+/// The variables template that goes with a loader, by the naming OVMF
+/// (x86) and AAVMF (aarch64) builds share: `OVMF_CODE_4M.fd` and
+/// `OVMF_VARS_4M.fd`, `AAVMF_CODE.no-secboot.fd` and `AAVMF_VARS.fd`.
+fn vars_template(code: &str) -> Option<String> {
+    let (dir, name) = code.rsplit_once('/').unwrap_or(("", code));
+    let vars = name
+        .replace("OVMF_CODE", "OVMF_VARS")
+        .replace("AAVMF_CODE", "AAVMF_VARS")
+        .replace(".no-secboot", "");
+    (vars != name).then(|| {
+        if dir.is_empty() && !code.contains('/') {
+            vars
+        } else {
+            format!("{dir}/{vars}")
+        }
+    })
 }
 
 fn file_name(path: &str) -> &str {

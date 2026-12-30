@@ -1429,3 +1429,95 @@ fn many_hosts_wrap_and_the_page_scrolls_to_every_one(cx: &mut TestAppContext) {
     click(cx, "wizard-host-23");
     assert_eq!(view.read_with(cx, |w, _| w.host().index), 23);
 }
+
+/// "its not picking up uefi firmware on my aarch64 laptop": an aarch64
+/// host's New VM makes an aarch64 UEFI VM, and Advanced offers no x86 PC
+/// or CPU model for it.
+#[gpui::test]
+fn an_aarch64_host_makes_an_aarch64_uefi_vm(cx: &mut TestAppContext) {
+    let arm = WizardHost {
+        index: 0,
+        label: "This computer (qemu:///system)".into(),
+        local: true,
+        caps: fixtures::aarch64_caps(),
+        resources: fixtures::local_resources(),
+        vm_names: vec![],
+    };
+    let (view, cx, events) = wizard_with(cx, vec![arm]);
+    type_into(
+        cx,
+        "iso-path",
+        "/isos/Fedora-Workstation-Live-aarch64-41.iso",
+    );
+    for _ in 0..4 {
+        click(cx, "wizard-next");
+    }
+    assert_eq!(step(&view, cx), WizardStep::Ready);
+    click(cx, "engine-advanced");
+    assert!(cx.debug_bounds("engine-tcg").is_some());
+    assert!(cx.debug_bounds("arch-i686").is_none(), "no 32-bit PC");
+    assert!(
+        cx.debug_bounds("cpu-pentium3").is_none(),
+        "no x86 CPU models"
+    );
+    click(cx, "wizard-finish");
+    let events = events.borrow();
+    let [WizardEvent::Create { xml, .. }] = events.as_slice() else {
+        panic!("one Create event, got {events:?}");
+    };
+    assert!(xml.contains("arch=\"aarch64\""), "{xml}");
+    assert!(xml.contains("machine=\"virt-10.0\""), "{xml}");
+    assert_eq!(
+        Domain::parse(xml).unwrap().firmware(),
+        Firmware::Uefi { secure_boot: false }
+    );
+}
+
+/// A 32-bit PC picked under Advanced on an x86 host doesn't follow the VM
+/// to an aarch64 host, and the aarch64 disk step has no IDE.
+#[gpui::test]
+fn moving_to_an_aarch64_host_drops_the_picked_pc(cx: &mut TestAppContext) {
+    let arm = WizardHost {
+        index: 1,
+        label: "macbookair".into(),
+        local: false,
+        caps: fixtures::aarch64_caps(),
+        resources: fixtures::local_resources(),
+        vm_names: vec![],
+    };
+    let (view, cx, _) = wizard_with(cx, vec![local_host(), arm]);
+    click(cx, "install-later");
+    for _ in 0..4 {
+        click(cx, "wizard-next");
+    }
+    assert_eq!(step(&view, cx), WizardStep::Ready);
+    click(cx, "engine-advanced");
+    click(cx, "arch-i686");
+    click(cx, "cpu-pentium3");
+    assert_eq!(view.read_with(cx, |w, _| w.vm().arch.clone()), "i686");
+    for _ in 0..4 {
+        click(cx, "wizard-back");
+    }
+    while cx.debug_bounds("disk-advanced").is_none() {
+        click(cx, "wizard-next");
+    }
+    click(cx, "disk-advanced");
+    click(cx, "disk-bus-ide");
+    while cx.debug_bounds("wizard-host-1").is_none() {
+        click(cx, "wizard-back");
+    }
+    click(cx, "wizard-host-1");
+    let vm = view.read_with(cx, |w, _| w.vm().clone());
+    assert_eq!(vm.arch, "aarch64");
+    assert_eq!(vm.cpu_model, None, "no Pentium III on ARM");
+    assert_ne!(vm.disk_bus, DiskBus::Ide, "virt has no IDE");
+    assert!(vm.machine.starts_with("virt"), "{}", vm.machine);
+    while cx.debug_bounds("disk-advanced").is_none() {
+        click(cx, "wizard-next");
+    }
+    if cx.debug_bounds("disk-bus-sata").is_none() {
+        click(cx, "disk-advanced");
+    }
+    assert!(cx.debug_bounds("disk-bus-sata").is_some());
+    assert!(cx.debug_bounds("disk-bus-ide").is_none(), "virt has no IDE");
+}

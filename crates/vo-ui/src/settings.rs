@@ -1747,8 +1747,8 @@ impl SettingsDialog {
                 (DiskBus::Scsi, "SCSI"),
             ]
         };
-        if !self.edited.is_q35() {
-            // i440fx has an IDE controller; q35 has none.
+        if !self.edited.is_q35() && !self.edited.is_aarch64() {
+            // i440fx has an IDE controller; q35 and aarch64's virt have none.
             buses.push((DiskBus::Ide, "IDE"));
         }
         let opened_as = |d: &Domain| {
@@ -4000,7 +4000,14 @@ impl SettingsDialog {
                     .tab_ring().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         match this.edited.serial_port() {
                             Some(_) => this.edited.set_serial_port(None),
-                            None if can_add => this.edited.set_serial_port(Some(SerialPort::Isa)),
+                            None if can_add => {
+                                let port = if this.edited.is_aarch64() {
+                                    SerialPort::System
+                                } else {
+                                    SerialPort::Isa
+                                };
+                                this.edited.set_serial_port(Some(port))
+                            }
                             None => {}
                         }
                         cx.notify();
@@ -4010,9 +4017,16 @@ impl SettingsDialog {
                 d.child(self.chips(
                     "serial-type",
                     "Port",
-                    SerialPort::ALL
-                        .into_iter()
-                        .map(|p| (p, format!("{p:?}").to_uppercase()))
+                    if self.edited.is_aarch64() {
+                        SerialPort::AARCH64
+                    } else {
+                        SerialPort::ALL
+                    }
+                    .into_iter()
+                    .map(|p| match p {
+                        SerialPort::System => (p, p.label().to_owned()),
+                        _ => (p, format!("{p:?}").to_uppercase()),
+                    })
                         .collect(),
                     &port,
                     |this, p, cx| {
@@ -4698,6 +4712,9 @@ impl Render for SettingsDialog {
                 "firmware-option-bios",
                 "BIOS",
                 match self.caps.driver {
+                    Driver::Qemu if self.edited.is_aarch64() => {
+                        "not on aarch64: the virt machine has no BIOS"
+                    }
                     Driver::Qemu => "SeaBIOS, for old guests",
                     Driver::Bhyve => "not on bhyve: no console without UEFI",
                 },

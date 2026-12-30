@@ -83,6 +83,21 @@ fn firmware_page_bhyve_explains_no_bios() {
     assert_snapshot!("firmware_page_bhyve_no_bios", image);
 }
 
+/// QEMU's aarch64 virt machine has no BIOS: the option says so and choosing
+/// it changes nothing.
+#[test]
+fn firmware_page_aarch64_explains_no_bios() {
+    let mut s = SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    let image = s.render_view(size(px(1040.), px(700.)), |_, cx| {
+        let mut d = SettingsDialog::new(fixtures::aarch64_vm(), fixtures::aarch64_caps(), cx);
+        d.show(SettingsPage::Firmware, cx);
+        d.select(Firmware::Bios, cx);
+        assert_eq!(d.pending_xml(), None, "nothing to save");
+        d
+    });
+    assert_snapshot!("firmware_page_aarch64_no_bios", image);
+}
+
 /// Mockup-style Memory page, with the change from 16 to 8 GiB pending.
 #[test]
 fn settings_memory_page() {

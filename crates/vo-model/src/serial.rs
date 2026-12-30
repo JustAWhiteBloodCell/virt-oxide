@@ -14,16 +14,22 @@ pub enum SerialPort {
     Pci,
     /// A USB serial adapter.
     Usb,
+    /// The machine's own UART: a PL011 on aarch64's virt machine, which has
+    /// no ISA.
+    System,
 }
 
 impl SerialPort {
     pub const ALL: [SerialPort; 3] = [Self::Isa, Self::Pci, Self::Usb];
+    /// What an aarch64 VM can have.
+    pub const AARCH64: [SerialPort; 3] = [Self::System, Self::Pci, Self::Usb];
 
     fn target(self) -> &'static str {
         match self {
             Self::Isa => "isa-serial",
             Self::Pci => "pci-serial",
             Self::Usb => "usb-serial",
+            Self::System => "system-serial",
         }
     }
 
@@ -32,6 +38,7 @@ impl SerialPort {
             Self::Isa => "ISA (COM1)",
             Self::Pci => "PCI",
             Self::Usb => "USB",
+            Self::System => "PL011",
         }
     }
 }
@@ -49,6 +56,7 @@ impl Domain {
             return Some(match kind {
                 Some("pci-serial") => SerialPort::Pci,
                 Some("usb-serial") => SerialPort::Usb,
+                Some("system-serial") => SerialPort::System,
                 _ => SerialPort::Isa,
             });
         }

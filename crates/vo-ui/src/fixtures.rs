@@ -11,6 +11,9 @@ pub const DOMCAPS_XML: &str = include_str!("../../vo-core/tests/fixtures/domcaps
 pub const WIN11_XML: &str = include_str!("../../vo-model/tests/fixtures/win11-uefi.xml");
 pub const BHYVE_DOMCAPS_XML: &str = include_str!("../../vo-core/tests/fixtures/domcaps-bhyve.xml");
 pub const BHYVE_UEFI_XML: &str = include_str!("../../vo-model/tests/fixtures/bhyve-uefi.xml");
+pub const AARCH64_DOMCAPS_XML: &str =
+    include_str!("../../vo-core/tests/fixtures/domcaps-debian-aarch64-tcg.xml");
+pub const AARCH64_UEFI_XML: &str = include_str!("../../vo-model/tests/fixtures/aarch64-uefi.xml");
 
 /// A small but valid domain, for library rows we never open.
 pub fn minimal_domain(name: &str) -> String {
@@ -71,7 +74,8 @@ pub fn modern_caps() -> FirmwareCaps {
     FirmwareCaps {
         uefi: true,
         secure_boot: true,
-        q35_machine: "pc-q35-10.1".into(),
+        machine: "pc-q35-10.1".into(),
+        arch: "x86_64".into(),
         efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
         efi_vars_template: Some("/usr/share/edk2/x64/OVMF_VARS.4m.fd".into()),
         kvm: true,
@@ -85,6 +89,16 @@ pub fn modern_caps() -> FirmwareCaps {
 /// What FreeBSD 15 with libvirt and edk2-bhyve reports.
 pub fn bhyve_caps() -> FirmwareCaps {
     FirmwareCaps::from_domcaps_xml(BHYVE_DOMCAPS_XML).expect("bhyve domcaps parse")
+}
+
+/// What an aarch64 host with qemu-efi-aarch64 reports (Debian 13).
+pub fn aarch64_caps() -> FirmwareCaps {
+    FirmwareCaps::from_domcaps_xml(AARCH64_DOMCAPS_XML).expect("aarch64 domcaps parse")
+}
+
+/// An aarch64 UEFI VM as libvirt stores it.
+pub fn aarch64_vm() -> Domain {
+    Domain::parse(AARCH64_UEFI_XML).unwrap()
 }
 
 /// A UEFI VM as libvirt's bhyve driver stores it.

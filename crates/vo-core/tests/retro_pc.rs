@@ -11,7 +11,8 @@ fn caps() -> FirmwareCaps {
     FirmwareCaps {
         uefi: true,
         secure_boot: true,
-        q35_machine: "pc-q35-10.1".into(),
+        machine: "pc-q35-10.1".into(),
+        arch: "x86_64".into(),
         efi_code: Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd".into()),
         efi_vars_template: None,
         kvm: true,
@@ -282,4 +283,18 @@ fn the_builtin_database_knows_dos_and_windows_9x() {
     ] {
         assert_eq!(db.profile(id).unwrap().retro, Some(era), "{id}");
     }
+}
+
+#[test]
+fn an_aarch64_host_makes_an_ordinary_uefi_vm_for_a_period_pc_os() {
+    let caps =
+        FirmwareCaps::from_domcaps_xml(include_str!("fixtures/domcaps-debian-aarch64-tcg.xml"))
+            .unwrap();
+    let p = db().profile("win98").unwrap();
+    let vm = NewVm::new(&p, &caps, &[]);
+    assert_eq!(vm.retro(), None, "period PCs are x86");
+    assert_eq!(vm.arch, "aarch64");
+    assert_ne!(vm.machine, "pc", "the virt machine, not an i440fx PC");
+    assert_eq!(vm.firmware, vo_model::Firmware::Uefi { secure_boot: false });
+    assert_ne!(vm.disk_bus, vo_model::DiskBus::Ide, "virt has no IDE");
 }
