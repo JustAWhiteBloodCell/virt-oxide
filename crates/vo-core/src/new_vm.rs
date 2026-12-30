@@ -73,6 +73,11 @@ pub struct NewVm {
     pub kvm_available: bool,
     /// The host has UEFI firmware for it.
     pub uefi_available: bool,
+    /// The CPU an aarch64 VM gets when emulated, where the host's QEMU has
+    /// it: Ubuntu 26.04's AAVMF (edk2 2025.11) hangs after its banner on
+    /// QEMU's `max`, and boots on a named CPU. Neoverse N1 (Armv8.2) has
+    /// what Windows 11 needs.
+    pub emulated_cpu: Option<String>,
     /// `<type arch>`: `x86_64`, or `i686` for QEMU's 32-bit PC
     /// (`qemu-system-i386`).
     pub arch: String,
@@ -177,6 +182,11 @@ impl NewVm {
             },
             kvm_available: caps.domain_type() == "kvm",
             uefi_available: caps.uefi,
+            emulated_cpu: caps
+                .cpu_models
+                .iter()
+                .find(|m| aarch64 && *m == "neoverse-n1")
+                .cloned(),
             arch: if aarch64 {
                 caps.arch.clone()
             } else {
@@ -588,6 +598,10 @@ impl NewVm {
             None if self.domain_type == "kvm" => {
                 "  <cpu mode=\"host-passthrough\" check=\"none\" migratable=\"on\"/>\n".into()
             }
+            None if self.emulated_cpu.is_some() => format!(
+                "  <cpu mode=\"custom\" match=\"exact\" check=\"none\">\n    <model fallback=\"forbid\">{}</model>\n  </cpu>\n",
+                esc(self.emulated_cpu.as_deref().unwrap_or_default())
+            ),
             None => "  <cpu mode=\"maximum\" check=\"none\"/>\n".into(),
         };
         xml += &format!(

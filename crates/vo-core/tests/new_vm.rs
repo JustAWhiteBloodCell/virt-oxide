@@ -18,6 +18,7 @@ fn caps() -> FirmwareCaps {
         spice: true,
         vnc: true,
         video_models: Vec::new(),
+        cpu_models: Vec::new(),
         driver: vo_core::connection::Driver::Qemu,
     }
 }
@@ -601,4 +602,26 @@ fn an_aarch64_host_without_firmware_says_which_package_to_install() {
         "{:?}",
         vm.warnings()
     );
+}
+
+/// Emulated (no KVM), an aarch64 VM gets a named CPU: Ubuntu 26.04's AAVMF
+/// hangs on QEMU's `max`. Under KVM it's the host's own.
+#[test]
+fn an_emulated_aarch64_vm_gets_a_cpu_its_firmware_boots_on() {
+    let db = OsDb::builtin();
+    let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &aarch64_caps(), &[]);
+    assert_eq!(vm.domain_type, "qemu");
+    let xml = vm.to_xml();
+    assert!(xml.contains(">neoverse-n1</model>"), "{xml}");
+    assert!(!xml.contains("mode=\"maximum\""), "{xml}");
+    vm.kvm_available = true;
+    vm.set_kvm(true);
+    assert!(vm.to_xml().contains("host-passthrough"));
+    // A QEMU without it gets everything it can emulate.
+    let caps = FirmwareCaps {
+        cpu_models: Vec::new(),
+        ..aarch64_caps()
+    };
+    let vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps, &[]);
+    assert!(vm.to_xml().contains("mode=\"maximum\""));
 }

@@ -32,6 +32,9 @@ pub struct FirmwareCaps {
     /// Video card models the host's QEMU offers (`virtio`, `qxl`, `vga`,
     /// `none`, …); empty when libvirt doesn't say.
     pub video_models: Vec<String>,
+    /// Named CPU models the host's QEMU has (`neoverse-n1`, …); empty when
+    /// libvirt doesn't say.
+    pub cpu_models: Vec<String>,
     /// The libvirt driver the capabilities came from.
     pub driver: Driver,
 }
@@ -50,6 +53,7 @@ impl FirmwareCaps {
             spice: true,
             vnc: true,
             video_models: Vec::new(),
+            cpu_models: Vec::new(),
             driver: Driver::Qemu,
         }
     }
@@ -181,6 +185,17 @@ impl FirmwareCaps {
                 root.get_child("devices").and_then(|d| d.get_child("video")),
                 "modelType",
             ),
+            cpu_models: root
+                .get_child("cpu")
+                .into_iter()
+                .flat_map(|c| c.children.iter().filter_map(XMLNode::as_element))
+                .filter(|m| {
+                    m.name == "mode" && m.attributes.get("name").is_some_and(|n| n == "custom")
+                })
+                .flat_map(|m| m.children.iter().filter_map(XMLNode::as_element))
+                .filter(|e| e.name == "model")
+                .filter_map(text)
+                .collect(),
             driver,
         })
     }

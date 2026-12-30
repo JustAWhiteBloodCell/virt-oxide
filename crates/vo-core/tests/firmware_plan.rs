@@ -17,6 +17,7 @@ fn caps() -> FirmwareCaps {
         spice: true,
         vnc: true,
         video_models: Vec::new(),
+        cpu_models: Vec::new(),
         driver: vo_core::connection::Driver::Qemu,
     }
 }
@@ -168,6 +169,7 @@ fn caps_from_a_modern_hosts_domain_capabilities() {
             spice: true,
             vnc: true,
             video_models: Vec::new(),
+            cpu_models: Vec::new(),
             driver: vo_core::connection::Driver::Qemu,
         }
     );
