@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v30
+
+- Each host can have a default network for new VMs: set it in Preferences > Networking (a virtual network, a bridge, macvtap, user mode or no adapter) or tick Use for new VMs on this host in New VM. Add Hardware's network adapter starts on it too.
+
 ## v29
 
 - VM Settings color codes hotpluggable settings by default: orange for what changes a running VM at once, blue for its next power on. Anyone who turned it off in Preferences keeps it off.
