@@ -90,6 +90,13 @@ pub enum WizardEvent {
         /// Disks to unpack from an .ova first, on this computer.
         unpack: Option<Unpack>,
     },
+    /// "Use for new VMs on this host" was ticked (`Some`: what new VMs
+    /// on host `host`, a library index, now join) or cleared (`None`:
+    /// automatic again).
+    DefaultNetwork {
+        host: usize,
+        network: Option<Option<NetSource>>,
+    },
     /// Browse… for an ISO or disk image on the host (library index).
     Browse {
         host: usize,
@@ -155,6 +162,9 @@ pub struct NewVmWizard {
     picked_bus: Option<vo_model::DiskBus>,
     picked_format: Option<DiskFormat>,
     picked_network: Option<Option<NetSource>>,
+    /// What new VMs join on each host (by library index) that has a
+    /// default network set.
+    default_networks: std::collections::HashMap<usize, Option<NetSource>>,
     picked_nic: Option<String>,
     picked_kvm: Option<bool>,
     picked_arch: Option<String>,
@@ -230,6 +240,7 @@ impl NewVmWizard {
             picked_bus: None,
             picked_format: None,
             picked_network: None,
+            default_networks: Default::default(),
             picked_nic: None,
             picked_kvm: None,
             picked_arch: None,
@@ -239,6 +250,41 @@ impl NewVmWizard {
         };
         w.rebuild();
         w
+    }
+
+    /// What new VMs on host `index` (a library index) join, when it has a
+    /// default network set.
+    pub fn set_default_network(&mut self, index: usize, network: Option<Option<NetSource>>) {
+        match network {
+            Some(n) => self.default_networks.insert(index, n),
+            None => self.default_networks.remove(&index),
+        };
+        self.rebuild();
+    }
+
+    /// The default network set for the wizard's host, if any.
+    pub fn default_network(&self) -> Option<&Option<NetSource>> {
+        self.default_networks.get(&self.hosts[self.host].index)
+    }
+
+    /// Ticks or clears "Use for new VMs on this host": the adapter's
+    /// current choice becomes the host's default, or the host goes back to
+    /// automatic.
+    pub fn toggle_default_network(&mut self, cx: &mut Context<Self>) {
+        let index = self.hosts[self.host].index;
+        let network = match self.default_network() {
+            Some(n) if *n == self.vm.network => None,
+            _ => Some(self.vm.network.clone()),
+        };
+        match &network {
+            Some(n) => self.default_networks.insert(index, n.clone()),
+            None => self.default_networks.remove(&index),
+        };
+        cx.emit(WizardEvent::DefaultNetwork {
+            host: index,
+            network,
+        });
+        cx.notify();
     }
 
     pub fn step(&self) -> WizardStep {
@@ -305,18 +351,12 @@ impl NewVmWizard {
         vm.storage = keep_pool
             .and_then(|p| pools.iter().find(|s| s.pool == p).cloned())
             .or_else(|| pools.into_iter().next());
-        if !host.resources.networks.iter().any(|n| n.active) {
-            // No virtual network to join: QEMU's user-mode networking still
-            // gets the guest online.
-            vm.network = Some(vo_model::NetSource::User);
-        } else if let Some(net) = host.resources.networks.iter().find(|n| n.active)
-            && !host
-                .resources
-                .networks
-                .iter()
-                .any(|n| n.name == "default" && n.active)
-        {
-            vm.network = Some(vo_model::NetSource::Network(net.name.clone()));
+        let nets = &host.resources.networks;
+        let saved = self.default_networks.get(&host.index);
+        // Without libvirt's default network running, the host's first
+        // running network, else user mode, which needs no setup.
+        if saved.is_some() || !nets.iter().any(|n| n.active && n.name == "default") {
+            vm.network = vo_core::default_network::resolve(saved, nets);
         }
         // aarch64's virt machine has no IDE.
         if let Some(bus) = &self.picked_bus
@@ -1815,6 +1855,7 @@ impl NewVmWizard {
             None => "none",
         };
         let current = kind(&self.vm.network);
+        let is_default = self.default_network() == Some(&self.vm.network);
         let others: Vec<String> = self.hosts[self.host]
             .resources
             .networks
@@ -1964,6 +2005,23 @@ impl NewVmWizard {
                         .child(adapter),
                 )
             })
+            .child(
+                div()
+                    .id("wizard-net-default")
+                    .group(crate::widgets::CHOICE)
+                    .cursor_pointer()
+                    .debug_selector(|| "wizard-net-default".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(28.))
+                    .child(checkbox(&t, is_default))
+                    .child("Use for new VMs on this host")
+                    .tab_ring()
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_default_network(cx)),
+                    ),
+            )
     }
 
     fn net_name_field(

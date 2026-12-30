@@ -264,7 +264,8 @@ The steps:
    defaults.
 2. **Name it**, and choose the host and storage pool.
 3. **Disk**: set the size. Advanced options pick the bus and format.
-4. **Network**: choose what the adapter joins.
+4. **Network**: choose what the adapter joins. Tick **Use for new VMs on
+   this host** to make it the host's default network.
 5. **Finish** creates the disk image, defines the VM and powers it on into its
    console tab. Tick **Edit configuration before starting** to open VM
    Settings first; the VM starts after you save them.
@@ -605,8 +606,8 @@ It also switches between the dark and **light theme**.
 
 1. **Pages**: Workspace (light, dark, or your desktop's setting; toolbar
    labels), Input (whether Super and Alt+Tab go to the VM while it has input,
-   and whether the pointer leaving the console gives the keyboard back) and
-   Hot Keys.
+   and whether the pointer leaving the console gives the keyboard back), Hot
+   Keys and Networking.
 2. **Release input**: tick the keys that, held together, take the keyboard
    and mouse back from a VM. Ctrl+Alt unless you change it; at least two.
 3. **Change** a shortcut, then press the new keys. Esc stops without
@@ -617,6 +618,13 @@ It also switches between the dark and **light theme**.
 
 Edit > Preferences (Ctrl+P) opens it, as in VMware Workstation. Restore
 Defaults puts VMware's shortcuts back.
+
+**Networking** sets each host's default network: what a new VM's network
+adapter joins, and what Add Hardware's network adapter starts on. It can be a
+virtual network, a bridge, macvtap, user mode or no adapter. Automatic, the
+starting choice, is libvirt's `default` network, else the host's first running
+network, else user mode. A saved virtual network the host no longer runs falls
+back to Automatic.
 
 ## bhyve hosts (FreeBSD)
 

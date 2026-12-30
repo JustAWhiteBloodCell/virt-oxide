@@ -147,6 +147,8 @@ pub struct SettingsDialog {
     /// An ISO picked with Browse…, put in the field at the next draw.
     chosen_media: Option<String>,
     resources: HostResources,
+    /// What new VMs on the host join, when it has a default network set.
+    default_network: Option<Option<NetSource>>,
     /// The host's pools and volumes, once it has listed them: libvirt's
     /// reading of each image's format.
     storage: Option<StorageView>,
@@ -240,6 +242,7 @@ impl SettingsDialog {
             renaming_folder: None,
             folder_problem: None,
             resources: HostResources::default(),
+            default_network: None,
             storage: None,
             storage_asked: false,
             new_volumes: Vec::new(),
@@ -295,6 +298,12 @@ impl SettingsDialog {
             self.running = running;
             cx.notify();
         }
+    }
+
+    /// What new VMs on the host join, when it has a default network set.
+    pub fn with_default_network(mut self, network: Option<Option<NetSource>>) -> Self {
+        self.default_network = network;
+        self
     }
 
     /// The host's networks and storage pools, for the pickers.
@@ -623,9 +632,23 @@ impl SettingsDialog {
         self.show(SettingsPage::Disk(i.unwrap_or(0)), cx);
     }
 
-    /// Adds a NAT network adapter and shows it.
+    /// Adds a network adapter on the host's default network and shows it.
     pub fn add_network(&mut self, cx: &mut Context<Self>) {
-        self.edited.add_interface(&Interface::nat());
+        use vo_core::default_network::{automatic, resolve};
+        let nets = &self.resources.networks;
+        let source = match (&self.default_network, nets.is_empty()) {
+            // The host's networks aren't known: the saved choice, else NAT.
+            (Some(Some(s)), true) => s.clone(),
+            (_, true) => Interface::nat().source,
+            // Automatic puts it on a network that runs, as for a new VM; a
+            // host whose new VMs get no adapter still gets the one asked
+            // for.
+            (saved, false) => resolve(saved.as_ref(), nets).unwrap_or_else(|| automatic(nets)),
+        };
+        self.edited.add_interface(&Interface {
+            source,
+            ..Interface::nat()
+        });
         let i = self.interfaces().len() - 1;
         self.show(SettingsPage::Network(i), cx);
     }

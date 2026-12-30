@@ -3,6 +3,7 @@
 
 pub mod connection;
 pub mod console;
+pub mod default_network;
 pub mod firmware;
 pub mod gl_probe;
 pub mod gpu;

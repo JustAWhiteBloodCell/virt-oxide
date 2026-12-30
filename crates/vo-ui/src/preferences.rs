@@ -1,5 +1,6 @@
 //! Edit > Preferences, laid out as VMware Workstation's: pages listed on
-//! the left (Workspace, Input, Hot Keys), OK and Cancel at the bottom.
+//! the left (Workspace, Input, Hot Keys, Networking), OK and Cancel at the
+//! bottom.
 //! Nothing changes until OK.
 //!
 //! The dialog only edits [`PrefValues`]; the main window applies and saves
@@ -7,13 +8,18 @@
 
 use crate::widgets::TabStop as _;
 use gpui::{
-    ClickEvent, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    SharedString, Window, div, prelude::*, px,
+    ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
+use vo_core::connection::Driver;
+use vo_core::default_network::{PerHost, automatic};
 use vo_core::hotkeys::{Group, Hotkey, Hotkeys, KEYS_PREF, RELEASE_PREF};
 use vo_core::prefs::Prefs;
 use vo_core::tray::{CloseAction, TrayIcon};
+use vo_libvirt::NetworkInfo;
+use vo_model::NetSource;
 
 use crate::theme::{Theme, ThemeChoice, UI_FONT, text_sm, text_xs};
 use crate::widgets::{button, caps_heading, checkbox, primary_button, radio};
@@ -34,6 +40,8 @@ pub struct PrefValues {
     pub close_action: CloseAction,
     /// VM Settings tints each setting by when a running VM takes it.
     pub settings_tints: bool,
+    /// What new VMs join on each host.
+    pub default_networks: PerHost,
 }
 
 impl Default for PrefValues {
@@ -48,6 +56,7 @@ impl Default for PrefValues {
             tray_icon: TrayIcon::default(),
             close_action: CloseAction::default(),
             settings_tints: false,
+            default_networks: PerHost::default(),
         }
     }
 }
@@ -71,11 +80,17 @@ pub enum PrefsPage {
     Workspace,
     Input,
     HotKeys,
+    Networking,
 }
 
 impl PrefsPage {
-    pub fn all() -> [Self; 3] {
-        [Self::Workspace, Self::Input, Self::HotKeys]
+    pub fn all() -> [Self; 4] {
+        [
+            Self::Workspace,
+            Self::Input,
+            Self::HotKeys,
+            Self::Networking,
+        ]
     }
 
     fn label(self) -> &'static str {
@@ -83,6 +98,7 @@ impl PrefsPage {
             Self::Workspace => "Workspace",
             Self::Input => "Input",
             Self::HotKeys => "Hot Keys",
+            Self::Networking => "Networking",
         }
     }
 
@@ -91,6 +107,7 @@ impl PrefsPage {
             Self::Workspace => "workspace",
             Self::Input => "input",
             Self::HotKeys => "hot-keys",
+            Self::Networking => "networking",
         }
     }
 }
@@ -111,6 +128,36 @@ enum Modifier {
     Super,
 }
 
+/// A host on the Networking page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefsHost {
+    /// The URI its default network is kept under.
+    pub uri: String,
+    pub label: String,
+    pub connected: bool,
+    /// Its virtual networks; `None` until they are known.
+    pub networks: Option<Vec<NetworkInfo>>,
+    /// Its hypervisor, if known.
+    pub driver: Option<Driver>,
+}
+
+/// A choice on the Networking page: selector, label, detail, what it saves
+/// and whether it can be picked.
+type NetRow = (
+    String,
+    String,
+    Option<String>,
+    Option<Option<NetSource>>,
+    bool,
+);
+
+/// A bridge or host interface name being typed on the Networking page.
+struct NameField {
+    uri: String,
+    input: Entity<InputState>,
+    _sub: Subscription,
+}
+
 pub struct Preferences {
     theme: Theme,
     page: PrefsPage,
@@ -122,6 +169,10 @@ pub struct Preferences {
     note: Option<String>,
     /// The desktop shows tray icons; without, the tray choices can't apply.
     tray: bool,
+    /// The hosts the Networking page lists.
+    hosts: Vec<PrefsHost>,
+    /// The Networking page's bridge and interface name boxes.
+    names: Vec<NameField>,
     focus: FocusHandle,
 }
 
@@ -142,6 +193,8 @@ impl Preferences {
             recording: None,
             note: None,
             tray: true,
+            hosts: Vec::new(),
+            names: Vec::new(),
             focus: cx.focus_handle(),
         }
     }
@@ -149,6 +202,72 @@ impl Preferences {
     /// Says whether the desktop shows tray icons.
     pub fn set_tray(&mut self, shown: bool) {
         self.tray = shown;
+    }
+
+    /// The hosts the Networking page lists.
+    pub fn set_hosts(&mut self, hosts: Vec<PrefsHost>) {
+        self.hosts = hosts;
+    }
+
+    /// Sets what new VMs on host `uri` join; `None` makes it automatic.
+    pub fn set_default_network(
+        &mut self,
+        uri: &str,
+        network: Option<Option<NetSource>>,
+        cx: &mut Context<Self>,
+    ) {
+        // A new kind of source starts its name box afresh.
+        let kind = |n: Option<&Option<NetSource>>| match n {
+            Some(Some(NetSource::Bridge(_))) => 1,
+            Some(Some(NetSource::Direct(_))) => 2,
+            _ => 0,
+        };
+        if kind(self.values.default_networks.get(uri)) != kind(network.as_ref()) {
+            self.names.retain(|f| f.uri != uri);
+        }
+        self.values.default_networks.set(uri, network);
+        cx.notify();
+    }
+
+    /// The box for host `uri`'s bridge or interface name.
+    fn name_field(
+        &mut self,
+        uri: &str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some(f) = self.names.iter().find(|f| f.uri == uri) {
+            return f.input.clone();
+        }
+        let input = cx.new(|cx| {
+            let mut i = InputState::new(window, cx);
+            i.set_value(value.to_owned(), window, cx);
+            i
+        });
+        let key = uri.to_owned();
+        let sub = cx.subscribe_in(&input, window, move |this, input, ev, _, cx| {
+            if !matches!(ev, InputEvent::Change) {
+                return;
+            }
+            let text = input.read(cx).value().trim().to_owned();
+            if text.is_empty() {
+                return;
+            }
+            let network = match this.values.default_networks.get(&key) {
+                Some(Some(NetSource::Bridge(_))) => NetSource::Bridge(text),
+                Some(Some(NetSource::Direct(_))) => NetSource::Direct(text),
+                _ => return,
+            };
+            this.values.default_networks.set(&key, Some(Some(network)));
+            cx.notify();
+        });
+        self.names.push(NameField {
+            uri: uri.to_owned(),
+            input: input.clone(),
+            _sub: sub,
+        });
+        input
     }
 
     pub fn values(&self) -> &PrefValues {
@@ -486,6 +605,196 @@ impl Preferences {
             )
     }
 
+    fn networking_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let t = self.theme;
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .child(page_title("Networking"))
+            .child(hint(
+                &t,
+                "What a new virtual machine's network adapter joins on each host, and what a network adapter added in VM Settings starts on. Automatic is libvirt's default network, else the host's first running network, else user mode.",
+            ));
+        if self.hosts.is_empty() {
+            return page.child(hint(&t, "No hosts in the library."));
+        }
+        for (j, host) in self.hosts.clone().into_iter().enumerate() {
+            page = page.child(self.host_networks(j, &host, window, cx));
+        }
+        page
+    }
+
+    /// Host `host`'s choices on the Networking page; `j` is its row.
+    fn host_networks(
+        &mut self,
+        j: usize,
+        host: &PrefsHost,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let t = self.theme;
+        let saved = self.values.default_networks.get(&host.uri).cloned();
+        let driver = host.driver.unwrap_or(Driver::Qemu);
+        let mut rows: Vec<NetRow> = vec![(
+            "auto".into(),
+            "Automatic".into(),
+            host.networks
+                .as_deref()
+                .map(|n| format!("Now {}", automatic(n))),
+            None,
+            true,
+        )];
+        let mut names: Vec<(String, bool)> = host
+            .networks
+            .iter()
+            .flatten()
+            .map(|n| (n.name.clone(), n.active))
+            .collect();
+        if let Some(Some(NetSource::Network(n))) = &saved
+            && !names.iter().any(|(m, _)| m == n)
+        {
+            // Saved, but not on the host now (or the host isn't connected).
+            names.push((n.clone(), host.networks.is_none()));
+        }
+        for (name, running) in names {
+            let source = NetSource::Network(name.clone());
+            rows.push((
+                format!("network-{name}"),
+                source.to_string(),
+                (!running).then(|| "Not running".into()),
+                Some(Some(source)),
+                running,
+            ));
+        }
+        let bridge = match &saved {
+            Some(Some(NetSource::Bridge(b))) => b.clone(),
+            _ => driver.example_bridge().into(),
+        };
+        rows.push((
+            "bridge".into(),
+            "Bridged".into(),
+            None,
+            Some(Some(NetSource::Bridge(bridge))),
+            true,
+        ));
+        if driver.has_macvtap() {
+            let nic = match &saved {
+                Some(Some(NetSource::Direct(d))) => d.clone(),
+                _ => "eth0".into(),
+            };
+            rows.push((
+                "direct".into(),
+                "macvtap".into(),
+                None,
+                Some(Some(NetSource::Direct(nic))),
+                true,
+            ));
+        }
+        rows.push((
+            "user".into(),
+            "User mode".into(),
+            None,
+            Some(Some(NetSource::User)),
+            true,
+        ));
+        rows.push((
+            "none".into(),
+            "No network adapter".into(),
+            None,
+            Some(None),
+            true,
+        ));
+        let same_kind = |a: &Option<Option<NetSource>>, b: &Option<Option<NetSource>>| match (a, b)
+        {
+            (Some(Some(NetSource::Bridge(_))), Some(Some(NetSource::Bridge(_))))
+            | (Some(Some(NetSource::Direct(_))), Some(Some(NetSource::Direct(_)))) => true,
+            _ => a == b,
+        };
+        let mut section = div().flex().flex_col().gap(px(4.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text)
+                        .child(host.label.clone()),
+                )
+                .when(!host.connected, |d| {
+                    d.child(
+                        div()
+                            .text_size(text_xs())
+                            .text_color(t.text_muted)
+                            .child("Not connected"),
+                    )
+                }),
+        );
+        let name = match &saved {
+            Some(Some(NetSource::Bridge(b))) => Some(("bridge", "Bridge", b.clone())),
+            Some(Some(NetSource::Direct(d))) => Some(("direct", "Host interface", d.clone())),
+            _ => None,
+        };
+        for (slug, label, detail, source, live) in rows {
+            let name_here = name.clone().filter(|n| n.0 == slug);
+            let id = format!("prefs-net-{j}-{slug}");
+            let on = same_kind(&saved, &source);
+            let uri = host.uri.clone();
+            let pick = source.clone();
+            section = section.child(
+                tray_row(&t, id.clone(), id, live)
+                    .child(radio(&t, on))
+                    .child(label)
+                    .children(
+                        detail
+                            .map(|d| div().text_size(text_xs()).text_color(t.text_muted).child(d)),
+                    )
+                    .when(live, |d| {
+                        d.tab_ring()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if !same_kind(
+                                    &this.values.default_networks.get(&uri).cloned(),
+                                    &pick,
+                                ) {
+                                    this.set_default_network(&uri, pick.clone(), cx)
+                                }
+                            }))
+                    }),
+            );
+            let Some((_, label, value)) = name_here else {
+                continue;
+            };
+            let input = self.name_field(&host.uri, &value, window, cx);
+            let id = format!("prefs-net-{j}-name");
+            let sel = id.clone();
+            section = section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .pl(px(26.))
+                    .child(div().w(px(110.)).flex_none().child(label))
+                    .child(
+                        div()
+                            .id(SharedString::from(id))
+                            .debug_selector(move || sel)
+                            .w(px(220.))
+                            .h(px(30.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .bg(t.bg_sunken)
+                            .border_1()
+                            .border_color(t.border_strong)
+                            .child(input),
+                    ),
+            );
+        }
+        section
+    }
+
     fn hotkey_row(&self, h: Hotkey, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let slug = h.slug();
@@ -621,13 +930,14 @@ fn tray_row(t: &Theme, id: String, selector: String, tray: bool) -> gpui::Statef
 }
 
 impl Render for Preferences {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = crate::theme::active(cx);
         let t = self.theme;
         let page = match self.page {
             PrefsPage::Workspace => self.workspace_page(cx).into_any_element(),
             PrefsPage::Input => self.input_page(cx).into_any_element(),
             PrefsPage::HotKeys => self.hot_keys_page(cx).into_any_element(),
+            PrefsPage::Networking => self.networking_page(window, cx).into_any_element(),
         };
         let nav = div()
             .w(px(190.))

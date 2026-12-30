@@ -278,6 +278,8 @@ pub struct MainWindow {
     /// Each VM's console scaling (View > Autofit Guest, Stretch Guest,
     /// Sharp Pixels).
     console_scaling: vo_core::scaling::PerVm,
+    /// What new VMs join on each host (Preferences > Networking).
+    default_networks: vo_core::default_network::PerHost,
     /// The pointer leaving a console takes the keyboard back (VMware's
     /// "Ungrab when cursor leaves window"); off unless asked for. Shared
     /// with every console.
@@ -430,6 +432,7 @@ impl MainWindow {
             settings_tints: false,
             system_keys: Rc::new(Cell::new(true)),
             console_scaling: Default::default(),
+            default_networks: Default::default(),
             release_on_leave: Rc::new(Cell::new(false)),
             covered: Rc::new(Cell::new(None)),
             hide_host_pointer: Rc::new(Cell::new(false)),
@@ -607,6 +610,9 @@ impl MainWindow {
         if let Some(text) = prefs.get(vo_core::scaling::PREF) {
             self.console_scaling = vo_core::scaling::PerVm::decode(&text);
         }
+        if let Some(text) = prefs.get(vo_core::default_network::PREF) {
+            self.default_networks = vo_core::default_network::PerHost::decode(&text);
+        }
         self.release_on_leave
             .set(prefs.get("release_on_leave").as_deref() == Some("true"));
         self.hide_host_pointer
@@ -647,6 +653,48 @@ impl MainWindow {
     /// Alt+Tab) for the guest. On unless turned off, as in VMware.
     pub fn system_keys(&self) -> bool {
         self.system_keys.get()
+    }
+
+    /// The URI host `host`'s default network is kept under: the one it
+    /// was added by, else its local driver's.
+    fn network_key(&self, host: usize) -> Option<String> {
+        if let Some(uri) = self.uris.get(host).cloned().flatten() {
+            return Some(uri);
+        }
+        Some(
+            match self.hosts.get(host)?.kind {
+                HostKind::System => "qemu:///system",
+                HostKind::Session => "qemu:///session",
+                HostKind::Bhyve => "bhyve:///system",
+                HostKind::Ssh => return None,
+            }
+            .into(),
+        )
+    }
+
+    /// What new VMs on host `host` join, when it has a default network
+    /// set (`Some(None)`: no adapter).
+    pub fn default_network(&self, host: usize) -> Option<Option<vo_model::NetSource>> {
+        let key = self.network_key(host)?;
+        self.default_networks.get(&key).cloned()
+    }
+
+    /// Sets what new VMs on host `host` join; `None` makes it automatic.
+    pub fn set_default_network(
+        &mut self,
+        host: usize,
+        network: Option<Option<vo_model::NetSource>>,
+    ) {
+        let Some(key) = self.network_key(host) else {
+            return;
+        };
+        self.default_networks.set(&key, network);
+        if let Some(p) = &self.prefs {
+            p.set(
+                vo_core::default_network::PREF,
+                &self.default_networks.encode(),
+            );
+        }
     }
 
     /// VM `key`'s console scaling.
@@ -1830,11 +1878,35 @@ impl MainWindow {
             tray_icon: self.tray_icon,
             close_action: self.close_action,
             settings_tints: self.settings_tints,
+            default_networks: self.default_networks.clone(),
         };
         let tray = self.tray;
+        let hosts: Vec<crate::preferences::PrefsHost> = self
+            .host_order
+            .iter()
+            .filter_map(|&i| {
+                let connected =
+                    self.hosts[i].status == HostStatus::Connected && self.links[i].is_some();
+                let uri = self.network_key(i)?;
+                let driver = self.caps[i]
+                    .as_ref()
+                    .map(|c| c.driver)
+                    .or_else(|| vo_core::connection::Driver::from_uri(&uri));
+                Some(crate::preferences::PrefsHost {
+                    uri,
+                    label: host_label(&self.hosts[i]),
+                    connected,
+                    networks: connected
+                        .then(|| self.resources[i].as_ref().map(|r| r.networks.clone()))
+                        .flatten(),
+                    driver,
+                })
+            })
+            .collect();
         let dialog = cx.new(|cx| {
             let mut p = Preferences::new(values, cx);
             p.set_tray(tray);
+            p.set_hosts(hosts);
             p
         });
         let focus = gpui::Focusable::focus_handle(dialog.read(cx), cx);
@@ -1861,6 +1933,15 @@ impl MainWindow {
     }
 
     fn apply_preferences(&mut self, v: crate::preferences::PrefValues, cx: &mut Context<Self>) {
+        if v.default_networks != self.default_networks {
+            self.default_networks = v.default_networks.clone();
+            if let Some(p) = &self.prefs {
+                p.set(
+                    vo_core::default_network::PREF,
+                    &self.default_networks.encode(),
+                );
+            }
+        }
         if v.theme != crate::theme::choice(cx) {
             self.set_theme(v.theme, cx);
         }
@@ -2176,9 +2257,11 @@ impl MainWindow {
             Some(PowerState::Running | PowerState::Paused)
         );
         let tints = self.settings_tints;
+        let default_network = self.default_network(host);
         let dialog = cx.new(|cx| {
             SettingsDialog::new(domain, caps, cx)
                 .with_resources(resources)
+                .with_default_network(default_network)
                 .with_rename(off, taken)
                 .running(running)
                 .tints(tints)
@@ -2600,8 +2683,15 @@ impl MainWindow {
             .map(|h| h.index)
             .filter(|&i| self.resources[i].is_none())
             .collect();
+        let defaults: Vec<(usize, Option<Option<vo_model::NetSource>>)> = hosts
+            .iter()
+            .map(|h| (h.index, self.default_network(h.index)))
+            .collect();
         let wizard = cx.new(|cx| {
             let mut w = NewVmWizard::new(db, hosts, start, cx);
+            for (i, n) in defaults {
+                w.set_default_network(i, n);
+            }
             for &i in &loading {
                 w.mark_loading(i);
             }
@@ -2613,6 +2703,10 @@ impl MainWindow {
         let sub = cx.subscribe(&wizard, |this, _, ev: &WizardEvent, cx| {
             if let WizardEvent::Browse { host, kind } = ev {
                 this.open_browser(*host, *kind, BrowseFor::Wizard, cx);
+                return;
+            }
+            if let WizardEvent::DefaultNetwork { host, network } = ev {
+                this.set_default_network(*host, network.clone());
                 return;
             }
             if let WizardEvent::Create {
