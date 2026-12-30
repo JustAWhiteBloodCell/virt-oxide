@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        28
+Version:        29
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Wed Dec 30 2026 virt-oxide contributors - 29-1
+- VM Settings color codes hotpluggable settings by default: orange for what changes a running VM at once, blue for its next power on. Anyone who turned it off in Preferences keeps it off.
+
 * Wed Dec 30 2026 virt-oxide contributors - 28-1
 - The console can be scaled from the View menu, for SPICE and VNC: Autofit Guest (VNC guests on virtio-gpu now resize too), Fit Guest Now, Stretch Guest (Off, Keep Aspect Ratio, Free Stretch) and Sharp Pixels, kept for each VM.
 

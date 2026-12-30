@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v29
+
+- VM Settings color codes hotpluggable settings by default: orange for what changes a running VM at once, blue for its next power on. Anyone who turned it off in Preferences keeps it off.
+
 ## v28
 
 - The console can be scaled from the View menu, for SPICE and VNC: Autofit Guest (VNC guests on virtio-gpu now resize too), Fit Guest Now, Stretch Guest (Off, Keep Aspect Ratio, Free Stretch) and Sharp Pixels, kept for each VM.
