@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v27
+
+- virt-oxide finds UEFI firmware on aarch64 (ARM) hosts, and New VM there makes ARM VMs that boot UEFI, with a virtio display, USB keyboard and Secure Boot where the host has it.
+
 ## v26
 
 - VM Settings color codes only while the VM is on: a powered-off VM's Network adapter page is no longer tinted, and the colors come and go as the VM starts and stops with Settings open.

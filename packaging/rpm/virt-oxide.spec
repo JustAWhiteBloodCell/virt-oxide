@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        26
+Version:        27
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Wed Dec 30 2026 virt-oxide contributors - 27-1
+- virt-oxide finds UEFI firmware on aarch64 (ARM) hosts, and New VM there makes ARM VMs that boot UEFI, with a virtio display, USB keyboard and Secure Boot where the host has it.
+
 * Mon Dec 28 2026 virt-oxide contributors - 26-1
 - VM Settings color codes only while the VM is on: a powered-off VM's Network adapter page is no longer tinted, and the colors come and go as the VM starts and stops with Settings open.
 
