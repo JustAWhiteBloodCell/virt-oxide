@@ -951,6 +951,8 @@ pub struct FakeHypervisor {
     guest_clipboard: Option<String>,
     /// SPICE displays offer only server mouse mode (no tablet, no agent).
     server_mouse_only: bool,
+    /// VNC displays take SetDesktopSize, as QEMU's do with virtio-gpu.
+    resizable_vnc: bool,
     /// SPICE guests send a cursor shape, as with virtio-gpu's hardware
     /// cursor; the senders keep their cursor channels open.
     guest_cursor: bool,
@@ -1258,6 +1260,13 @@ impl FakeHypervisor {
     /// SPICE guests run spice-vdagent and copy `text` once a console opens.
     pub fn with_guest_clipboard(mut self, text: &str) -> Self {
         self.guest_clipboard = Some(text.to_owned());
+        self
+    }
+
+    /// VNC displays change to the size the console asks for, as a guest
+    /// with virtio-gpu does under QEMU 6.0 and later.
+    pub fn with_resizable_vnc(mut self) -> Self {
+        self.resizable_vnc = true;
         self
     }
 
@@ -1920,7 +1929,10 @@ impl Hypervisor for FakeHypervisor {
         }
         let (server, client) =
             vo_vnc::socket::pair().map_err(|e| HypervisorError::Libvirt(e.to_string()))?;
-        let desktop = vo_vnc::fake::FakeDesktop::new(name, 1024, 768);
+        let mut desktop = vo_vnc::fake::FakeDesktop::new(name, 1024, 768);
+        if self.resizable_vnc {
+            desktop = desktop.resizable();
+        }
         // One log per VM, shared by every console opened on it.
         let log = desktop.input_log();
         let mut consoles = self.consoles.lock().expect("console logs");

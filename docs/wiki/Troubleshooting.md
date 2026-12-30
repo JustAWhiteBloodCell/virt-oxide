@@ -59,9 +59,14 @@ prompt.
 or OpenGL scanout (`gl enable='yes'`) yet. Turn off `gl` in the VM's
 display, or switch it to VNC.
 
-**The guest doesn't resize, or copy and paste doesn't work.** Install and run
+**The guest doesn't resize, or copy and paste doesn't work.** Check that
+**View > Autofit Guest** is ticked for the VM. On SPICE, install and run
 `spice-vdagent` in the guest (on Windows, the virtio-win guest tools), and
 make sure **VM Settings > Guest integration** has the SPICE agent channel on.
+On VNC, QEMU 6.0 and later pass the size on only to a display that can take
+it, such as Virtio (virtio-gpu), and the guest's graphics driver has to
+follow it. Otherwise, use **View > Stretch Guest** to scale the picture
+instead.
 
 **The pointer drifts or lags behind.** Turn on the USB tablet in
 **VM Settings > Guest integration**.

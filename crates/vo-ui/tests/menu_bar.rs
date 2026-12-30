@@ -176,3 +176,17 @@ fn main_window_send_key_menu() {
     });
     vo_snap::assert_snapshot!("main_window_send_key_menu", image);
 }
+
+#[test]
+fn main_window_stretch_guest_menu() {
+    let mut s = vo_snap::SnapContext::new(vo_ui::assets::fonts(), vo_ui::theme::UI_FONT);
+    let image = s.render_view(gpui::size(gpui::px(1280.), gpui::px(800.)), |_, cx| {
+        vo_ui::init_components(cx);
+        let mut w = MainWindow::new(fixtures::demo_hosts(), cx);
+        w.open_vm("win11-dev", fixtures::WIN11_XML, cx);
+        w.set_open_menu(Some("View"), cx);
+        w.set_open_submenu(Some("stretch-guest"), cx);
+        w
+    });
+    vo_snap::assert_snapshot!("main_window_stretch_guest_menu", image);
+}

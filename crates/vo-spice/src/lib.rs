@@ -343,6 +343,12 @@ impl Session {
         self.shared.agent.lock().expect("agent").want(width, height);
     }
 
+    /// Whether spice-vdagent is up in the guest, so
+    /// [`Session::request_resolution`] can resize it.
+    pub fn agent_up(&self) -> bool {
+        self.shared.agent.lock().expect("agent").is_up()
+    }
+
     /// Whether a frame is waiting for [`Session::take_frame`].
     pub fn has_frame(&self) -> bool {
         self.shared.dirty.load(Ordering::SeqCst)

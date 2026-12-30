@@ -182,10 +182,32 @@ On this computer libvirt hands over the display directly. On `qemu+ssh://`
 hosts the console runs through `ssh -W` to the VM's VNC or SPICE port, with
 the same user, port and key as the host connection.
 
-With **spice-vdagent** running in the guest, the guest resizes to fit the
-console and text on the clipboard is shared both ways (host text is offered to
-the guest when you click into the console). To keep a VM's clipboard to
-itself, untick **Share the clipboard** under Guest integration in VM Settings.
+With **spice-vdagent** running in the guest, text on the clipboard is shared
+both ways (host text is offered to the guest when you click into the
+console). To keep a VM's clipboard to itself, untick **Share the clipboard**
+under Guest integration in VM Settings.
+
+The View menu sets how the console fits the guest's screen, and each VM keeps
+its own choices:
+
+- **Autofit Guest** (on to start with) asks the guest for a screen the
+  console's size whenever the console changes size. A SPICE guest needs
+  spice-vdagent. On VNC, QEMU 6.0 and later pass the size on to a display
+  that can take it, such as Virtio (virtio-gpu), and the guest's graphics
+  driver decides whether to follow. With it off, **Fit Guest Now** asks
+  once.
+- **Stretch Guest** scales the picture without changing the guest's
+  resolution: **Keep Aspect Ratio** fills the console as far as the screen's
+  shape allows, **Free Stretch** fills all of it, and **Off** shows the
+  guest's pixels one to one, shrinking only a screen bigger than the console.
+- **Sharp Pixels** grows the picture by whole numbers only, with no
+  smoothing, so text mode, BIOS and old guests' screens stay crisp. What's
+  left of the console stays black. A screen bigger than the console still
+  shrinks smoothly.
+
+Autofit Guest and Fit Guest Now are greyed out while the guest can't be
+asked for a size. Scaling runs on the GPU. For Sharp Pixels, each guest
+pixel is copied before upload, so the GPU draws the copies one to one.
 
 Keys are sent as PC scancodes for a US layout.
 

@@ -3,8 +3,11 @@
 //!
 //! Supported: RFB 3.8, security type None, Raw and CopyRect encodings, the
 //! DesktopSize pseudo-encoding (guest resolution changes), key and pointer
-//! events, with scancodes where the server takes QEMU's extended key event. The pixel format is set to 32-bit BGRX so frames go to the GPU
-//! without conversion.
+//! events, with scancodes where the server takes QEMU's extended key event.
+//! Where the server takes ExtendedDesktopSize (QEMU 6.0 on, with a display
+//! device that can pass the size on, such as virtio-gpu) the client can ask
+//! the guest for a resolution with SetDesktopSize. The pixel format is set
+//! to 32-bit BGRX so frames go to the GPU without conversion.
 //!
 //! Reading blocks, so the console runs [`Client::read_message`] on its own
 //! thread and sends input from the UI thread through an [`InputSender`].
@@ -59,6 +62,9 @@ const ENC_COPYRECT: i32 = 1;
 const ENC_DESKTOP_SIZE: i32 = -223;
 /// QEMU's extended key event: the server takes raw scancodes too.
 const ENC_EXT_KEY: i32 = -258;
+/// ExtendedDesktopSize: the server says its screen layout, and takes
+/// SetDesktopSize from the client.
+const ENC_EXT_DESKTOP_SIZE: i32 = -308;
 
 /// Pixel data of one rectangle of an update.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +102,22 @@ pub struct InputSender {
     w: Arc<Mutex<Box<dyn Write + Send>>>,
     /// The server said it takes scancodes (QEMU, bhyve).
     ext_keys: Arc<AtomicBool>,
+    /// The screens of the server's last ExtendedDesktopSize, once it sent
+    /// one: it takes SetDesktopSize then.
+    screens: Arc<Mutex<Option<Vec<Screen>>>>,
+    /// The server refused a SetDesktopSize: it can't resize this guest.
+    refused: Arc<AtomicBool>,
+}
+
+/// One screen of an ExtendedDesktopSize layout, as RFB sends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Screen {
+    pub id: u32,
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+    pub flags: u32,
 }
 
 impl InputSender {
@@ -138,6 +160,45 @@ impl InputSender {
         m.extend(x.to_be_bytes());
         m.extend(y.to_be_bytes());
         self.send(&m)
+    }
+
+    /// Whether the server takes SetDesktopSize: it sent an
+    /// ExtendedDesktopSize layout.
+    pub fn can_set_desktop_size(&self) -> bool {
+        !self.refused.load(Ordering::SeqCst) && self.screens.lock().expect("vnc screens").is_some()
+    }
+
+    /// Asks the guest for a `w` x `h` screen (SetDesktopSize), keeping the
+    /// server's first screen's id and flags. Returns `false`, sending
+    /// nothing, where the server doesn't take it.
+    pub fn set_desktop_size(&self, w: u16, h: u16) -> Result<bool> {
+        let first = match self.screens.lock().expect("vnc screens").as_deref() {
+            Some([first, ..]) => *first,
+            Some([]) => Screen {
+                id: 0,
+                x: 0,
+                y: 0,
+                w,
+                h,
+                flags: 0,
+            },
+            None => return Ok(false),
+        };
+        if self.refused.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let mut m = vec![251, 0];
+        m.extend(w.to_be_bytes());
+        m.extend(h.to_be_bytes());
+        m.extend([1, 0]);
+        m.extend(first.id.to_be_bytes());
+        m.extend(0u16.to_be_bytes());
+        m.extend(0u16.to_be_bytes());
+        m.extend(w.to_be_bytes());
+        m.extend(h.to_be_bytes());
+        m.extend(first.flags.to_be_bytes());
+        self.send(&m)?;
+        Ok(true)
     }
 
     /// Asks for the area `w` x `h` at the origin; `incremental` means only
@@ -226,7 +287,13 @@ fn shake_hands(r: &mut impl Read, w: &mut impl Write) -> Result<Server> {
     spf.extend(255u16.to_be_bytes());
     spf.extend([16, 8, 0, 0, 0, 0]);
     w.write_all(&spf)?;
-    let encs = [ENC_COPYRECT, ENC_RAW, ENC_DESKTOP_SIZE, ENC_EXT_KEY];
+    let encs = [
+        ENC_COPYRECT,
+        ENC_RAW,
+        ENC_DESKTOP_SIZE,
+        ENC_EXT_KEY,
+        ENC_EXT_DESKTOP_SIZE,
+    ];
     let mut se = vec![2u8, 0];
     se.extend((encs.len() as u16).to_be_bytes());
     for e in encs {
@@ -284,6 +351,8 @@ impl Client {
             input: InputSender {
                 w: Arc::new(Mutex::new(w)),
                 ext_keys: Arc::new(AtomicBool::new(false)),
+                screens: Arc::new(Mutex::new(None)),
+                refused: Arc::new(AtomicBool::new(false)),
             },
             width: server.width,
             height: server.height,
@@ -351,6 +420,38 @@ impl Client {
                             // Only an acknowledgement; nothing to draw.
                             self.input.ext_keys.store(true, Ordering::SeqCst);
                             continue;
+                        }
+                        ENC_EXT_DESKTOP_SIZE => {
+                            // x is why it was sent, y whether a request of
+                            // ours worked; w x h is the screen.
+                            let n = read_u8(r)?;
+                            let mut pad = [0u8; 3];
+                            r.read_exact(&mut pad)?;
+                            let mut screens = Vec::with_capacity(n as usize);
+                            for _ in 0..n {
+                                screens.push(Screen {
+                                    id: read_u32(r)?,
+                                    x: read_u16(r)?,
+                                    y: read_u16(r)?,
+                                    w: read_u16(r)?,
+                                    h: read_u16(r)?,
+                                    flags: read_u32(r)?,
+                                });
+                            }
+                            // A request of ours refused (x 1; y 1 prohibited,
+                            // 2 out of resources, 3 invalid layout): the
+                            // server can't resize this guest, so stop asking.
+                            // QEMU answers 4, forwarded to the guest.
+                            if x == 1 && matches!(y, 1..=3) {
+                                self.input.refused.store(true, Ordering::SeqCst);
+                            }
+                            *self.input.screens.lock().expect("vnc screens") = Some(screens);
+                            if (w, h) == (self.width, self.height) {
+                                continue;
+                            }
+                            self.width = w;
+                            self.height = h;
+                            RectData::DesktopSize
                         }
                         other => {
                             return Err(VncError::Protocol(format!(

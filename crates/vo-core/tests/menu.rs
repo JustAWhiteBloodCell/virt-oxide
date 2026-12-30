@@ -3,6 +3,7 @@
 
 use vo_core::menu::{Menu, MenuContext, menus};
 use vo_core::palette::Command;
+use vo_core::scaling::{Scaling, Stretch};
 use vo_model::PowerState;
 
 fn ctx(state: Option<PowerState>) -> MenuContext {
@@ -22,6 +23,8 @@ fn ctx(state: Option<PowerState>) -> MenuContext {
         autostart: false,
         tray: false,
         system_keys: true,
+        scaling: Default::default(),
+        guest_resizes: true,
         hotkeys: Default::default(),
     }
 }
@@ -142,6 +145,9 @@ fn view_switches_console_and_summary_only_for_a_running_vm() {
             "Summary",
             "Full Screen",
             "Open in New Window",
+            "Autofit Guest",
+            "Stretch Guest",
+            "Sharp Pixels",
             "Switch Light/Dark Theme"
         ]
     );
@@ -190,6 +196,8 @@ fn tabs_lists_home_and_every_open_tab_with_the_current_one_checked() {
         autostart: false,
         tray: false,
         system_keys: true,
+        scaling: Default::default(),
+        guest_resizes: true,
         hotkeys: Default::default(),
     };
     let all = menus(&c);
@@ -404,4 +412,80 @@ fn file_exports_a_powered_off_vm_to_ovf() {
         "its disks would change"
     );
     assert!(!item(None).enabled, "no VM open");
+}
+
+#[test]
+fn view_sets_how_the_console_scales_the_guest_as_vmware_does() {
+    let item = |all: &[Menu], label: &str| {
+        menu(all, "View")
+            .items
+            .iter()
+            .find(|i| i.label == label)
+            .cloned()
+            .expect(label)
+    };
+    let all = menus(&ctx(Some(PowerState::Running)));
+    let fit = item(&all, "Autofit Guest");
+    assert!(fit.checked && fit.separator_before);
+    assert_eq!(fit.command, Command::ToggleAutofitGuest);
+    // Redundant while the guest follows the console anyway.
+    assert!(!item(&all, "Fit Guest Now").enabled);
+    let stretch = item(&all, "Stretch Guest");
+    let choices: Vec<(&str, bool)> = stretch
+        .submenu
+        .iter()
+        .map(|i| (i.label.as_str(), i.checked))
+        .collect();
+    assert_eq!(
+        choices,
+        [
+            ("Off", false),
+            ("Keep Aspect Ratio", true),
+            ("Free Stretch", false)
+        ]
+    );
+    assert_eq!(
+        stretch.submenu[2].command,
+        Command::StretchGuest(Stretch::Free)
+    );
+    assert!(!item(&all, "Sharp Pixels").checked);
+
+    let mine = Scaling {
+        autofit: false,
+        stretch: Stretch::Off,
+        sharp: true,
+    };
+    let all = menus(&MenuContext {
+        scaling: mine,
+        ..ctx(Some(PowerState::Running))
+    });
+    assert!(!item(&all, "Autofit Guest").checked);
+    let now = item(&all, "Fit Guest Now");
+    assert!(now.enabled);
+    assert_eq!(now.command, Command::FitGuestNow);
+    assert!(item(&all, "Stretch Guest").submenu[0].checked);
+    assert!(item(&all, "Sharp Pixels").checked);
+
+    // A display that can't take a size: the picture can still be
+    // stretched.
+    let fixed = menus(&MenuContext {
+        guest_resizes: false,
+        scaling: mine,
+        ..ctx(Some(PowerState::Running))
+    });
+    assert!(!item(&fixed, "Autofit Guest").enabled);
+    assert!(!item(&fixed, "Fit Guest Now").enabled);
+    assert!(item(&fixed, "Stretch Guest").enabled);
+    assert!(item(&fixed, "Sharp Pixels").enabled);
+
+    // Nothing to scale without a console.
+    let off = menus(&ctx(Some(PowerState::ShutOff)));
+    for label in [
+        "Autofit Guest",
+        "Fit Guest Now",
+        "Stretch Guest",
+        "Sharp Pixels",
+    ] {
+        assert!(!item(&off, label).enabled, "{label}");
+    }
 }

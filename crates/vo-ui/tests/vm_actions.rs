@@ -831,3 +831,26 @@ fn settings_tints_follow_the_vm_starting_and_stopping(cx: &mut TestAppContext) {
     set(&view, cx, PowerState::Running);
     assert!(cx.debug_bounds("swap-legend").is_some());
 }
+
+#[gpui::test]
+fn a_renamed_vm_keeps_its_console_scaling(cx: &mut TestAppContext) {
+    let (view, cx, sent) = window(cx);
+    open_arch(&view, cx, &sent);
+    view.update(cx, |w, cx| w.change_scaling(|s| s.sharp = true, cx));
+    open_settings_name(&view, cx);
+    type_name(cx, "arch-workstation");
+    click(cx, "settings-ok");
+    let mut vms: Vec<VmNode> = view.read_with(cx, |w, _| w.hosts()[0].vms.clone());
+    for v in &mut vms {
+        if v.name == "arch-gpu" {
+            v.name = "arch-workstation".into();
+        }
+    }
+    vms.sort_by(|a, b| a.name.cmp(&b.name));
+    view.update(cx, |w, cx| w.apply(0, HostEvent::Domains(vms), cx));
+    assert_eq!(
+        view.read_with(cx, |w, _| w.active_tab_title().to_owned()),
+        "arch-workstation"
+    );
+    assert!(view.read_with(cx, |w, _| w.active_scaling().sharp));
+}

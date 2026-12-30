@@ -275,6 +275,9 @@ pub struct MainWindow {
     /// A grabbed console takes the desktop's shortcuts for the guest;
     /// shared with every console.
     system_keys: Rc<Cell<bool>>,
+    /// Each VM's console scaling (View > Autofit Guest, Stretch Guest,
+    /// Sharp Pixels).
+    console_scaling: vo_core::scaling::PerVm,
     /// The pointer leaving a console takes the keyboard back (VMware's
     /// "Ungrab when cursor leaves window"); off unless asked for. Shared
     /// with every console.
@@ -426,6 +429,7 @@ impl MainWindow {
             toolbar_labels: false,
             settings_tints: false,
             system_keys: Rc::new(Cell::new(true)),
+            console_scaling: Default::default(),
             release_on_leave: Rc::new(Cell::new(false)),
             covered: Rc::new(Cell::new(None)),
             hide_host_pointer: Rc::new(Cell::new(false)),
@@ -600,6 +604,9 @@ impl MainWindow {
         self.settings_tints = prefs.get(SETTINGS_TINTS_PREF).as_deref() == Some("true");
         self.system_keys
             .set(prefs.get("system_keys").as_deref() != Some("false"));
+        if let Some(text) = prefs.get(vo_core::scaling::PREF) {
+            self.console_scaling = vo_core::scaling::PerVm::decode(&text);
+        }
         self.release_on_leave
             .set(prefs.get("release_on_leave").as_deref() == Some("true"));
         self.hide_host_pointer
@@ -640,6 +647,50 @@ impl MainWindow {
     /// Alt+Tab) for the guest. On unless turned off, as in VMware.
     pub fn system_keys(&self) -> bool {
         self.system_keys.get()
+    }
+
+    /// VM `key`'s console scaling.
+    fn vm_scaling(&self, key: &VmKey) -> vo_core::scaling::Scaling {
+        let uri = self.uris.get(key.0).cloned().flatten().unwrap_or_default();
+        self.console_scaling.get(&uri, &key.1)
+    }
+
+    /// The open VM's console scaling.
+    pub fn active_scaling(&self) -> vo_core::scaling::Scaling {
+        self.active
+            .map(|i| self.vm_scaling(&(self.tabs[i].host, self.tabs[i].name.clone())))
+            .unwrap_or_default()
+    }
+
+    /// Changes the open VM's console scaling, remembers it, and has its
+    /// console (in a window of its own too) draw that way.
+    pub fn change_scaling(
+        &mut self,
+        f: impl FnOnce(&mut vo_core::scaling::Scaling),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(i) = self.active else { return };
+        let key = (self.tabs[i].host, self.tabs[i].name.clone());
+        let mut s = self.vm_scaling(&key);
+        f(&mut s);
+        let uri = self.uris.get(key.0).cloned().flatten().unwrap_or_default();
+        self.console_scaling.set(&uri, &key.1, s);
+        if let Some(p) = &self.prefs {
+            p.set(vo_core::scaling::PREF, &self.console_scaling.encode());
+        }
+        if let Some((c, _)) = self.consoles.get(&key) {
+            c.update(cx, |c, cx| c.set_scaling(s, cx));
+        }
+        cx.notify();
+    }
+
+    /// Asks the open VM's guest once for its console's size.
+    pub fn fit_guest_now(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        let key = (self.tabs[i].host, self.tabs[i].name.clone());
+        if let Some((c, _)) = self.consoles.get(&key) {
+            c.update(cx, |c, _| c.fit_guest_now());
+        }
     }
 
     pub fn toggle_system_keys(&mut self, cx: &mut Context<Self>) {
@@ -1236,6 +1287,14 @@ impl MainWindow {
             library_open: self.library_open,
             toolbar_labels: self.toolbar_labels,
             system_keys: self.system_keys(),
+            scaling: self.active_scaling(),
+            guest_resizes: self
+                .active
+                .and_then(|i| {
+                    let key = (self.tabs[i].host, self.tabs[i].name.clone());
+                    self.consoles.get(&key).map(|(c, _)| c.clone())
+                })
+                .is_some_and(|c| c.read(cx).can_resize_guest()),
             hotkeys: crate::hotkeys::current(cx),
             autostart: self.active_autostart(),
             tray: self.tray,
@@ -1295,6 +1354,10 @@ impl MainWindow {
                 Command::ToggleLibrary => self.toggle_library(cx),
                 Command::ToggleToolbarLabels => self.toggle_toolbar_labels(cx),
                 Command::ToggleSystemKeys => self.toggle_system_keys(cx),
+                Command::ToggleAutofitGuest => self.change_scaling(|s| s.autofit = !s.autofit, cx),
+                Command::FitGuestNow => self.fit_guest_now(cx),
+                Command::StretchGuest(v) => self.change_scaling(|s| s.stretch = v, cx),
+                Command::ToggleSharpPixels => self.change_scaling(|s| s.sharp = !s.sharp, cx),
                 Command::Preferences => self.open_preferences(window, cx),
                 Command::Restart => self.send_to_active(HostCommand::Reboot),
                 Command::Reset => self.send_to_active(HostCommand::Reset),
@@ -1570,6 +1633,14 @@ impl MainWindow {
             }
             if let Some(h) = self.popped.remove(&(host, old.clone())) {
                 self.popped.insert((host, new.clone()), h);
+            }
+            // The console scaling follows the VM to its new name.
+            let uri = self.uris.get(host).cloned().flatten().unwrap_or_default();
+            let scaling = self.console_scaling.get(&uri, old);
+            self.console_scaling.set(&uri, old, Default::default());
+            self.console_scaling.set(&uri, new, scaling);
+            if let Some(p) = &self.prefs {
+                p.set(vo_core::scaling::PREF, &self.console_scaling.encode());
             }
             done.push(i);
         }
@@ -3380,7 +3451,11 @@ impl MainWindow {
                 .with_hide_pointer(hide)
         });
         let shared = self.clipboard_shared(&key);
-        view.update(cx, |v, _| v.set_clipboard_shared(shared));
+        let scaling = self.vm_scaling(&key);
+        view.update(cx, |v, cx| {
+            v.set_clipboard_shared(shared);
+            v.set_scaling(scaling, cx);
+        });
         let k = key.clone();
         let sub = cx.subscribe(&view, move |this, _, ev: &ConsoleViewEvent, cx| {
             match ev {

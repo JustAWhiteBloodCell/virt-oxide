@@ -1,5 +1,10 @@
-//! A VM's live console inside its tab: the guest's screen, scaled to fit,
-//! with keyboard and mouse going to the guest while it has the grab.
+//! A VM's live console inside its tab: the guest's screen, scaled as its
+//! View menu choices say (`vo_core::scaling`), with keyboard and mouse
+//! going to the guest while it has the grab. The scaling is the GPU's:
+//! tiles of the guest's screen are uploaded as textures and GPUI's renderer
+//! draws them at the console's size. Sharp Pixels uploads each tile with
+//! its pixels repeated a whole number of times, since GPUI's renderer only
+//! samples smoothly; drawn one to one, the copies never blend.
 //!
 //! Grabbing works like VMware Workstation: click in the console or press
 //! Ctrl+G to send input to the VM, hold Ctrl+Alt to get it back (both can be
@@ -29,6 +34,7 @@ use gpui::{
     Point, RenderImage, ScrollEvent, Window, canvas, div, point, prelude::*, px, size,
 };
 use vo_core::console::{Console, ConsoleEvent, Graphics};
+use vo_core::scaling::Scaling;
 use vo_vnc::damage::Tile;
 use vo_vnc::keysym;
 
@@ -83,6 +89,8 @@ pub struct ConsoleView {
     focus: FocusHandle,
     /// The console's size in device pixels, as last laid out.
     area: Rc<Cell<(u32, u32)>>,
+    /// How the picture fits the console (the VM's View menu choices).
+    scaling: Scaling,
     /// The guest size last asked for, and the wait before asking again.
     asked: Option<(u32, u32)>,
     resize: Option<gpui::Task<()>>,
@@ -158,6 +166,7 @@ impl ConsoleView {
             mods: Modifiers::default(),
             focus: cx.focus_handle(),
             area: Rc::new(Cell::new((0, 0))),
+            scaling: Scaling::default(),
             asked: None,
             resize: None,
             typing: None,
@@ -333,14 +342,15 @@ impl ConsoleView {
     /// Moves a relative guest pointer by host logical pixels, scaled to
     /// the guest's pixels as the console shows them.
     fn send_motion(&mut self, dx: f32, dy: f32) {
-        let (Some((gw, _)), b) = (self.guest, self.painted.get()) else {
+        let (Some((gw, gh)), b) = (self.guest, self.painted.get()) else {
             return;
         };
-        if b.size.width <= px(0.) {
+        if b.size.width <= px(0.) || b.size.height <= px(0.) {
             return;
         }
-        let scale = gw as f32 / f32::from(b.size.width);
-        let (x, y) = (dx * scale + self.rest.0, dy * scale + self.rest.1);
+        let sx = gw as f32 / f32::from(b.size.width);
+        let sy = gh as f32 / f32::from(b.size.height);
+        let (x, y) = (dx * sx + self.rest.0, dy * sy + self.rest.1);
         let (ix, iy) = (x.round(), y.round());
         self.rest = (x - ix, y - iy);
         if ix != 0. || iy != 0. {
@@ -353,7 +363,12 @@ impl ConsoleView {
     /// shouldn't send a resize per frame).
     fn fit_guest(&mut self, cx: &mut Context<Self>) {
         let area = self.area.get();
-        if area.0 == 0 || area.1 == 0 || self.asked == Some(area) || self.resize.is_some() {
+        if !self.scaling.autofit
+            || area.0 == 0
+            || area.1 == 0
+            || self.asked == Some(area)
+            || self.resize.is_some()
+        {
             return;
         }
         self.resize = Some(cx.spawn(async move |this, cx| {
@@ -363,7 +378,7 @@ impl ConsoleView {
             let _ = this.update(cx, |v, cx| {
                 v.resize = None;
                 let area = v.area.get();
-                if v.asked != Some(area) {
+                if v.scaling.autofit && v.asked != Some(area) {
                     v.asked = Some(area);
                     v.console.request_resolution(area.0, area.1);
                 }
@@ -375,6 +390,48 @@ impl ConsoleView {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn scaling(&self) -> Scaling {
+        self.scaling
+    }
+
+    /// Fits the picture as `s` says from the next frame. Turning Autofit
+    /// Guest on asks the guest for the console's size again.
+    pub fn set_scaling(&mut self, s: Scaling, cx: &mut Context<Self>) {
+        if s.autofit && !self.scaling.autofit {
+            self.asked = None;
+        }
+        self.scaling = s;
+        self.fit_guest(cx);
+        cx.notify();
+    }
+
+    /// Asks the guest once for a screen the console's size (View > Fit
+    /// Guest Now).
+    pub fn fit_guest_now(&mut self) {
+        let area = self.area.get();
+        if area.0 > 0 && area.1 > 0 {
+            self.asked = Some(area);
+            self.console.request_resolution(area.0, area.1);
+        }
+    }
+
+    /// Whether the guest can be asked for a size now (Autofit Guest, Fit
+    /// Guest Now).
+    pub fn can_resize_guest(&self) -> bool {
+        self.console.can_resize_guest()
+    }
+
+    /// Where the guest's picture was last drawn.
+    pub fn picture_bounds(&self) -> Bounds<Pixels> {
+        self.painted.get()
+    }
+
+    /// How many times over each guest pixel is uploaded across and down:
+    /// more than once only with Sharp Pixels.
+    pub fn pixel_repeat(&self) -> Option<(u32, u32)> {
+        self.picture.as_ref().map(|p| p.repeat)
     }
 
     pub fn grabbed(&self) -> bool {
@@ -786,6 +843,44 @@ impl ConsoleView {
         Some((x, y))
     }
 
+    /// Uploads every tile again with its pixels repeated as the console's
+    /// size now asks for Sharp Pixels, if that changed.
+    fn repeat_tiles(&mut self) {
+        let Some(picture) = self.picture.as_mut() else {
+            return;
+        };
+        let (aw, ah) = self.area.get();
+        let want = vo_core::scaling::place(
+            aw as f32,
+            ah as f32,
+            picture.size.0,
+            picture.size.1,
+            self.scaling,
+        )
+        .repeat;
+        if want == picture.repeat {
+            return;
+        }
+        let old = std::mem::replace(&mut picture.repeat, want);
+        for (place, image) in picture.tiles.values_mut() {
+            let (w, h) = (place.image.2 as u32, place.image.3 as u32);
+            let Some(bytes) = image.as_bytes(0) else {
+                continue;
+            };
+            let raw = vo_core::scaling::unrepeat_pixels(bytes, w, h, old);
+            let tile = Tile {
+                x: 0,
+                y: 0,
+                w: w - 2,
+                h: h - 2,
+                bgra: raw,
+            };
+            let new = Arc::new(tile_image(tile, want));
+            self.uploaded += 1;
+            self.stale.push(std::mem::replace(image, new));
+        }
+    }
+
     /// Takes in what changed on the guest's screen, if anything.
     fn take_update(&mut self) {
         let Some(update) = self.console.take_update() else {
@@ -799,6 +894,7 @@ impl ConsoleView {
         }
         let picture = self.picture.get_or_insert_with(|| Picture {
             size,
+            repeat: (1, 1),
             tiles: HashMap::new(),
         });
         if picture.size != size {
@@ -814,7 +910,7 @@ impl ConsoleView {
                 area: (x, y, w, h),
                 image: (x - 1, y - 1, w + 2, h + 2),
             };
-            let image = Arc::new(tile_image(tile));
+            let image = Arc::new(tile_image(tile, picture.repeat));
             self.uploaded += 1;
             if let Some((_, old)) = picture.tiles.insert(at, (place, image)) {
                 self.stale.push(old);
@@ -915,6 +1011,9 @@ fn button_bit(b: MouseButton) -> u8 {
 /// place on the screen.
 struct Picture {
     size: (u32, u32),
+    /// How many times over each pixel is repeated in the tiles' images
+    /// (Sharp Pixels).
+    repeat: (u32, u32),
     tiles: HashMap<(u32, u32), (Place, Arc<RenderImage>)>,
 }
 
@@ -926,24 +1025,36 @@ struct Place {
     image: (i64, i64, i64, i64),
 }
 
-fn tile_image(t: Tile) -> RenderImage {
+/// A tile's image, its pixels repeated `repeat` times across and down.
+fn tile_image(t: Tile, repeat: (u32, u32)) -> RenderImage {
+    let (w, h) = (t.w + 2, t.h + 2);
+    let bgra = vo_core::scaling::repeat_pixels(&t.bgra, w, h, repeat);
     // The session keeps BGRA, which is what GPUI uploads as-is.
-    let buf =
-        image::RgbaImage::from_raw(t.w + 2, t.h + 2, t.bgra).expect("tile size matches its pixels");
+    let buf = image::RgbaImage::from_raw(w * repeat.0, h * repeat.1, bgra)
+        .expect("tile size matches its pixels");
     RenderImage::new(vec![image::Frame::new(buf)])
 }
 
-/// `inner` scaled to fit inside `outer`, centred, keeping its aspect ratio.
-fn fit(outer: Bounds<Pixels>, w: u16, h: u16) -> Bounds<Pixels> {
-    let (ow, oh) = (f32::from(outer.size.width), f32::from(outer.size.height));
-    let scale = (ow / w as f32).min(oh / h as f32);
-    let (fw, fh) = (w as f32 * scale, h as f32 * scale);
+/// Where a `w`x`h` guest screen goes in `outer`, as `scaling` says, with
+/// its corner on a whole device pixel.
+fn fit(outer: Bounds<Pixels>, w: u32, h: u32, scaling: Scaling, scale: f32) -> Bounds<Pixels> {
+    let (ox, oy) = (
+        f32::from(outer.origin.x) * scale,
+        f32::from(outer.origin.y) * scale,
+    );
+    let p = vo_core::scaling::place(
+        f32::from(outer.size.width) * scale,
+        f32::from(outer.size.height) * scale,
+        w,
+        h,
+        scaling,
+    );
     Bounds {
         origin: point(
-            outer.origin.x + px((ow - fw) / 2.),
-            outer.origin.y + px((oh - fh) / 2.),
+            px((ox + p.x).round() / scale),
+            px((oy + p.y).round() / scale),
         ),
-        size: size(px(fw), px(fh)),
+        size: size(px(p.w / scale), px(p.h / scale)),
     }
 }
 
@@ -962,6 +1073,7 @@ impl Render for ConsoleView {
         self.was_active = active;
         self.sync_host_keys(window, cx);
         self.take_update();
+        self.repeat_tiles();
         self.fit_guest(cx);
         for old in self.stale.drain(..) {
             let _ = window.drop_image(old);
@@ -969,11 +1081,12 @@ impl Render for ConsoleView {
         let t = &self.theme;
         let picture = self.picture.as_ref().map(|p| {
             let tiles: Vec<_> = p.tiles.values().cloned().collect();
-            (p.size, tiles)
+            (p.size, p.repeat, tiles)
         });
         let painted = self.painted.clone();
         let hitbox = self.hitbox.clone();
         let area = self.area.clone();
+        let scaling = self.scaling;
         let me = cx.entity().downgrade();
         div()
             .id("console")
@@ -1029,7 +1142,7 @@ impl Render for ConsoleView {
             })
             .on_scroll(cx.listener(Self::scroll))
             .map(|d| match picture {
-                Some((size, tiles)) => d.child(
+                Some((size, repeat, tiles)) => d.child(
                     canvas(
                         move |bounds, window, app| {
                             let scale = window.scale_factor();
@@ -1038,30 +1151,45 @@ impl Render for ConsoleView {
                                 (f32::from(bounds.size.height) * scale) as u32,
                             );
                             if area.replace(now) != now {
-                                // Ask the guest to fit, once it holds still.
+                                // Ask the guest to fit, once it holds still,
+                                // and upload sharp pixels again if the new
+                                // size repeats them differently.
+                                let again = vo_core::scaling::place(
+                                    now.0 as f32,
+                                    now.1 as f32,
+                                    size.0,
+                                    size.1,
+                                    scaling,
+                                )
+                                .repeat
+                                    != repeat;
                                 let me = me.clone();
                                 app.defer(move |cx| {
-                                    let _ = me.update(cx, |v, cx| v.fit_guest(cx));
+                                    let _ = me.update(cx, |v, cx| {
+                                        v.fit_guest(cx);
+                                        if again {
+                                            cx.notify();
+                                        }
+                                    });
                                 });
                             }
-                            let fitted = fit(bounds, size.0 as u16, size.1 as u16);
+                            let fitted = fit(bounds, size.0, size.1, scaling, scale);
                             painted.set(fitted);
                             let hit = window.insert_hitbox(fitted, HitboxBehavior::Normal);
                             hitbox.replace(Some((window.window_handle().window_id(), hit)));
                             (tiles, fitted)
                         },
                         move |_, (tiles, fitted), window, _| {
-                            let s = f32::from(fitted.size.width) / size.0 as f32;
+                            let sx = f32::from(fitted.size.width) / size.0 as f32;
+                            let sy = f32::from(fitted.size.height) / size.1 as f32;
                             // Edges are worked out from the screen's origin so
                             // neighbouring tiles meet without a seam.
-                            let edge = |o: Pixels, v: i64| o + px(v as f32 * s);
+                            let ex = |v: i64| fitted.origin.x + px(v as f32 * sx);
+                            let ey = |v: i64| fitted.origin.y + px(v as f32 * sy);
                             let rect = |(x, y, w, h): (i64, i64, i64, i64)| {
                                 Bounds::from_corners(
-                                    point(edge(fitted.origin.x, x), edge(fitted.origin.y, y)),
-                                    point(
-                                        edge(fitted.origin.x, x + w),
-                                        edge(fitted.origin.y, y + h),
-                                    ),
+                                    point(ex(x), ey(y)),
+                                    point(ex(x + w), ey(y + h)),
                                 )
                             };
                             for (place, image) in tiles {

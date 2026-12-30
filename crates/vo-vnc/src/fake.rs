@@ -2,8 +2,10 @@
 //! mode and tests get a working console without a VM.
 //!
 //! It speaks just what [`crate::Client`] asks for: security None, a BGRX
-//! pixel format and Raw updates. Each key press draws a block on the
-//! "screen", so input visibly round-trips.
+//! pixel format and Raw updates, and, if [`FakeDesktop::resizable`],
+//! ExtendedDesktopSize with SetDesktopSize as QEMU does with virtio-gpu.
+//! Each key press draws a block on the "screen", so input visibly
+//! round-trips.
 
 use crate::socket::Socket;
 use std::io::{self, Read, Write};
@@ -15,8 +17,20 @@ use crate::{Framebuffer, Rect, RectData};
 /// Input the server received, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
-    Key { down: bool, keysym: u32 },
-    Pointer { buttons: u8, x: u16, y: u16 },
+    Key {
+        down: bool,
+        keysym: u32,
+    },
+    Pointer {
+        buttons: u8,
+        x: u16,
+        y: u16,
+    },
+    /// SetDesktopSize: the client asked for a `w` x `h` screen.
+    DesktopSize {
+        w: u16,
+        h: u16,
+    },
 }
 
 pub type InputLog = Arc<Mutex<Vec<Input>>>;
@@ -30,21 +44,25 @@ pub struct FakeDesktop {
     fb: Framebuffer,
     input: InputLog,
     typed: u32,
+    resizable: bool,
 }
 
 impl FakeDesktop {
     pub fn new(name: &str, width: u16, height: u16) -> Self {
-        let mut fb = Framebuffer::new(width, height);
-        fill(&mut fb, 0, 0, width, height, BACKGROUND);
-        // A "terminal window" in the middle.
-        let (pw, ph) = (width / 2, height / 2);
-        fill(&mut fb, width / 4, height / 4, pw, ph, PANEL);
         Self {
             name: name.to_owned(),
-            fb,
+            fb: desktop(width, height),
             input: Arc::default(),
             typed: 0,
+            resizable: false,
         }
+    }
+
+    /// Takes SetDesktopSize and changes to the size asked for, as a guest
+    /// with a virtio-gpu display does under QEMU.
+    pub fn resizable(mut self) -> Self {
+        self.resizable = true;
+        self
     }
 
     /// The desktop as it looks before any input.
@@ -90,6 +108,9 @@ impl FakeDesktop {
         // An incremental request that is waiting for something to change.
         let mut waiting = false;
         let mut dirty: Option<(u16, u16, u16, u16)> = None;
+        // The screen layout to tell the client before its next update:
+        // why (0 the server, 1 this client asked) and whether it worked.
+        let mut layout: Option<(u16, u16)> = None;
         loop {
             match read_n(&mut s, 1)?[0] {
                 0 => {
@@ -98,11 +119,43 @@ impl FakeDesktop {
                 2 => {
                     let head = read_n(&mut s, 3)?;
                     let n = u16::from_be_bytes([head[1], head[2]]) as usize;
-                    read_n(&mut s, 4 * n)?;
+                    let encs = read_n(&mut s, 4 * n)?;
+                    let ext = encs
+                        .chunks(4)
+                        .any(|c| i32::from_be_bytes([c[0], c[1], c[2], c[3]]) == -308);
+                    if self.resizable && ext {
+                        layout = Some((0, 0));
+                    }
+                }
+                251 => {
+                    let m = read_n(&mut s, 7)?;
+                    let (w, h) = (
+                        u16::from_be_bytes([m[1], m[2]]),
+                        u16::from_be_bytes([m[3], m[4]]),
+                    );
+                    read_n(&mut s, 16 * m[5] as usize)?;
+                    self.log(Input::DesktopSize { w, h });
+                    if w > 0 && h > 0 {
+                        self.fb = desktop(w, h);
+                        self.typed = 0;
+                        dirty = None;
+                    }
+                    if waiting {
+                        waiting = false;
+                        self.send_layout(&mut s, (1, 0))?;
+                    } else {
+                        layout = Some((1, 0));
+                    }
                 }
                 3 => {
                     let req = read_n(&mut s, 9)?;
-                    if req[0] == 0 {
+                    // A new layout comes first, then the whole picture.
+                    let mut full = req[0] == 0;
+                    if let Some(why) = layout.take() {
+                        self.send_layout(&mut s, why)?;
+                        full = true;
+                    }
+                    if full {
                         let (w, h) = (self.fb.width(), self.fb.height());
                         self.send(&mut s, (0, 0, w, h))?;
                     } else if let Some(area) = dirty.take() {
@@ -167,6 +220,25 @@ impl FakeDesktop {
         (x, y, bw, bh)
     }
 
+    /// An update holding only the ExtendedDesktopSize layout: one screen
+    /// covering the desktop.
+    fn send_layout(&self, s: &mut Socket, (why, status): (u16, u16)) -> io::Result<()> {
+        let (w, h) = (self.fb.width(), self.fb.height());
+        let mut m = vec![0u8, 0];
+        m.extend(1u16.to_be_bytes());
+        for v in [why, status, w, h] {
+            m.extend(v.to_be_bytes());
+        }
+        m.extend((-308i32).to_be_bytes());
+        m.extend([1, 0, 0, 0]);
+        m.extend(0u32.to_be_bytes());
+        for v in [0, 0, w, h] {
+            m.extend(v.to_be_bytes());
+        }
+        m.extend(0u32.to_be_bytes());
+        s.write_all(&m)
+    }
+
     fn send(&self, s: &mut Socket, (x, y, w, h): (u16, u16, u16, u16)) -> io::Result<()> {
         let mut m = vec![0u8, 0];
         m.extend(1u16.to_be_bytes());
@@ -181,6 +253,16 @@ impl FakeDesktop {
         }
         s.write_all(&m)
     }
+}
+
+/// The made-up desktop at `width` x `height`.
+fn desktop(width: u16, height: u16) -> Framebuffer {
+    let mut fb = Framebuffer::new(width, height);
+    fill(&mut fb, 0, 0, width, height, BACKGROUND);
+    // A "terminal window" in the middle.
+    let (pw, ph) = (width / 2, height / 2);
+    fill(&mut fb, width / 4, height / 4, pw, ph, PANEL);
+    fb
 }
 
 fn fill(fb: &mut Framebuffer, x: u16, y: u16, w: u16, h: u16, bgr: [u8; 3]) {

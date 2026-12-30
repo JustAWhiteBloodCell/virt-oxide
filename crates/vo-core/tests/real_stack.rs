@@ -471,6 +471,59 @@ fn a_vnc_console_shows_the_guest_and_sends_scancodes() {
     assert_eq!(c.0.state("vo-real-vnc").unwrap(), PowerState::Running);
 }
 
+/// QEMU takes SetDesktopSize on a VNC display with a virtio-gpu card: it
+/// sends its screen layout, and forwards a size the console asks for to
+/// the guest instead of refusing it (View > Autofit Guest on VNC).
+#[test]
+fn a_vnc_console_on_virtio_gpu_can_ask_the_guest_for_a_size() {
+    let mut hv = real_or_skip!();
+    let ty = domain_type(&hv);
+    let xml = format!(
+        "<domain type='{ty}'><name>vo-real-vnc-size</name><memory unit='MiB'>128</memory>\
+         <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+         <graphics type='vnc' autoport='yes'><listen type='address' address='127.0.0.1'/></graphics>\
+         <video><model type='virtio'/></video></devices></domain>"
+    );
+    let mut c = Cleanup(&mut hv, Vec::new());
+    let (console, _rx) = first_frame(&mut c, &xml);
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while !console.can_resize_guest() {
+        assert!(
+            std::time::Instant::now() < end,
+            "QEMU never sent an ExtendedDesktopSize layout"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    console.request_resolution(1280, 800);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(console.can_resize_guest(), "QEMU didn't refuse the size");
+    assert_eq!(c.0.state("vo-real-vnc-size").unwrap(), PowerState::Running);
+}
+
+/// On a plain VGA card QEMU sends its layout but refuses a size, so the
+/// console stops asking (Autofit Guest greys out).
+#[test]
+fn a_vnc_console_on_vga_stops_asking_once_qemu_refuses_a_size() {
+    let mut hv = real_or_skip!();
+    let ty = domain_type(&hv);
+    let xml = format!(
+        "<domain type='{ty}'><name>vo-real-vnc-vga</name><memory unit='MiB'>128</memory>\
+         <os><type arch='x86_64' machine='q35'>hvm</type></os><devices>\
+         <graphics type='vnc' autoport='yes'><listen type='address' address='127.0.0.1'/></graphics>\
+         <video><model type='vga'/></video></devices></domain>"
+    );
+    let mut c = Cleanup(&mut hv, Vec::new());
+    let (console, _rx) = first_frame(&mut c, &xml);
+    console.request_resolution(1280, 800);
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while console.can_resize_guest() {
+        assert!(std::time::Instant::now() < end, "QEMU took the size");
+        console.request_resolution(1280, 800);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(c.0.state("vo-real-vnc-vga").unwrap(), PowerState::Running);
+}
+
 /// The New VM wizard's own definition (SPICE, as virt-manager makes it)
 /// boots and its console shows the firmware.
 #[test]

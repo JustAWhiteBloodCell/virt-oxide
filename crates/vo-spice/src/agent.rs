@@ -82,6 +82,11 @@ impl Agent {
         self.flush();
     }
 
+    /// Whether the agent is up, so it can resize the guest.
+    pub(crate) fn is_up(&self) -> bool {
+        self.sender.is_some()
+    }
+
     pub(crate) fn stop(&mut self) {
         self.sender = None;
         self.queue.clear();

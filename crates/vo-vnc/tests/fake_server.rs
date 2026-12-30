@@ -73,3 +73,42 @@ fn the_server_thread_ends_when_the_client_hangs_up() {
     drop(Client::connect(client).unwrap());
     handle.join().unwrap();
 }
+
+#[test]
+fn a_resizable_desktop_changes_to_the_size_asked_for() {
+    let (server, client) = vo_vnc::socket::pair().unwrap();
+    let desktop = FakeDesktop::new("arch", 64, 48).resizable();
+    let input = desktop.input_log();
+    desktop.serve(server);
+
+    let mut c = Client::connect(client).unwrap();
+    let mut fb = Framebuffer::new(64, 48);
+    c.request_update(false).unwrap();
+    next_update(&mut c, &mut fb); // the layout
+    next_update(&mut c, &mut fb); // the picture
+    assert!(c.input().can_set_desktop_size());
+
+    assert!(c.input().set_desktop_size(100, 60).unwrap());
+    c.request_update(true).unwrap();
+    next_update(&mut c, &mut fb);
+    assert_eq!((c.width(), c.height()), (100, 60));
+    assert_eq!((fb.width(), fb.height()), (100, 60));
+    c.request_update(false).unwrap();
+    next_update(&mut c, &mut fb);
+    assert_eq!(fb, FakeDesktop::new("arch", 100, 60).framebuffer());
+    assert_eq!(
+        *input.lock().unwrap(),
+        vec![Input::DesktopSize { w: 100, h: 60 }]
+    );
+}
+
+#[test]
+fn a_fixed_desktop_never_offers_a_size() {
+    let (server, client) = vo_vnc::socket::pair().unwrap();
+    FakeDesktop::new("win", 64, 48).serve(server);
+    let mut c = Client::connect(client).unwrap();
+    let mut fb = Framebuffer::new(64, 48);
+    c.request_update(false).unwrap();
+    next_update(&mut c, &mut fb);
+    assert!(!c.input().can_set_desktop_size());
+}

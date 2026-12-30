@@ -41,6 +41,15 @@ pub enum Command {
     /// Sends the desktop's shortcuts (Super, Alt+Tab) to a grabbed console's
     /// guest, or leaves them with the host.
     ToggleSystemKeys,
+    /// The open VM's guest takes the console's size whenever it changes,
+    /// or keeps its own (View > Autofit Guest).
+    ToggleAutofitGuest,
+    /// Asks the open VM's guest once for the console's size.
+    FitGuestNow,
+    /// How the open VM's picture is scaled to its console.
+    StretchGuest(crate::scaling::Stretch),
+    /// Whole-number scaling with no smoothing for the open VM's console.
+    ToggleSharpPixels,
     /// Edit > Preferences: appearance, input and hot keys.
     Preferences,
     Restart,

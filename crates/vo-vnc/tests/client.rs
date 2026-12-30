@@ -46,7 +46,7 @@ fn handshake_then_negotiates_bgrx_and_encodings() {
             &spf[4..],
             &[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]
         );
-        // SetEncodings: Raw, CopyRect, DesktopSize.
+        // SetEncodings: CopyRect, Raw, DesktopSize, then the extensions.
         let head = read_n(&mut server, 4);
         assert_eq!(head[0], 2);
         let n = u16::from_be_bytes([head[2], head[3]]) as usize;
@@ -54,7 +54,11 @@ fn handshake_then_negotiates_bgrx_and_encodings() {
             .chunks(4)
             .map(|c| i32::from_be_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
-        assert_eq!(encs, [1, 0, -223, -258], "and QEMU's extended key event");
+        assert_eq!(
+            encs,
+            [1, 0, -223, -258, -308],
+            "and QEMU's extended key event and ExtendedDesktopSize"
+        );
     });
     let c = Client::connect(client).unwrap();
     assert_eq!((c.width(), c.height()), (4, 2));
@@ -280,4 +284,124 @@ fn a_display_that_never_answers_times_out() {
     let (_server, client) = vo_vnc::socket::pair().unwrap();
     let end = Client::connect_within(client, Duration::from_millis(100));
     assert!(matches!(end, Err(VncError::TimedOut)));
+}
+
+#[test]
+fn asks_for_a_desktop_size_only_once_the_server_takes_it() {
+    let (mut server, client) = vo_vnc::socket::pair().unwrap();
+    let t = thread::spawn(move || {
+        serve_handshake(&mut server);
+        read_n(&mut server, 20);
+        let head = read_n(&mut server, 4);
+        read_n(
+            &mut server,
+            4 * u16::from_be_bytes([head[2], head[3]]) as usize,
+        );
+        // ExtendedDesktopSize, sent by the server for itself: the same
+        // 4x2 screen, one screen with id 7 and flags 3.
+        let mut m = vec![0u8, 0];
+        m.extend(1u16.to_be_bytes());
+        m.extend([0, 0, 0, 0, 0, 4, 0, 2]);
+        m.extend((-308i32).to_be_bytes());
+        m.extend([1, 0, 0, 0]);
+        m.extend(7u32.to_be_bytes());
+        m.extend([0, 0, 0, 0, 0, 4, 0, 2]);
+        m.extend(3u32.to_be_bytes());
+        server.write_all(&m).unwrap();
+        // SetDesktopSize 1280x800, keeping the screen's id and flags.
+        let mut want = vec![251, 0];
+        want.extend(1280u16.to_be_bytes());
+        want.extend(800u16.to_be_bytes());
+        want.extend([1, 0]);
+        want.extend(7u32.to_be_bytes());
+        want.extend([0, 0, 0, 0]);
+        want.extend(1280u16.to_be_bytes());
+        want.extend(800u16.to_be_bytes());
+        want.extend(3u32.to_be_bytes());
+        assert_eq!(read_n(&mut server, want.len()), want);
+        // The guest took it: a layout at the new size.
+        let mut m = vec![0u8, 0];
+        m.extend(1u16.to_be_bytes());
+        m.extend([0, 1, 0, 0]);
+        m.extend(1280u16.to_be_bytes());
+        m.extend(800u16.to_be_bytes());
+        m.extend((-308i32).to_be_bytes());
+        m.extend([1, 0, 0, 0]);
+        m.extend(7u32.to_be_bytes());
+        m.extend([0, 0, 0, 0]);
+        m.extend(1280u16.to_be_bytes());
+        m.extend(800u16.to_be_bytes());
+        m.extend(3u32.to_be_bytes());
+        server.write_all(&m).unwrap();
+    });
+    let mut c = Client::connect(client).unwrap();
+    let input = c.input();
+    assert!(!input.can_set_desktop_size());
+    assert!(
+        !input.set_desktop_size(1280, 800).unwrap(),
+        "nothing is sent before the server says it takes it"
+    );
+    // The same size: nothing to redraw.
+    assert_eq!(c.read_message().unwrap(), ServerMessage::Update(vec![]));
+    assert!(input.can_set_desktop_size());
+    assert!(input.set_desktop_size(1280, 800).unwrap());
+    let ServerMessage::Update(rects) = c.read_message().unwrap() else {
+        panic!("expected the new layout")
+    };
+    assert_eq!(rects.len(), 1);
+    assert_eq!(rects[0].data, RectData::DesktopSize);
+    assert_eq!((c.width(), c.height()), (1280, 800));
+    t.join().unwrap();
+}
+
+#[test]
+fn stops_asking_for_sizes_once_the_server_refuses_one() {
+    let (mut server, client) = vo_vnc::socket::pair().unwrap();
+    let layout = |why: u16, status: u16| {
+        let mut m = vec![0u8, 0];
+        m.extend(1u16.to_be_bytes());
+        m.extend(why.to_be_bytes());
+        m.extend(status.to_be_bytes());
+        m.extend([0, 4, 0, 2]);
+        m.extend((-308i32).to_be_bytes());
+        m.extend([1, 0, 0, 0]);
+        m.extend(0u32.to_be_bytes());
+        m.extend([0, 0, 0, 0, 0, 4, 0, 2]);
+        m.extend(0u32.to_be_bytes());
+        m
+    };
+    let t = thread::spawn(move || {
+        serve_handshake(&mut server);
+        read_n(&mut server, 20);
+        let head = read_n(&mut server, 4);
+        read_n(
+            &mut server,
+            4 * u16::from_be_bytes([head[2], head[3]]) as usize,
+        );
+        server.write_all(&layout(0, 0)).unwrap();
+        // Forwarded to the guest (QEMU's answer): still asking.
+        read_n(&mut server, 24);
+        server.write_all(&layout(1, 4)).unwrap();
+        // SetDesktopSize, refused: "resize is administratively prohibited".
+        read_n(&mut server, 24);
+        server.write_all(&layout(1, 1)).unwrap();
+        // A layout the server sends for itself later changes nothing.
+        server.write_all(&layout(0, 0)).unwrap();
+    });
+    let mut c = Client::connect(client).unwrap();
+    let input = c.input();
+    c.read_message().unwrap();
+    assert!(input.set_desktop_size(1280, 800).unwrap());
+    c.read_message().unwrap();
+    assert!(input.can_set_desktop_size(), "forwarded isn't refused");
+    assert!(input.set_desktop_size(1280, 800).unwrap());
+    c.read_message().unwrap();
+    assert!(
+        !input.can_set_desktop_size(),
+        "refused once, not asked again"
+    );
+    c.read_message().unwrap();
+    assert!(!input.can_set_desktop_size());
+    assert!(!input.set_desktop_size(1280, 800).unwrap());
+    t.join().unwrap();
 }

@@ -316,10 +316,25 @@ impl Console {
     }
 
     /// Asks the guest to make its screen `width`x`height` device pixels:
-    /// SPICE through spice-vdagent. VNC can't ask, so nothing happens.
+    /// SPICE through spice-vdagent, VNC with SetDesktopSize where the
+    /// server takes it (QEMU with a display such as virtio-gpu). Otherwise
+    /// nothing happens.
     pub fn request_resolution(&self, width: u32, height: u32) {
         if let Some(s) = &self.spice {
-            s.request_resolution(width, height);
+            return s.request_resolution(width, height);
+        }
+        if let Some(input) = self.input() {
+            let clamp = |v: u32| v.clamp(1, u32::from(u16::MAX)) as u16;
+            let _ = input.set_desktop_size(clamp(width), clamp(height));
+        }
+    }
+
+    /// Whether [`Console::request_resolution`] can resize the guest now:
+    /// spice-vdagent is up, or the VNC server takes SetDesktopSize.
+    pub fn can_resize_guest(&self) -> bool {
+        match &self.spice {
+            Some(s) => s.agent_up(),
+            None => self.input().is_some_and(|i| i.can_set_desktop_size()),
         }
     }
 

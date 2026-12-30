@@ -6,6 +6,7 @@ use vo_model::PowerState;
 
 use crate::hotkeys::Hotkeys;
 use crate::palette::{Command, SendKey};
+use crate::scaling::{Scaling, Stretch};
 
 /// What the menus depend on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -33,6 +34,11 @@ pub struct MenuContext {
     /// While the console has the grab, the desktop's shortcuts (Super,
     /// Alt+Tab) go to the guest, not the host.
     pub system_keys: bool,
+    /// The open VM's console scaling.
+    pub scaling: Scaling,
+    /// The open VM's console can ask the guest for a size: spice-vdagent
+    /// is up, or the VNC display takes SetDesktopSize.
+    pub guest_resizes: bool,
     /// The shortcuts set in Preferences > Hot Keys.
     pub hotkeys: Hotkeys,
 }
@@ -165,6 +171,36 @@ fn menus_without_keys(c: &MenuContext) -> Vec<Menu> {
                     Command::PopOut,
                 )
                 .when(tab_open),
+                // VMware's Autosize and Stretch Guest.
+                {
+                    let mut fit = MenuItem::new("Autofit Guest", Command::ToggleAutofitGuest)
+                        .when(on && c.guest_resizes)
+                        .after_separator();
+                    fit.checked = c.scaling.autofit;
+                    fit
+                },
+                MenuItem::new("Fit Guest Now", Command::FitGuestNow)
+                    .when(on && c.guest_resizes && !c.scaling.autofit),
+                {
+                    let mut stretch =
+                        MenuItem::new("Stretch Guest", Command::StretchGuest(c.scaling.stretch))
+                            .when(on);
+                    stretch.submenu = Stretch::all()
+                        .into_iter()
+                        .map(|s| {
+                            let mut item = MenuItem::new(s.label(), Command::StretchGuest(s));
+                            item.checked = c.scaling.stretch == s;
+                            item
+                        })
+                        .collect();
+                    stretch
+                },
+                {
+                    let mut sharp =
+                        MenuItem::new("Sharp Pixels", Command::ToggleSharpPixels).when(on);
+                    sharp.checked = c.scaling.sharp;
+                    sharp
+                },
                 MenuItem::new("Switch Light/Dark Theme", Command::ToggleTheme).after_separator(),
             ],
         },
