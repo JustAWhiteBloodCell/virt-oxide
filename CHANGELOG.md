@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v28
+
+- The console can be scaled from the View menu, for SPICE and VNC: Autofit Guest (VNC guests on virtio-gpu now resize too), Fit Guest Now, Stretch Guest (Off, Keep Aspect Ratio, Free Stretch) and Sharp Pixels, kept for each VM.
+
 ## v27
 
 - virt-oxide finds UEFI firmware on aarch64 (ARM) hosts, and New VM there makes ARM VMs that boot UEFI, with a virtio display, USB keyboard and Secure Boot where the host has it.
