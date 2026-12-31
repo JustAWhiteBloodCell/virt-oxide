@@ -28,6 +28,7 @@ fn caps() -> FirmwareCaps {
         vnc: true,
         video_models: Vec::new(),
         cpu_models: Vec::new(),
+        passthrough_migratable: true,
         driver: vo_core::connection::Driver::Qemu,
     }
 }

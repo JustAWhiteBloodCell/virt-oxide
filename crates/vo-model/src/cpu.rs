@@ -142,6 +142,26 @@ impl Domain {
         self.write_vcpus(total);
     }
 
+    /// Drops `migratable='on'` from a host-passthrough CPU, for a host
+    /// whose QEMU has no such switch (aarch64: libvirt refuses the whole
+    /// definition). `off` is kept: libvirt takes it everywhere. Returns
+    /// whether anything changed.
+    pub fn drop_passthrough_migratable(&mut self) -> bool {
+        let Some(cpu) = self.root.get_mut_child("cpu") else {
+            return false;
+        };
+        let passthrough = cpu
+            .attributes
+            .get("mode")
+            .is_some_and(|m| m == "host-passthrough");
+        let on = cpu.attributes.get("migratable").is_some_and(|m| m != "off");
+        if passthrough && on {
+            cpu.attributes.shift_remove("migratable");
+            return true;
+        }
+        false
+    }
+
     /// Sets the number of virtual CPUs, keeping `placement` and `cpuset`.
     /// A topology is refitted to the new count ([`Topology::fit`]), since
     /// libvirt refuses one that doesn't add up.

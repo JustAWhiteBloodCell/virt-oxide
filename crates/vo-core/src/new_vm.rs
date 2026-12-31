@@ -78,6 +78,9 @@ pub struct NewVm {
     /// QEMU's `max`, and boots on a named CPU. Neoverse N1 (Armv8.2) has
     /// what Windows 11 needs.
     pub emulated_cpu: Option<String>,
+    /// The host's QEMU takes `migratable='on'` on the host's own CPU
+    /// (x86 only: libvirt refuses it on an aarch64 KVM host).
+    pub cpu_migratable: bool,
     /// `<type arch>`: `x86_64`, or `i686` for QEMU's 32-bit PC
     /// (`qemu-system-i386`).
     pub arch: String,
@@ -187,6 +190,7 @@ impl NewVm {
                 .iter()
                 .find(|m| aarch64 && *m == "neoverse-n1")
                 .cloned(),
+            cpu_migratable: caps.passthrough_migratable,
             arch: if aarch64 {
                 caps.arch.clone()
             } else {
@@ -595,8 +599,11 @@ impl NewVm {
                 "  <cpu mode=\"custom\" match=\"exact\" check=\"none\">\n    <model fallback=\"forbid\">{}</model>\n  </cpu>\n",
                 esc(model)
             ),
-            None if self.domain_type == "kvm" => {
+            None if self.domain_type == "kvm" && self.cpu_migratable => {
                 "  <cpu mode=\"host-passthrough\" check=\"none\" migratable=\"on\"/>\n".into()
+            }
+            None if self.domain_type == "kvm" => {
+                "  <cpu mode=\"host-passthrough\" check=\"none\"/>\n".into()
             }
             None if self.emulated_cpu.is_some() => format!(
                 "  <cpu mode=\"custom\" match=\"exact\" check=\"none\">\n    <model fallback=\"forbid\">{}</model>\n  </cpu>\n",

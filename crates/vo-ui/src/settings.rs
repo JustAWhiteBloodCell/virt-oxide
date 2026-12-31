@@ -886,8 +886,17 @@ impl SettingsDialog {
 
     /// The definition OK would save, or `None` when nothing changed.
     pub fn pending_xml(&self) -> Option<String> {
-        let d = self.pending_domain()?;
-        (d != self.domain).then(|| d.to_xml())
+        let mut d = self.pending_domain()?;
+        if d == self.domain {
+            return None;
+        }
+        // libvirt refuses the whole definition with it on this host (it
+        // comes with XML pasted from an x86 VM, or a definition stored by
+        // an older libvirt).
+        if !self.caps.passthrough_migratable {
+            d.drop_passthrough_migratable();
+        }
+        Some(d.to_xml())
     }
 
     /// The VM as edited so far, with every page's changes in it.

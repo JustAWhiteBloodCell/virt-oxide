@@ -142,3 +142,20 @@ fn the_topology_reads_as_processors_cores_and_threads() {
     };
     assert_eq!(t.to_string(), "1 processor × 6 cores × 2 threads");
 }
+
+#[test]
+fn migratable_on_comes_off_a_host_passthrough_cpu() {
+    let mut d = Domain::parse(MADE_ELSEWHERE).unwrap();
+    assert!(d.drop_passthrough_migratable());
+    let xml = d.to_xml();
+    assert!(!xml.contains("migratable"), "{xml}");
+    assert!(xml.contains("host-passthrough"), "{xml}");
+    assert!(d.topology().is_some(), "the rest of <cpu> stays");
+    assert!(!d.drop_passthrough_migratable(), "nothing left to drop");
+
+    // `off` is taken everywhere, so it stays.
+    let off = MADE_ELSEWHERE.replace("migratable='on'", "migratable='off'");
+    let mut d = Domain::parse(&off).unwrap();
+    assert!(!d.drop_passthrough_migratable());
+    assert!(d.to_xml().contains("migratable"));
+}

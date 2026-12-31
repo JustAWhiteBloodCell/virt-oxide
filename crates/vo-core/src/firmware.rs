@@ -35,6 +35,10 @@ pub struct FirmwareCaps {
     /// Named CPU models the host's QEMU has (`neoverse-n1`, …); empty when
     /// libvirt doesn't say.
     pub cpu_models: Vec<String>,
+    /// The host's QEMU takes `migratable='on'` on a host-passthrough CPU.
+    /// QEMU has the switch on x86 only: libvirt refuses a definition with
+    /// it on an aarch64 KVM host, whose capabilities list only `off`.
+    pub passthrough_migratable: bool,
     /// The libvirt driver the capabilities came from.
     pub driver: Driver,
 }
@@ -54,6 +58,7 @@ impl FirmwareCaps {
             vnc: true,
             video_models: Vec::new(),
             cpu_models: Vec::new(),
+            passthrough_migratable: true,
             driver: Driver::Qemu,
         }
     }
@@ -196,6 +201,32 @@ impl FirmwareCaps {
                 .filter(|e| e.name == "model")
                 .filter_map(text)
                 .collect(),
+            // Capabilities that don't list the switch (libvirt before 6.5)
+            // say nothing against it.
+            passthrough_migratable: root
+                .get_child("cpu")
+                .into_iter()
+                .flat_map(|c| c.children.iter().filter_map(XMLNode::as_element))
+                .find(|m| {
+                    m.name == "mode"
+                        && m.attributes
+                            .get("name")
+                            .is_some_and(|n| n == "host-passthrough")
+                })
+                .map(|m| {
+                    m.attributes.get("supported").is_none_or(|s| s != "no")
+                        && m.children
+                            .iter()
+                            .filter_map(XMLNode::as_element)
+                            .find(|e| {
+                                e.name == "enum"
+                                    && e.attributes
+                                        .get("name")
+                                        .is_some_and(|n| n == "hostPassthroughMigratable")
+                            })
+                            .is_none_or(|e| values(e).iter().any(|v| v == "on"))
+                })
+                .unwrap_or(true),
             driver,
         })
     }

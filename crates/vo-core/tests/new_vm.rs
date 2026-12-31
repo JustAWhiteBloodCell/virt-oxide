@@ -19,6 +19,7 @@ fn caps() -> FirmwareCaps {
         vnc: true,
         video_models: Vec::new(),
         cpu_models: Vec::new(),
+        passthrough_migratable: true,
         driver: vo_core::connection::Driver::Qemu,
     }
 }
@@ -620,8 +621,47 @@ fn an_emulated_aarch64_vm_gets_a_cpu_its_firmware_boots_on() {
     // A QEMU without it gets everything it can emulate.
     let caps = FirmwareCaps {
         cpu_models: Vec::new(),
+        passthrough_migratable: true,
         ..aarch64_caps()
     };
     let vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps, &[]);
     assert!(vm.to_xml().contains("mode=\"maximum\""));
+}
+
+/// What Will's Fedora Asahi laptop (aarch64, KVM) reports for the host's
+/// own CPU: QEMU has no `migratable` switch on ARM, and libvirt refuses a
+/// definition that sets it ("Migratable attribute for host-passthrough CPU
+/// is not supported by this QEMU binary").
+const AARCH64_KVM_CPU: &str = "<domainCapabilities><domain>kvm</domain>\
+     <machine>virt-11.1</machine><arch>aarch64</arch>\
+     <cpu><mode name='host-passthrough' supported='yes'>\
+     <enum name='hostPassthroughMigratable'><value>off</value></enum>\
+     </mode></cpu></domainCapabilities>";
+
+#[test]
+fn an_aarch64_kvm_host_gets_its_own_cpu_without_migratable() {
+    let caps = FirmwareCaps::from_domcaps_xml(AARCH64_KVM_CPU).unwrap();
+    assert!(!caps.passthrough_migratable);
+    let db = OsDb::builtin();
+    let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps, &[]);
+    vm.storage = Some(pool());
+    let xml = vm.to_xml();
+    assert!(xml.contains("mode=\"host-passthrough\""), "{xml}");
+    assert!(!xml.contains("migratable"), "{xml}");
+}
+
+#[test]
+fn an_x86_kvm_host_keeps_migratable_on() {
+    let caps = FirmwareCaps::from_domcaps_xml(
+        "<domainCapabilities><domain>kvm</domain><machine>pc-q35-10.0</machine>\
+         <arch>x86_64</arch><cpu><mode name='host-passthrough' supported='yes'>\
+         <enum name='hostPassthroughMigratable'><value>on</value><value>off</value></enum>\
+         </mode></cpu></domainCapabilities>",
+    )
+    .unwrap();
+    assert!(caps.passthrough_migratable);
+    let db = OsDb::builtin();
+    let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &caps, &[]);
+    vm.storage = Some(pool());
+    assert!(vm.to_xml().contains("migratable=\"on\""), "{}", vm.to_xml());
 }
