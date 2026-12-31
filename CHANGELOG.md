@@ -3,6 +3,10 @@
 Each meaningful feature change gets the next whole number, newest first.
 `packaging/release.sh cut` adds the section, which becomes the release notes.
 
+## v31
+
+- New VM on an aarch64 (ARM) KVM host no longer fails with "Migratable attribute for host-passthrough CPU is not supported by this QEMU binary", and VM Settings saves such a VM there.
+
 ## v30
 
 - Each host can have a default network for new VMs: set it in Preferences > Networking (a virtual network, a bridge, macvtap, user mode or no adapter) or tick Use for new VMs on this host in New VM. Add Hardware's network adapter starts on it too.

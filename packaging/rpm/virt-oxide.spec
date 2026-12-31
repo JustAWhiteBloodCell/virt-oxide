@@ -5,7 +5,7 @@
 %global app_id io.github.justawhitebloodcell.VirtOxide
 
 Name:           virt-oxide
-Version:        30
+Version:        31
 Release:        1%{?dist}
 Summary:        Libvirt virtual machine manager that feels like VMware Workstation
 
@@ -105,6 +105,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/%{app_id}.meta
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Thu Dec 31 2026 virt-oxide contributors - 31-1
+- New VM on an aarch64 (ARM) KVM host no longer fails with "Migratable attribute for host-passthrough CPU is not supported by this QEMU binary", and VM Settings saves such a VM there.
+
 * Wed Dec 30 2026 virt-oxide contributors - 30-1
 - Each host can have a default network for new VMs: set it in Preferences > Networking (a virtual network, a bridge, macvtap, user mode or no adapter) or tick Use for new VMs on this host in New VM. Add Hardware's network adapter starts on it too.
 
