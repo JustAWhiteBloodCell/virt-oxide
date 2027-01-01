@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui-component.workspace = true
+gpui-kit-assets.workspace = true
 libc.workspace = true
 vo-model.workspace = true
 vo-core = { workspace = true, default-features = false }

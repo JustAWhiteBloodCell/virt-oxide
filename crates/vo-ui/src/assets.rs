@@ -3,6 +3,11 @@
 
 use std::borrow::Cow;
 
+/// The asset source the app runs with: the SVGs gpui-component draws its
+/// own icons from, such as the buttons of a text editor's find bar (Ctrl+F).
+/// Without it GPUI draws those icons as nothing.
+pub use gpui_kit_assets::Assets as ComponentIcons;
+
 pub fn fonts() -> Vec<Cow<'static, [u8]>> {
     macro_rules! font {
         ($file:literal) => {

@@ -146,3 +146,61 @@ fn settings_xml_editor() {
     });
     assert_snapshot!("settings_xml_editor", image);
 }
+
+/// The find bar (Ctrl+F) draws its buttons from gpui-component's icon SVGs:
+/// the app's asset source must have every one, or they draw as nothing.
+#[test]
+fn the_find_bar_icons_are_bundled() {
+    use gpui::AssetSource;
+    use gpui_component::{IconName, IconNamed};
+    for icon in [
+        IconName::CaseSensitive,
+        IconName::WholeWord,
+        IconName::Replace,
+        IconName::ChevronLeft,
+        IconName::ChevronRight,
+        IconName::Close,
+    ] {
+        let path = icon.path();
+        let svg = vo_ui::assets::ComponentIcons
+            .load(&path)
+            .unwrap_or_else(|e| panic!("{path}: {e}"))
+            .unwrap_or_else(|| panic!("{path} is bundled"));
+        assert!(svg.starts_with(b"<svg"), "{path} is an SVG");
+    }
+}
+
+/// With the app's asset source, a find bar icon draws: not a blank square.
+#[test]
+fn the_find_bar_icons_draw() {
+    use gpui::{IntoElement, ParentElement, Render, Styled, div};
+    use gpui_component::{Icon, IconName};
+    struct Glyph;
+    impl Render for Glyph {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div().size_full().bg(gpui::white()).child(
+                Icon::new(IconName::CaseSensitive)
+                    .size_8()
+                    .text_color(gpui::black()),
+            )
+        }
+    }
+    let inked = |image: &image::RgbaImage| image.pixels().filter(|p| p.0[0] < 128).count();
+    let mut with = vo_snap::SnapContext::with_assets(
+        vo_ui::assets::fonts(),
+        UI_FONT,
+        vo_ui::assets::ComponentIcons,
+    );
+    let drawn = with.render_view(size(px(40.), px(40.)), |_, _| Glyph);
+    assert!(inked(&drawn) > 20, "the icon draws");
+    // Without it, as before: nothing.
+    let mut without = vo_snap::SnapContext::new(vo_ui::assets::fonts(), UI_FONT);
+    assert_eq!(
+        inked(&without.render_view(size(px(40.), px(40.)), |_, _| Glyph)),
+        0
+    );
+}

@@ -99,10 +99,20 @@ impl SnapContext {
     /// `fonts` are the only fonts text can use; `fallback` names the family
     /// used when a style names none.
     pub fn new(fonts: Vec<Cow<'static, [u8]>>, fallback: &str) -> Self {
+        Self::with_assets(fonts, fallback, ())
+    }
+
+    /// Like [`Self::new`], with `assets` as the asset source SVG icons are
+    /// drawn from, as the app's.
+    pub fn with_assets(
+        fonts: Vec<Cow<'static, [u8]>>,
+        fallback: &str,
+        assets: impl gpui::AssetSource,
+    ) -> Self {
         pin_software_vulkan();
         let text_system =
             Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts(fallback));
-        let cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
+        let cx = HeadlessAppContext::with_platform(text_system, Arc::new(assets), || {
             gpui_platform::current_headless_renderer()
         });
         cx.text_system()

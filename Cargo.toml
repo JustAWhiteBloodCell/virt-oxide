@@ -24,6 +24,8 @@ gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 gpui_renderer_wgpu = "=0.3.0"
 gpui-component = "1.0"
+# The SVGs of gpui-component's own icons (the find bar's buttons, ...).
+gpui-kit-assets = { version = "1.0", default-features = false, features = ["gpui-pre", "bundled"] }
 anyhow = "1"
 thiserror = "2"
 xmltree = { version = "0.12", features = ["attribute-order"] }

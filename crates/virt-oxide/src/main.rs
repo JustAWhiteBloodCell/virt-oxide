@@ -249,7 +249,9 @@ fn main() {
     // main window without a tray), not when its last window closes: with a
     // tray it runs on with none, and bringing a pop-out back reopens the
     // main window after the pop-out has gone.
-    let app = gpui_platform::application().with_quit_mode(gpui::QuitMode::Explicit);
+    let app = gpui_platform::application()
+        .with_assets(vo_ui::assets::ComponentIcons)
+        .with_quit_mode(gpui::QuitMode::Explicit);
     app.run(move |cx: &mut App| {
         cx.text_system()
             .add_fonts(vo_ui::assets::fonts())
