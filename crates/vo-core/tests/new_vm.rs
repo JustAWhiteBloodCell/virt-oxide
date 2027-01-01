@@ -564,6 +564,34 @@ fn an_aarch64_host_makes_arm_vms_that_boot_uefi() {
     );
 }
 
+/// A SATA disc didn't boot under AAVMF on an aarch64 host, so an ARM VM's CD/DVD drive is on SCSI, with a virtio-scsi controller.
+#[test]
+fn an_aarch64_vm_has_its_cd_dvd_drive_on_scsi() {
+    let db = OsDb::builtin();
+    let mut vm = NewVm::new(&db.profile("fedora41").unwrap(), &aarch64_caps(), &[]);
+    vm.iso = Some("/isos/Fedora-aarch64.iso".into());
+    vm.storage = Some(pool());
+    assert_ne!(vm.disk_bus, DiskBus::Scsi);
+    let xml = vm.to_xml();
+    let dom = Domain::parse(&xml).unwrap();
+    let cd = dom
+        .disks()
+        .into_iter()
+        .find(|d| d.device == vo_model::DiskDevice::Cdrom)
+        .expect("a CD/DVD drive");
+    assert_eq!(cd.bus, DiskBus::Scsi);
+    assert!(cd.target.starts_with("sd"), "{}", cd.target);
+    assert!(
+        xml.contains("<controller type=\"scsi\" model=\"virtio-scsi\" />"),
+        "{xml}"
+    );
+    // x86 keeps SATA.
+    let mut x86 = NewVm::new(&db.profile("fedora41").unwrap(), &caps(), &[]);
+    x86.iso = Some("/isos/Fedora.iso".into());
+    assert_eq!(x86.cd_bus(), DiskBus::Sata);
+    assert!(!x86.to_xml().contains("virtio-scsi"));
+}
+
 #[test]
 fn windows_on_an_aarch64_host_has_secure_boot_a_tis_tpm_and_no_hyper_v() {
     let db = OsDb::builtin();

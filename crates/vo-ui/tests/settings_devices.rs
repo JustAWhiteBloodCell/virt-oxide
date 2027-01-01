@@ -130,6 +130,21 @@ fn adding_and_removing_hardware(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |d, _| d.pending_xml()), None);
 }
 
+/// On aarch64, + CD/DVD adds a SCSI drive, as New VM does.
+#[gpui::test]
+fn adding_a_cd_dvd_drive_on_aarch64_puts_it_on_scsi(cx: &mut TestAppContext) {
+    cx.update(vo_ui::init_components);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        SettingsDialog::new(fixtures::aarch64_vm(), fixtures::aarch64_caps(), cx)
+    });
+    click(cx, "add-cdrom");
+    let d = saved(&view, cx);
+    let cd = d.disks().into_iter().last().unwrap();
+    assert_eq!(cd.device, vo_model::DiskDevice::Cdrom);
+    assert_eq!(cd.bus, DiskBus::Scsi);
+    assert!(cd.target.starts_with("sd"), "{}", cd.target);
+}
+
 #[gpui::test]
 fn bridging_an_adapter_and_naming_the_bridge(cx: &mut TestAppContext) {
     let (view, cx) = dialog(cx);

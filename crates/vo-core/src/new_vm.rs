@@ -222,6 +222,19 @@ impl NewVm {
             .filter(|_| !self.is_bhyve() && !self.is_aarch64())
     }
 
+    /// The CD/DVD drive's bus: IDE beside an IDE disk, SCSI on aarch64
+    /// (a SATA disc didn't boot under AAVMF on an aarch64 host), else
+    /// SATA.
+    pub fn cd_bus(&self) -> DiskBus {
+        if self.disk_bus == DiskBus::Ide {
+            DiskBus::Ide
+        } else if self.is_aarch64() {
+            DiskBus::Scsi
+        } else {
+            DiskBus::Sata
+        }
+    }
+
     /// An ARM VM, on QEMU's virt machine.
     pub fn is_aarch64(&self) -> bool {
         self.arch == "aarch64"
@@ -744,11 +757,7 @@ impl NewVm {
         }
         // bhyve can't start with an empty drive.
         if !self.is_bhyve() || self.iso.is_some() {
-            let cd_bus = if self.disk_bus == DiskBus::Ide {
-                DiskBus::Ide
-            } else {
-                DiskBus::Sata
-            };
+            let cd_bus = self.cd_bus();
             let cd = dom.add_disk(&NewDisk::cdrom(self.iso.as_deref(), cd_bus));
             // Ejected when the guest first shuts down, so it boots what it
             // installed. Windows setup reboots several times and needs the
@@ -764,7 +773,8 @@ impl NewVm {
                 source: self.floppy.clone(),
             });
         }
-        if self.disk_bus == DiskBus::Scsi {
+        let cd_scsi = self.cd_bus() == DiskBus::Scsi && (!self.is_bhyve() || self.iso.is_some());
+        if self.disk_bus == DiskBus::Scsi || cd_scsi {
             // libvirt would pick an LSI controller, which few guests drive.
             dom.add_device_xml("<controller type='scsi' model='virtio-scsi'/>");
         }

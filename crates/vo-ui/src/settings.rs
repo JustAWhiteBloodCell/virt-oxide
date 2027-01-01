@@ -619,10 +619,12 @@ impl SettingsDialog {
         self.edited.interfaces()
     }
 
-    /// Adds an empty CD/DVD drive (SATA, or IDE on old i440fx machines
-    /// without a SATA controller) and shows it.
+    /// Adds an empty CD/DVD drive (SATA, SCSI on aarch64 as New VM does,
+    /// or IDE on old i440fx machines without a SATA controller) and shows it.
     pub fn add_cdrom(&mut self, cx: &mut Context<Self>) {
-        let bus = if self.edited.is_q35() {
+        let bus = if self.edited.is_aarch64() {
+            DiskBus::Scsi
+        } else if self.edited.is_q35() {
             DiskBus::Sata
         } else {
             DiskBus::Ide
